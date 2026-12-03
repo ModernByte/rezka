@@ -60,23 +60,38 @@ CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
 
 ### Запись
 
+- Состояние (`jobs`/`artifacts`) и события пишутся **атомарно** в одной
+  транзакции (`Store::persist`), поэтому проекция всегда согласована с логом.
 - Доменные события пишутся в `events` append-only.
 - Прогресс **не** пишется на каждый процент: агрегируется (SPEC 005) и
   фиксируется не чаще 1 раза в ~500 мс или при значимом изменении.
-- На критических точках (смена статуса job) — `fsync`.
+- Транзакции коммитятся на критических точках (смена статуса job). SQLite
+  работает в WAL с `synchronous=NORMAL`.
 
 ### Snapshot и compaction
 
-- Раз в N часов и/или при достижении размера лога: пишем новый snapshot,
-  фиксируем `snapshot_seq`, обрезаем события ≤ `snapshot_seq`.
+- Материализованное состояние — таблицы `jobs`/`artifacts`.
+- `snapshot_seq` в `meta` — номер последнего применённого события. Он берётся из
+  `sqlite_sequence` (учитывает уже скомпактированные события), поэтому не
+  откатывается назад.
+- Раз в N часов и/или при достижении размера лога: `create_snapshot`
+  фиксирует `snapshot_seq`, затем `compact_events` удаляет события
+  `seq ≤ snapshot_seq`. Состояние задач при этом не меняется.
 
 ### Старт daemon (recovery)
 
 1. Открыть БД, проверить `PRAGMA integrity_check`.
-2. Загрузить snapshot → доиграть события после `snapshot_seq`.
-3. Все job'ы в `Downloading`/`Resolving` пометить `Interrupted`.
-4. Применить политику `[recovery].on_interrupt` (resume | pause | ask).
+2. Загрузить материализованное состояние (`jobs`/`artifacts`).
+   Благодаря атомарной записи проекция уже актуальна; события после
+   `snapshot_seq` — это то, что ещё не скомпактировано (для аудита).
+3. Все job'ы в `Downloading`/`Resolving` пометить `Interrupted`; активные
+   артефакты — тоже `Interrupted`.
+4. Применить политику `[recovery].on_interrupt` (resume | pause | ask) по FSM:
+   `active → Interrupted → Ready/Paused` (или остаться `Interrupted`).
 5. Только после этого — открыть IPC-сервер.
+
+Каждый шаг восстановления пишет события `JobStatusChanged` и сохраняет итоговое
+состояние атомарно.
 
 ## Конфигурация
 

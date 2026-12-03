@@ -27,6 +27,8 @@ pub use failure::{
 pub use ids::{ArtifactId, JobId, TitleId, VoiceId};
 pub use job::{DownloadJob, ErrorCategory, JobError, JobProgress};
 pub use status::{ArtifactStatus, ArtifactTransitionError, JobStatus, JobTransitionError};
-pub use store::{CURRENT_SCHEMA_VERSION, Store, StoreError, StoredEvent};
+pub use store::{
+    CURRENT_SCHEMA_VERSION, RecoveryPolicy, RecoveryReport, Store, StoreError, StoredEvent,
+};
 pub use title::{Episode, EpisodeRange, EpisodeRef, RangeEnd, RangeError, Season, Title, Voice};
 pub use value::{Category, Priority, Quality, Source, TitleKind};
