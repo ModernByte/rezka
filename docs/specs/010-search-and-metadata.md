@@ -78,6 +78,17 @@ cache_ttl_secs = 900
 fetch_posters = true
 ```
 
+## Реализация (v0.14)
+
+- Типы: `SearchQuery`, `SearchResult`, `SearchPage`, `TitleMetadata`,
+  `QualityOption` (`rezka-core::search`).
+- `rezka-search`:
+  - `SearchProvider` — асинхронный трейт источника данных;
+  - `CachedSearchProvider` — TTL/LRU-кэш поверх провайдера;
+  - `FallbackProvider` — стратегия «API-first, иначе парсинг»;
+  - `StaticSearchProvider` — офлайн/тесты.
+- HTTP-клиент и HTML-парсеры подключаются отдельными PR.
+
 ## Критерии приёмки
 
 - [ ] Поиск по строке возвращает ≥1 результат с `title`, `url`, `category`.
