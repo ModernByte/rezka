@@ -1,5 +1,12 @@
 # Rezka
 
+[![CI](https://github.com/ModernByte/rezka/actions/workflows/ci.yml/badge.svg)](https://github.com/ModernByte/rezka/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+[![Rust 1.85+](https://img.shields.io/badge/rust-1.85%2B-orange.svg)](rust-toolchain.toml)
+[![Phase 0](https://img.shields.io/badge/phase-0%20foundation-informational.svg)](docs/plans/roadmap.md)
+[![Docs](https://img.shields.io/badge/docs-ready-blue.svg)](docs/README.md)
+[![PRs welcome](https://img.shields.io/badge/PRs-welcome-brightgreen.svg)](AGENTS.md)
+
 **Современный, отказоустойчивый загрузчик медиа с HDrezka и зеркал**:
 Rust-ядро (daemon + CLI) и TUI.
 

@@ -11,8 +11,8 @@ rezka/
 │   ├── rezka-search/          # поиск и метаданные, API/parser (lib)
 │   ├── rezka-downloader/      # pure + aria2 backends (lib)
 │   ├── rezka-ipc/             # протокол + server (lib)
-│   ├── rezka-cli/             # бинарь: daemon + CLI (clap)
-│   └── rezka-tui/             # бинарь: TUI (ratatui)
+│   ├── rezka-cli/             # бинарь `rezka`: daemon + CLI + запуск TUI
+│   └── rezka-tui/             # lib: TUI (ratatui)
 ├── docs/                      # эта документация
 ├── systemd/
 │   └── rezka.service          # user unit

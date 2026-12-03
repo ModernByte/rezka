@@ -1,0 +1,10 @@
+[package]
+name = "rezka-resolver"
+description = "Получение метаданных и ссылок с зеркал Rezka (API-first)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]

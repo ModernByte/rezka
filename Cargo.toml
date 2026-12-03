@@ -1,0 +1,25 @@
+[workspace]
+resolver = "3"
+members = [
+    "crates/rezka-core",
+    "crates/rezka-resolver",
+    "crates/rezka-search",
+    "crates/rezka-downloader",
+    "crates/rezka-ipc",
+    "crates/rezka-tui",
+    "crates/rezka-cli",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.85"
+license = "MIT"
+authors = ["ModernByte"]
+repository = "https://github.com/ModernByte/rezka"
+homepage = "https://github.com/ModernByte/rezka"
+keywords = ["hdrezka", "download", "media", "tui"]
+categories = ["command-line-utilities"]
+
+[workspace.dependencies]
+# Наполняется по мере реализации (tokio, reqwest, serde, ...).
