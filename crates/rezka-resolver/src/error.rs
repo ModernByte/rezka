@@ -30,7 +30,9 @@ impl From<HttpError> for ResolveError {
         match err {
             HttpError::Transient(message) => ResolveError::Transient(message),
             HttpError::Challenge(message) => ResolveError::Challenge(message),
-            HttpError::NotFound(message) => ResolveError::Permanent(message),
+            HttpError::NotFound(message) | HttpError::RangeNotSatisfiable(message) => {
+                ResolveError::Permanent(message)
+            }
             HttpError::Parse(message) => ResolveError::Parse(message),
             // 403/редиректы/URL: пробуем следующее зеркало.
             HttpError::Backend(message) => ResolveError::Transient(message),

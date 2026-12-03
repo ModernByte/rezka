@@ -1,6 +1,6 @@
 # SPEC 005: Движок скачивания
 
-- **Статус:** draft
+- **Статус:** accepted (pure-Rust backend реализован в v0.17.0; aria2 — следующий шаг)
 - **Дата:** 2026-12-03
 - **Требования:** FR-020, FR-030, FR-031, FR-032, FR-033
 - **Связанные:** ADR-0005, [`../engineering/performance.md`](../engineering/performance.md), [`../engineering/reliability.md`](../engineering/reliability.md)
@@ -20,21 +20,28 @@ retry-политики.
 
 ```rust
 #[async_trait]
-trait Downloader: Send + Sync {
-    async fn download(&self, req: DownloadRequest, progress: ProgressSink) -> Result<DownloadOutcome>;
+pub trait Downloader: Send + Sync {
+    async fn download(&self, request: &DownloadRequest,
+        progress: &dyn ProgressSink) -> Result<DownloadOutcome, DownloadError>;
 }
 
-struct DownloadRequest {
-    url: String,
-    target_path: PathBuf,
-    resume_from: u64,
-    etag: Option<String>,
-    kind: ArtifactKind,
-    quality: Option<Quality>,
+pub struct DownloadRequest {
+    pub url: String,
+    pub target_path: PathBuf,
+    pub kind: ArtifactKind,
+    pub quality: Option<Quality>,
+}
+
+pub struct DownloadOutcome {
+    pub bytes: u64,
+    pub resumed_from: u64,   // 0 — качали с начала
+    pub restarted: bool,     // сервер не поддержал Range / сменился ETag
+    pub etag: Option<String>,
 }
 ```
 
-Backends: `PureRustDownloader` (reqwest + Range), `Aria2Downloader` (JSON-RPC).
+Backends: `PureRustDownloader` (reqwest + Range, реализован),
+`Aria2Downloader` (JSON-RPC, следующий шаг).
 
 ## Планирование и лимиты
 
@@ -47,11 +54,17 @@ Backends: `PureRustDownloader` (reqwest + Range), `Aria2Downloader` (JSON-RPC).
 
 ## Resume
 
-1. При наличии `.part` (или `.aria2`) — запросить `HEAD`/Range.
-2. Сверить `ETag`/`Last-Modified`. Совпало → докачиваем с offset.
-3. Сервер не поддерживает Range → начинаем заново **с предупреждением**.
-4. `.part` → финальное имя только после успешной записи (и опц. проверки
-   размера/хеша). Atomic rename в пределах одной ФС.
+1. Рядом с целью лежит `<target>.part` и метаданные `<target>.part.meta.json`
+   (`url`, `ETag`, `Last-Modified`, полный размер).
+2. При наличии `.part` и метаданных с тем же URL отправляется
+   `Range: bytes=<len>-` + `If-Range: <ETag|Last-Modified>`.
+3. `206` → докачиваем с offset. `200` (сервер проигнорировал Range/валидатор),
+   `416` или отсутствие валидатора → начинаем заново, `restarted = true`.
+4. Докачка без `ETag`/`Last-Modified` запрещена: нельзя проверить, что сервер
+   отдаёт тот же файл.
+5. `.part` → финальное имя только после полной записи и `sync_all`.
+   `rename` атомарен в пределах одной ФС; метаданные удаляются.
+6. Обрыв соединения → повтор с текущего размера `.part` (до `max_attempts`).
 
 ## Retry и классификация
 
@@ -84,11 +97,25 @@ backend = "rust"              # rust | aria2
 
 ## Критерии приёмки
 
-- [ ] Прерывание скачивания → продолжение с offset при поддержке Range.
-- [ ] `max_concurrent_downloads` не превышается (тест).
-- [ ] Сервер без Range → перезапуск с явным предупреждением.
-- [ ] Диск переполнен → artifact/job `Blocked`, не `Failed`.
-- [ ] Оба backend'а проходят один и тот же набор conformance-тестов.
+- [x] Прерывание скачивания → продолжение с offset при поддержке Range.
+- [x] `max_concurrent_downloads` не превышается (`LimitedDownloader`, тест).
+- [x] Сервер без Range → перезапуск с явным предупреждением (`restarted`).
+- [x] Ошибка диска → `DownloadError::Disk` (job переводится в `Blocked`).
+- [ ] Оба backend'а проходят один и тот же набор conformance-тестов (ждём aria2).
+
+## Реализация (v0.17)
+
+- `PureRustDownloader` (`PureRustOptions`): `reqwest` через `rezka-net`
+  (`get_stream` с Range/If-Range), `.part` + sidecar метаданных, retry с
+  экспоненциальной паузой, `sync_all` + atomic rename.
+- `LimitedDownloader<D>`: глобальный лимит через `tokio::sync::Semaphore`.
+- `DownloadError`: `Transient` / `Permanent` / `Challenge` / `Disk` / `Internal`.
+- Прогресс: `ProgressSink`, не чаще ~200 мс и на финальном значении.
+- Тесты: 12 интеграционных на локальном HTTP-сервере (Range+If-Range, 200
+  вместо 206, отсутствие метаданных, retry, 404, challenge, HTML вместо файла,
+  диск, лимит параллелизма) + 2 unit.
+- Aria2 backend не реализован; per-series/per-host лимиты — в планировщике
+  (следующий PR).
 
 ## Открытые вопросы
 

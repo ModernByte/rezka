@@ -3,6 +3,37 @@
 Формат основан на [Keep a Changelog](https://keepachangelog.com/ru/1.1.0/).
 Версионирование — [SemVer](https://semver.org/lang/ru/) (когда появится код).
 
+## [0.17.0] - 2026-12-03
+
+### Added
+
+- `rezka-downloader` — pure-Rust backend (SPEC 005):
+  - `PureRustDownloader`: `reqwest` + Range, `.part` и sidecar метаданных
+    (`url`, `ETag`, `Last-Modified`, полный размер);
+  - resume только при совпадении `If-Range`; `200`/`416`/нет валидатора →
+    перезапуск с `restarted = true`;
+  - retry с экспоненциальной паузой (`max_attempts`), `sync_all` + atomic
+    rename, удаление `.part` после успеха;
+  - `DownloadError`: `Transient` / `Permanent` / `Challenge` / `Disk` / `Internal`;
+  - `ProgressSink` — прогресс не чаще ~200 мс и на финальном значении.
+- `LimitedDownloader<D>` — глобальный лимит одновременных загрузок
+  (`tokio::sync::Semaphore`).
+- `rezka-net::HttpStream` + `HttpClient::get_stream`: поток тела с Range/
+  If-Range, отдельная категория `RangeNotSatisfiable`, HTML вместо файла
+  классифицируется как `Challenge`/`Parse`.
+- Тесты: 12 интеграционных на локальном HTTP-сервере (resume, restart, retry,
+  404, challenge, диск, лимит) + 2 unit; всего 161 тест (+14).
+
+### Changed
+
+- `HttpError` расширен вариантом `RangeNotSatisfiable`; `rezka-search` и
+  `rezka-resolver` переводят его в свою категорию `Permanent`/`Backend`.
+
+### Docs
+
+- SPEC 005: реализация v0.17, правила resume, критерии приёмки.
+- Roadmap: pure-Rust downloader отмечен готовым; per-series лимиты — далее.
+
 ## [0.16.0] - 2026-12-03
 
 ### Added

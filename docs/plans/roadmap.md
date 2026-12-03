@@ -39,8 +39,8 @@
 - [x] Получение озвучек, качеств, **размера файла** (`probe_sizes`, HEAD) — FR-005/011
 - [ ] **Probe реального качества** + предупреждение — FR-006/012/018
 - [ ] Диапазон эпизодов (`from` / `to` / end of series) — FR-002
-- [ ] Pure-Rust downloader с resume — [SPEC 005](../specs/005-download-engine.md)
-- [ ] Concurrency limits (global + per-series) — FR-022/023
+- [x] Pure-Rust downloader с resume — [SPEC 005](../specs/005-download-engine.md)
+- [ ] Concurrency limits: global — да, per-series — нет — FR-022/023
 - [ ] Retry + start_timeout + max_attempts — FR-024/025/026
 - [ ] Базовые FailurePolicy (downgrade / skip / ignore) — FR-030..033, [SPEC 007](../specs/007-failure-policies.md)
 - [ ] Шаблоны имён + папки + replace spaces — FR-040..043, [SPEC 006](../specs/006-naming-and-filesystem.md)

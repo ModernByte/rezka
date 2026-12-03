@@ -1,0 +1,377 @@
+//! Pure-Rust backend: `reqwest` + Range, resume, retry, атомарная запись.
+
+use std::io;
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+
+use async_trait::async_trait;
+use serde::{Deserialize, Serialize};
+use tokio::fs::{File, OpenOptions};
+use tokio::io::AsyncWriteExt;
+use url::Url;
+
+use rezka_net::{HttpClient, HttpOptions, HttpStream};
+
+use crate::Downloader;
+use crate::error::DownloadError;
+use crate::types::{DownloadOutcome, DownloadRequest, ProgressSink};
+
+/// Настройки pure-Rust backend'а.
+#[derive(Debug, Clone)]
+pub struct PureRustOptions {
+    /// Максимальное число попыток на файл (включая первую).
+    pub max_attempts: u32,
+    /// Базовая пауза перед повтором; дальше — экспоненциально.
+    pub retry_delay: Duration,
+    /// Настройки HTTP-транспорта.
+    pub http: HttpOptions,
+}
+
+impl Default for PureRustOptions {
+    fn default() -> Self {
+        Self {
+            max_attempts: 3,
+            retry_delay: Duration::from_secs(5),
+            http: HttpOptions::default(),
+        }
+    }
+}
+
+/// Скачивание через `reqwest`: Range/resume, retry, `.part` + atomic rename.
+pub struct PureRustDownloader {
+    client: HttpClient,
+    options: PureRustOptions,
+}
+
+impl PureRustDownloader {
+    /// Backend с настройками по умолчанию.
+    pub fn new() -> Result<Self, DownloadError> {
+        Self::with_options(PureRustOptions::default())
+    }
+
+    /// Backend с явными настройками.
+    pub fn with_options(options: PureRustOptions) -> Result<Self, DownloadError> {
+        if options.max_attempts == 0 {
+            return Err(DownloadError::Internal(
+                "max_attempts должен быть ≥ 1".into(),
+            ));
+        }
+        let client = HttpClient::with_options(options.http.clone())?;
+        Ok(Self { client, options })
+    }
+
+    /// Backend с готовым HTTP-клиентом (тесты/повторное использование).
+    pub fn with_client(
+        client: HttpClient,
+        max_attempts: u32,
+        retry_delay: Duration,
+    ) -> Result<Self, DownloadError> {
+        if max_attempts == 0 {
+            return Err(DownloadError::Internal(
+                "max_attempts должен быть ≥ 1".into(),
+            ));
+        }
+        Ok(Self {
+            client,
+            options: PureRustOptions {
+                max_attempts,
+                retry_delay,
+                ..PureRustOptions::default()
+            },
+        })
+    }
+
+    async fn attempt(
+        &self,
+        url: &Url,
+        request: &DownloadRequest,
+        part: &Path,
+        meta_path: &Path,
+        state: &mut ResumeState,
+        progress: &dyn ProgressSink,
+    ) -> Result<DownloadOutcome, DownloadError> {
+        let initial_resume = state.resume_from;
+
+        let mut stream = match self
+            .client
+            .get_stream(url, range_from(state), state.validator.as_deref())
+            .await
+        {
+            Ok(stream) => stream,
+            Err(rezka_net::HttpError::RangeNotSatisfiable(_)) => {
+                // Файл на сервере короче `.part`: начинаем заново.
+                reset_part(part).await?;
+                state.resume_from = 0;
+                state.restarted = true;
+                self.client.get_stream(url, None, None).await?
+            }
+            Err(err) => return Err(err.into()),
+        };
+
+        if stream.status() == 200 && state.resume_from > 0 {
+            // Сервер проигнорировал Range — безопаснее скачать заново.
+            reset_part(part).await?;
+            state.resume_from = 0;
+            state.restarted = true;
+        }
+
+        let total = total_from_stream(&stream, state.resume_from);
+        let meta = PartialMeta {
+            url: request.url.clone(),
+            etag: stream.header("etag").map(str::to_string),
+            last_modified: stream.header("last-modified").map(str::to_string),
+            total,
+        };
+        write_meta(meta_path, &meta).await?;
+
+        let mut file = open_part(part, state.resume_from).await?;
+        let mut downloaded = state.resume_from;
+        let mut last_emit = Instant::now()
+            .checked_sub(Duration::from_secs(1))
+            .unwrap_or_else(Instant::now);
+
+        while let Some(chunk) = stream.next_chunk().await? {
+            file.write_all(&chunk).await.map_err(io_error)?;
+            downloaded += chunk.len() as u64;
+            state.resume_from = downloaded;
+
+            let finished = total == Some(downloaded);
+            if finished || last_emit.elapsed() >= Duration::from_millis(200) {
+                progress.report(downloaded, total);
+                last_emit = Instant::now();
+            }
+        }
+
+        if let Some(total) = total
+            && downloaded != total
+        {
+            progress.report(downloaded, Some(total));
+            return Err(DownloadError::Transient(format!(
+                "получено {downloaded} из {total} байт"
+            )));
+        }
+
+        file.sync_all().await.map_err(io_error)?;
+        drop(file);
+
+        tokio::fs::rename(part, &request.target_path)
+            .await
+            .map_err(io_error)?;
+        let _ = tokio::fs::remove_file(meta_path).await;
+
+        progress.report(downloaded, total);
+
+        Ok(DownloadOutcome {
+            bytes: downloaded,
+            resumed_from: if state.restarted { 0 } else { initial_resume },
+            restarted: state.restarted,
+            etag: meta.etag,
+        })
+    }
+}
+
+#[async_trait]
+impl Downloader for PureRustDownloader {
+    async fn download(
+        &self,
+        request: &DownloadRequest,
+        progress: &dyn ProgressSink,
+    ) -> Result<DownloadOutcome, DownloadError> {
+        let url = Url::parse(&request.url)
+            .map_err(|err| DownloadError::Permanent(format!("некорректный URL: {err}")))?;
+        rezka_net::ensure_safe_url(&url)?;
+
+        if let Some(parent) = request.target_path.parent()
+            && !parent.as_os_str().is_empty()
+        {
+            tokio::fs::create_dir_all(parent).await.map_err(io_error)?;
+        }
+
+        let part = part_path(&request.target_path);
+        let meta_path = meta_path(&part);
+        let mut state = ResumeState::prepare(&part, &meta_path, &request.url).await?;
+
+        let mut last_error = None;
+        for attempt in 1..=self.options.max_attempts {
+            match self
+                .attempt(&url, request, &part, &meta_path, &mut state, progress)
+                .await
+            {
+                Ok(outcome) => return Ok(outcome),
+                Err(DownloadError::Transient(message)) if attempt < self.options.max_attempts => {
+                    last_error = Some(DownloadError::Transient(message));
+                    let factor = 2u32.saturating_pow(attempt - 1);
+                    tokio::time::sleep(self.options.retry_delay * factor).await;
+                }
+                Err(err) => return Err(err),
+            }
+        }
+
+        Err(last_error
+            .unwrap_or_else(|| DownloadError::Internal("попытки исчерпаны без ошибки".into())))
+    }
+}
+
+/// Состояние resume между попытками.
+struct ResumeState {
+    /// Смещение, с которого продолжать.
+    resume_from: u64,
+    /// Была ли загрузка начата заново из-за сервера.
+    restarted: bool,
+    /// ETag/Last-Modified для `If-Range`.
+    validator: Option<String>,
+}
+
+impl ResumeState {
+    async fn prepare(part: &Path, meta_path: &Path, url: &str) -> Result<Self, DownloadError> {
+        let length = match tokio::fs::metadata(part).await {
+            Ok(metadata) => metadata.len(),
+            Err(err) if err.kind() == io::ErrorKind::NotFound => 0,
+            Err(err) => return Err(io_error(err)),
+        };
+
+        if length == 0 {
+            return Ok(Self {
+                resume_from: 0,
+                restarted: false,
+                validator: None,
+            });
+        }
+
+        let meta = read_meta(meta_path).await;
+        let validator = meta
+            .as_ref()
+            .and_then(|meta| meta.etag.clone().or_else(|| meta.last_modified.clone()));
+        // Без ETag/Last-Modified нельзя проверить, что сервер отдаёт тот же
+        // файл: безопаснее начать заново.
+        let resumable = meta.as_ref().is_some_and(|meta| {
+            meta.url == url && meta.total.is_none_or(|total| length <= total) && validator.is_some()
+        });
+
+        if resumable {
+            Ok(Self {
+                resume_from: length,
+                restarted: false,
+                validator,
+            })
+        } else {
+            // Нет метаданных/другой URL/файл больше заявленного — заново.
+            tokio::fs::remove_file(part).await.map_err(io_error)?;
+            let _ = tokio::fs::remove_file(meta_path).await;
+            Ok(Self {
+                resume_from: 0,
+                restarted: true,
+                validator: None,
+            })
+        }
+    }
+}
+
+/// Метаданные частичной загрузки (рядом с `.part`).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct PartialMeta {
+    url: String,
+    etag: Option<String>,
+    last_modified: Option<String>,
+    total: Option<u64>,
+}
+
+async fn read_meta(path: &Path) -> Option<PartialMeta> {
+    let bytes = tokio::fs::read(path).await.ok()?;
+    serde_json::from_slice(&bytes).ok()
+}
+
+async fn write_meta(path: &Path, meta: &PartialMeta) -> Result<(), DownloadError> {
+    let bytes = serde_json::to_vec(meta)
+        .map_err(|err| DownloadError::Internal(format!("сериализация meta: {err}")))?;
+    tokio::fs::write(path, bytes).await.map_err(io_error)
+}
+
+async fn open_part(path: &Path, resume_from: u64) -> Result<File, DownloadError> {
+    if resume_from == 0 {
+        File::create(path).await.map_err(io_error)
+    } else {
+        OpenOptions::new()
+            .append(true)
+            .open(path)
+            .await
+            .map_err(io_error)
+    }
+}
+
+async fn reset_part(path: &Path) -> Result<(), DownloadError> {
+    match tokio::fs::remove_file(path).await {
+        Ok(()) => Ok(()),
+        Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(err) => Err(io_error(err)),
+    }
+}
+
+fn range_from(state: &ResumeState) -> Option<u64> {
+    (state.resume_from > 0).then_some(state.resume_from)
+}
+
+fn total_from_stream(stream: &HttpStream, resume_from: u64) -> Option<u64> {
+    if stream.status() == 206
+        && let Some(total) = stream
+            .header("content-range")
+            .and_then(|value| value.rsplit('/').next())
+            .and_then(|value| value.trim().parse::<u64>().ok())
+    {
+        return Some(total);
+    }
+    stream
+        .content_length()
+        .map(|length| length.saturating_add(resume_from))
+}
+
+/// Путь частичного файла: `<target>.part`.
+fn part_path(target: &Path) -> PathBuf {
+    let mut os = target.as_os_str().to_os_string();
+    os.push(".part");
+    PathBuf::from(os)
+}
+
+/// Путь метаданных: `<target>.part.meta.json`.
+fn meta_path(part: &Path) -> PathBuf {
+    let mut os = part.as_os_str().to_os_string();
+    os.push(".meta.json");
+    PathBuf::from(os)
+}
+
+fn io_error(err: io::Error) -> DownloadError {
+    // ENOSPC на Linux; отдельная формулировка помогает UI/логам.
+    if err.raw_os_error() == Some(28) {
+        DownloadError::Disk(format!("нет места на диске: {err}"))
+    } else {
+        DownloadError::Disk(err.to_string())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn part_and_meta_paths_are_siblings() {
+        let target = PathBuf::from("/tmp/rezka/film.mp4");
+        let part = part_path(&target);
+        assert_eq!(part, PathBuf::from("/tmp/rezka/film.mp4.part"));
+        assert_eq!(
+            meta_path(&part),
+            PathBuf::from("/tmp/rezka/film.mp4.part.meta.json")
+        );
+    }
+
+    #[test]
+    fn zero_attempts_is_rejected() {
+        let options = PureRustOptions {
+            max_attempts: 0,
+            ..PureRustOptions::default()
+        };
+        assert!(matches!(
+            PureRustDownloader::with_options(options),
+            Err(DownloadError::Internal(_))
+        ));
+    }
+}

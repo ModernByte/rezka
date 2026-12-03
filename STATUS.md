@@ -4,8 +4,8 @@
 > Детали — в [roadmap](docs/plans/roadmap.md) и [backlog](docs/plans/backlog.md).
 
 - **Текущая фаза:** Phase 0 — фундамент ядра
-- **Текущая версия:** `0.16.0`
-- **Последний PR:** #19 — resolver: метаданные и ссылки, общий HTTP-транспорт
+- **Текущая версия:** `0.17.0`
+- **Последний PR:** #20 — downloader: pure-Rust, resume, retry, лимит
 - **Обновлено:** 2026-12-03
 
 ---
@@ -40,10 +40,11 @@
 - [x] **#19** Resolver: `rezka-net` (общий транспорт, детект Anubis),
       парсеры страницы тайтла и потоков, `RezkaHttpResolver`/`MirrorResolver`,
       фикстуры фильма и сериала, failover-тесты — 147 тестов.
+- [x] **#20** Downloader: pure-Rust backend (Range/If-Range, `.part` + atomic
+      rename, retry, `Disk`), `LimitedDownloader` — 161 тест.
 
 ## Следующее (ближайшие PR)
 
-- [ ] **#20** Downloader (pure Rust, resume).
 - [ ] **#21** CLI `add`/`status` через демон.
 
 ## Follow-ups

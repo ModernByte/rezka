@@ -17,4 +17,6 @@ mod error;
 pub mod http;
 
 pub use error::HttpError;
-pub use http::{HeadInfo, HttpClient, HttpOptions, ensure_safe_url, looks_like_challenge};
+pub use http::{
+    HeadInfo, HttpClient, HttpOptions, HttpStream, ensure_safe_url, looks_like_challenge,
+};
