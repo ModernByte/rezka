@@ -3,6 +3,33 @@
 Формат основан на [Keep a Changelog](https://keepachangelog.com/ru/1.1.0/).
 Версионирование — [SemVer](https://semver.org/lang/ru/) (когда появится код).
 
+## [0.15.0] - 2026-12-03
+
+### Added
+
+- `rezka-search::http` — HTTP-транспорт на `reqwest` (rustls):
+  - HTTPS-only (loopback — исключение для тестов/локальных зеркал);
+  - таймауты, лимит редиректов и размера тела;
+  - классификация ошибок `Transient` / `Challenge` / `Backend`, детект
+    Cloudflare/DDoS-Guard;
+  - `HttpOptions` для настройки таймаутов, User-Agent и лимитов.
+- `rezka-search::parser` — HTML-парсер выдачи HDrezka:
+  - `parse_search_page`: карточки, постер, год, категория, пагинация
+    (`has_more`), различает «ничего не найдено» и «разметка изменилась»;
+  - `apply_filters`: фильтры по категории/году на клиенте.
+- `HttpSearchProvider` — рабочий провайдер поиска по `rezka.ag`/зеркалу.
+- Тесты на записанных фикстурах реальной выдачи + локальный HTTP-сервер;
+  +16 тестов (всего 120).
+
+### Changed
+
+- `SearchError` расширен вариантами `Transient`, `Challenge`, `Parse`.
+- Зависимости `rezka-search`: `reqwest`, `scraper`, `url`.
+
+### Docs
+
+- SPEC 010: раздел «Реализация (v0.15)», уточнены критерии приёмки.
+
 ## [0.14.0] - 2026-12-03
 
 ### Added
