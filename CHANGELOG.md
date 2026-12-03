@@ -11,12 +11,13 @@
 - **docs/** — документация реорганизована по лучшим практикам:
   `product/`, `research/`, `architecture/`, `engineering/`, `adr/`, `specs/`,
   `plans/`. Добавлен индекс [`docs/README.md`](docs/README.md).
-- **docs/adr/** — 9 Architecture Decision Records (Rust+Tokio, Unix-socket IPC,
-  SQLite+event sourcing, MiniJinja, downloader backends, тонкий Noctalia-плагин,
-  Cargo workspace, **TUI как основной клиент**, **API-first доступ к данным**).
-- **docs/specs/** — 11 спецификаций подсистем (домен, состояние/recovery, IPC,
-  resolver, downloader, именование, failure policies, CLI, Noctalia-плагин,
-  **поиск и метаданные**, **TUI**).
+- **docs/adr/** — 10 Architecture Decision Records (Rust+Tokio, Unix-socket IPC,
+  SQLite+event sourcing, MiniJinja, downloader backends, Cargo workspace,
+  **TUI как основной клиент**, **API-first доступ к данным**, **модель
+  распространения ядра**). ADR о тонком плагине — редирект в `rezka-noctalia`.
+- **docs/specs/** — 10 спецификаций ядра (домен, состояние/recovery, IPC,
+  resolver, downloader, именование, failure policies, CLI, **поиск и метаданные**,
+  **TUI**). Спека плагина перенесена в `rezka-noctalia`.
 - **docs/research/hdrezka-data-access.md** — исследование доступа к данным
   (нет официального API → API-first, HTML-парсинг как fallback).
 - **docs/plans/** — [`backlog.md`](docs/plans/backlog.md) (приоритеты `P0..P3`)
@@ -27,10 +28,14 @@
 ### Changed
 
 - **Изменены приоритеты:** сначала Rust-ядро, затем **TUI с поиском**
-  (постер, описание), затем паритет. Плагин Noctalia перенесён в `Future`
-  ([ADR-0008](docs/adr/0008-tui-primary-client.md)).
+  (постер, описание), затем паритет ([ADR-0008](docs/adr/0008-tui-primary-client.md)).
+- **Проект разделён на два репозитория:** этот (`rezka` — ядро + TUI) и
+  `ModernByte/rezka-noctalia` (плагин). Модель распространения —
+  [ADR-0010](docs/adr/0010-core-as-service-and-libraries.md): ядро как сервис +
+  библиотечные крейты; плагин зависит от бинарника и IPC, не от Cargo.
 - **Добавлено направление «Поиск»** по HDrezka (FR-120..127) и **TUI**
-  (FR-130..138); требования Noctalia FR-060..063 переведены в `Future`.
+  (FR-130..138); требования плагина перенесены в репозиторий `rezka-noctalia`
+  (`PLG-###`).
 - Данные получаем по принципу **API-first, иначе HTML-парсинг**
   ([ADR-0009](docs/adr/0009-api-first-data-access.md)).
 - Обновлены [`roadmap`](docs/plans/roadmap.md), [`backlog`](docs/plans/backlog.md),
@@ -53,7 +58,7 @@
 | `08-SECURITY.md` | `docs/engineering/security.md` |
 | `09-UX.md` | `docs/product/ux.md` |
 | `10-TECH-STACK.md` | `docs/architecture/tech-stack.md` |
-| `11-NOCTALIA-PLUGIN.md` | `docs/architecture/noctalia-plugin.md` |
+| `11-NOCTALIA-PLUGIN.md` | `rezka-noctalia` → `docs/architecture/overview.md` |
 | `12-DEVELOPMENT.md` | `docs/engineering/development.md` |
 | `13-ROADMAP.md` | `docs/plans/roadmap.md` |
 | `14-FEATURES.md` | `docs/product/features.md` |

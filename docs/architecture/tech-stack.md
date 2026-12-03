@@ -33,11 +33,15 @@
 - `hickory-resolver` для DNS
 - `moka` для кэшей
 
-## Noctalia plugin
+## Распространение
 
-- Luau (то, что даёт Noctalia v5)
-- `plugin_api` — актуальный на момент реализации (смотреть docs.noctalia.dev)
-- IPC через `noctalia.runAsync` / сокет напрямую
+- **Библиотечные крейты** (`rezka-core`, `rezka-ipc`, …) — на crates.io для
+  Rust-потребителей.
+- **Бинарник/сервис `rezka`** — `cargo install rezka`, AUR или релиз-бинарь;
+  демон как `systemd --user`.
+- **Плагин Noctalia** — отдельный репозиторий `ModernByte/rezka-noctalia`
+  (Luau). Зависит от установленного бинарника и общается по IPC, **не** от
+  Cargo-крейта ([ADR-0010](../adr/0010-core-as-service-and-libraries.md)).
 
 ## Системные зависимости (runtime)
 

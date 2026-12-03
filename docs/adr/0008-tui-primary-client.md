@@ -2,7 +2,7 @@
 
 - **Статус:** accepted
 - **Дата:** 2026-12-03
-- **Контекст/Требования:** FR-130, FR-060, FR-061
+- **Контекст/Требования:** FR-130; плагин — см. `rezka-noctalia` (PLG-003, PLG-010)
 - **Заменяет приоритет:** пересматривает порядок из ADR-0006 (не отменяет его)
 
 ## Контекст
@@ -44,5 +44,5 @@ ADR-0006 (тонкий фронтенд поверх daemon) остаётся в
 ## Ссылки
 
 - [`docs/specs/011-tui.md`](../specs/011-tui.md)
-- [`docs/architecture/noctalia-plugin.md`](../architecture/noctalia-plugin.md)
+- Плагин (отдельный репозиторий): `https://github.com/ModernByte/rezka-noctalia`
 - [ADR-0006](0006-thin-noctalia-plugin.md)

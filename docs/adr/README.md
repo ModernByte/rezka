@@ -32,7 +32,8 @@
 | [0003](0003-sqlite-event-sourced-state.md) | SQLite + event sourcing для состояния | accepted |
 | [0004](0004-minijinja-naming-templates.md) | MiniJinja для шаблонов имён | accepted |
 | [0005](0005-downloader-backends.md) | Pure-Rust downloader по умолчанию, aria2c опционально | accepted |
-| [0006](0006-thin-noctalia-plugin.md) | Noctalia-плагин как тонкий фронтенд | accepted (реализация отложена) |
+| [0006](0006-thin-noctalia-plugin.md) | Noctalia-плагин как тонкий фронтенд | перенесено в `rezka-noctalia` (ADR-0001) |
 | [0007](0007-cargo-workspace.md) | Cargo workspace из доменных крейтов | accepted |
 | [0008](0008-tui-primary-client.md) | TUI как основной клиент, Noctalia отложен | accepted |
 | [0009](0009-api-first-data-access.md) | API-first доступ к данным, парсинг как fallback | accepted |
+| [0010](0010-core-as-service-and-libraries.md) | Ядро — сервис; библиотечные крейты для Rust | accepted |

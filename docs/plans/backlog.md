@@ -17,7 +17,8 @@
 **Правило выбора:** не начинать `P1`, пока открыт `P0`; не начинать `P2/P3`,
 пока не закрыт предыдущий уровень — без явного указания пользователя.
 
-> **Декабрь 2026:** ядро → **TUI + поиск** → паритет. Noctalia-плагин отложен
+> **Декабрь 2026:** ядро → **TUI + поиск** → паритет. Noctalia-плагин выделен в
+> отдельный репозиторий `ModernByte/rezka-noctalia`
 > ([ADR-0008](../adr/0008-tui-primary-client.md)).
 
 ## Статусы
@@ -146,13 +147,9 @@
 
 ## Future — отложено
 
-| ID | Требование | Спека | Статус |
-|----|------------|-------|--------|
-| FR-060 | Noctalia panel | [009](../specs/009-noctalia-plugin.md) | Todo |
-| FR-061 | Noctalia service (autostart) | [009](../specs/009-noctalia-plugin.md) | Todo |
-| FR-062 | Noctalia widget | [009](../specs/009-noctalia-plugin.md) | Todo |
-| FR-063 | Noctalia launcher | [009](../specs/009-noctalia-plugin.md) | Todo |
-| FR-035 | Уведомления с действиями | [009](../specs/009-noctalia-plugin.md) | Todo |
+> Требования плагина Noctalia (`PLG-###`) перенесены в репозиторий
+> **`ModernByte/rezka-noctalia`** (`docs/plans/backlog.md`). Здесь остаются
+> только задачи ядра.
 
 ---
 

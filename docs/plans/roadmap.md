@@ -5,8 +5,8 @@
 [`definition-of-done.md`](definition-of-done.md).
 
 **Смена порядка (декабрь 2026):** сначала Rust-ядро, затем **TUI с поиском**
-(постер, описание). Плагин Noctalia перенесён в `Future`
-([ADR-0008](../adr/0008-tui-primary-client.md)).
+(постер, описание). Плагин Noctalia выделен в отдельный репозиторий
+`ModernByte/rezka-noctalia` ([ADR-0008](../adr/0008-tui-primary-client.md)).
 
 **Правило:** фаза считается завершённой, только когда все её `P0/P1`-задачи —
 `Done` и пройден критерий готовности фазы.
@@ -102,8 +102,8 @@
 
 ## Future (после MVP)
 
-- **Noctalia-плагин** (тонкий фронтенд, ADR-0006): panel, widget, launcher,
-  уведомления — FR-060..063
+- **Noctalia-плагин** — в отдельном репозитории `ModernByte/rezka-noctalia`
+  (тонкий фронтенд). Здесь — только IPC-контракт.
 - Headless fallback для жёсткого Cloudflare
 - Простой web-UI на localhost
 - Плагинная система резолверов

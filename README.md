@@ -1,10 +1,11 @@
 # Rezka
 
-**Современный, отказоустойчивый загрузчик медиа с HDrezka и зеркал**
-для Noctalia Shell v5+ и standalone-использования.
+**Современный, отказоустойчивый загрузчик медиа с HDrezka и зеркал**:
+Rust-ядро (daemon + CLI) и TUI.
 
 > Переписываем лучшие идеи [HDrezka Grabber](https://github.com/kristal374/HDrezka-Grabber)
-> на Rust + тонкий Luau-плагин Noctalia.
+> на Rust. Плагин Noctalia — в отдельном репозитории
+> [rezka-noctalia](https://github.com/ModernByte/rezka-noctalia).
 > **Полный функциональный паритет** с оригиналом + улучшения.
 
 ---
@@ -23,10 +24,8 @@
    - поиск с постерами и описанием
    - очередь, прогресс, управление загрузками
 
-3. **Плагин Noctalia** (отложен) — тонкий UI в shell на будущее
-
-Один backend — несколько фронтов (TUI, CLI, позже Noctalia/web-UI).
-Данные получаем по принципу **API-first, иначе HTML-парсинг**.
+Один backend — несколько фронтов (TUI, CLI; отдельно — плагин Noctalia и
+будущий web-UI). Данные получаем по принципу **API-first, иначе HTML-парсинг**.
 
 ---
 
@@ -39,7 +38,7 @@
 |--------|------------|
 | [docs/product](docs/product/) | [vision](docs/product/vision.md), [ux](docs/product/ux.md), [features](docs/product/features.md) (реестр требований `FR-###`) |
 | [docs/research](docs/research/) | [разбор HDrezka Grabber](docs/research/hdrezka-grabber-analysis.md), [доступ к данным](docs/research/hdrezka-data-access.md) |
-| [docs/architecture](docs/architecture/) | [overview](docs/architecture/overview.md), [domain-model](docs/architecture/domain-model.md), [ipc-protocol](docs/architecture/ipc-protocol.md), [tech-stack](docs/architecture/tech-stack.md), [noctalia-plugin](docs/architecture/noctalia-plugin.md) |
+| [docs/architecture](docs/architecture/) | [overview](docs/architecture/overview.md), [domain-model](docs/architecture/domain-model.md), [ipc-protocol](docs/architecture/ipc-protocol.md), [tech-stack](docs/architecture/tech-stack.md) |
 | [docs/engineering](docs/engineering/) | [performance](docs/engineering/performance.md), [reliability](docs/engineering/reliability.md), [security](docs/engineering/security.md), [development](docs/engineering/development.md) |
 | [docs/adr](docs/adr/) | Принятые архитектурные решения |
 | [docs/specs](docs/specs/) | Реализуемые спецификации подсистем |
@@ -77,7 +76,8 @@ rezka add "https://rezka.ag/..." --voice "LostFilm" --quality 1080
 rezka ls
 ```
 
-Плагин Noctalia (`modernbyte/rezka`) — позже, в `Future`.
+Плагин Noctalia — в отдельном репозитории
+[modernbyte/rezka-noctalia](https://github.com/ModernByte/rezka-noctalia).
 
 ---
 
@@ -91,8 +91,8 @@ rezka/
 └── docs/              # вся документация (см. docs/README.md)
 ```
 
-Директории `crates/`, `noctalia-plugin/`, `systemd/` появятся на Phase 0
-([development](docs/engineering/development.md)).
+Директории `crates/` и `systemd/` появятся на Phase 0; плагин — отдельный
+репозиторий ([development](docs/engineering/development.md)).
 
 ---
 

@@ -1,62 +1,63 @@
 # Разработка
 
-## Структура репозитория (предложение)
+## Структура репозитория
 
 ```
 rezka/
 ├── Cargo.toml                 # workspace
 ├── crates/
-│   ├── rezka-core/            # домен + queue + state
-│   ├── rezka-resolver/        # парсеры и получение ссылок (API-first)
-│   ├── rezka-search/          # поиск и метаданные (API/parser)
-│   ├── rezka-downloader/      # pure + aria2 backends
-│   ├── rezka-ipc/             # протокол + server
-│   ├── rezka-cli/             # clap binary (daemon + CLI)
-│   └── rezka-tui/             # ratatui: поиск, очередь, управление
-├── noctalia-plugin/           # Luau плагин (future)
-│   ├── plugin.toml
-│   ├── *.luau
-│   └── translations/
+│   ├── rezka-core/            # домен + queue + state (lib)
+│   ├── rezka-resolver/        # парсеры и ссылки, API-first (lib)
+│   ├── rezka-search/          # поиск и метаданные, API/parser (lib)
+│   ├── rezka-downloader/      # pure + aria2 backends (lib)
+│   ├── rezka-ipc/             # протокол + server (lib)
+│   ├── rezka-cli/             # бинарь: daemon + CLI (clap)
+│   └── rezka-tui/             # бинарь: TUI (ratatui)
 ├── docs/                      # эта документация
 ├── systemd/
 │   └── rezka.service          # user unit
 └── README.md
 ```
 
+Библиотечные крейты публикуются на crates.io; бинарник `rezka` ставится через
+`cargo install`, AUR или релиз-бинарь
+([ADR-0010](../adr/0010-core-as-service-and-libraries.md)).
+
 ## Режимы запуска бинаря
 
 ```bash
 rezka daemon                  # основной режим
-rezka add ...                 # CLI команда (подключается к daemon или работает one-shot)
+rezka                         # TUI (основной интерфейс)
+rezka add ...                 # CLI (подключается к daemon или one-shot)
 rezka --socket /tmp/test.sock daemon
 ```
 
 ## Тестирование
 
-- Unit-тесты доменной логики и state machine
-- Integration-тесты resolver'а против записанных HTML-фикстур
-- Contract-тесты IPC
-- Ручной `rezka doctor`
+- Unit-тесты доменной логики и state machine.
+- Integration-тесты resolver'а против записанных HTML-фикстур.
+- Contract-тесты IPC.
+- Ручной `rezka doctor`.
 
 ## CI
 
 - `cargo fmt --check`
-- `cargo clippy -- -D warnings`
+- `cargo clippy --all-targets -- -D warnings`
 - `cargo test`
 - `cargo audit`
 - Сборка release-бинарника
 
-## Локальная разработка плагина
+## Публикация
 
-```bash
-# path source в конфиге Noctalia
-[[plugins.source]]
-name     = "local-rezka"
-kind     = "path"
-location = "/path/to/rezka/noctalia-plugin"
-```
+- `cargo publish` — библиотечные крейты на crates.io.
+- Бинарник — `cargo install`, AUR, GitHub Releases.
+- При несовместимом изменении IPC — поднять `protocol_version`.
 
-Hot-reload `.luau` файлов работает из коробки.
+## Смежный репозиторий: плагин
+
+Плагин Noctalia живёт **отдельно**: `ModernByte/rezka-noctalia` (Luau). Он
+зависит от установленного бинарника `rezka` и общается по IPC, а не через
+Cargo. Локальная разработка и документация плагина — в его репозитории.
 
 ## Конфигурация
 

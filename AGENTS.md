@@ -13,8 +13,11 @@
 - **Rust-ядра** (`rezka`): daemon + CLI — поиск/resolve ссылок, очередь,
   скачивание, состояние, восстановление после сбоев;
 - **TUI** (`ratatui`): основной интерфейс — поиск с постерами и описанием,
-  очередь, управление;
-- **тонкого Luau-плагина Noctalia** (отложен в `Future`).
+  очередь, управление.
+
+Плагин Noctalia — в **отдельном репозитории** `ModernByte/rezka-noctalia`
+(Luau, тонкий фронтенд). В этом репозитории остаётся только IPC-контракт для
+него. Модель распространения — [ADR-0010](docs/adr/0010-core-as-service-and-libraries.md).
 
 Порядок реализации: **ядро → TUI + поиск → паритет**. Данные получаем по
 принципу **API-first, иначе HTML-парсинг** (ADR-0009).
@@ -62,17 +65,17 @@ rezka/
 │   ├── README.md             # карта документации и соглашения
 │   ├── product/              # ЧТО и ДЛЯ КОГО (vision, ux, features)
 │   ├── research/             # анализ внешних решений
-│   ├── architecture/         # КАК устроено (overview, domain, ipc, stack, plugin)
+│   ├── architecture/         # КАК устроено (overview, domain, ipc, stack)
 │   ├── engineering/          # КАЧЕСТВО (performance, reliability, security, development)
 │   ├── adr/                  # ПОЧЕМУ так решили (ADR, нумерованные)
 │   ├── specs/                # КОНТРАКТЫ подсистем (нумерованные)
 │   └── plans/                # ЧТО и КОГДА (roadmap, backlog, definition-of-done)
 ├── crates/                   # Rust workspace (появится на Phase 0)
-├── noctalia-plugin/          # Luau-плагин Noctalia
 └── systemd/                  # user unit для daemon
 ```
 
-Директории кода появятся по мере реализации (`docs/plans/roadmap.md`).
+Плагин Noctalia — в **смежном репозитории** `ModernByte/rezka-noctalia`, не
+здесь. Директории кода появятся по мере реализации (`docs/plans/roadmap.md`).
 
 ---
 
@@ -126,10 +129,13 @@ rezka/
 - Async — `tokio`; блокирующее — через `spawn_blocking`.
 - Логи — `tracing`, структурированно.
 
-### Luau (плагин Noctalia — отложен, `Future`)
+### Смежный репозиторий (плагин)
 
-- Плагин **тонкий**: без бизнес-логики, только UI + вызовы `rezka`.
-- Взаимодействие — через Unix-socket IPC или `rezka --json <cmd>`.
+- Плагин Noctalia — `ModernByte/rezka-noctalia` (Luau), **не здесь**.
+- Он зависит от установленного бинарника `rezka` и общается по IPC; Cargo-крейт
+  не используется (Luau его не линкует).
+- Меняешь IPC — синхронизируй с репозиторием плагина и подними
+  `protocol_version`.
 
 ### Общие
 
@@ -175,7 +181,8 @@ rezka --json ls
    ядро (Phase 1) → **TUI + поиск** (Phase 2).
 3. `P2` — паритет с оригиналом.
 4. `P3` — улучшения.
-5. `Future` (Noctalia и пр.) — только по явному указанию.
+5. `Future` — только по явному указанию; плагин Noctalia живёт в своём
+   репозитории.
 
 Не бери задачу из более низкого приоритета, пока открыт `P0`, без явного
 указания пользователя.
@@ -214,3 +221,4 @@ rezka --json ls
 - Спеки: [`docs/specs/`](docs/specs/) (поиск — SPEC 010, TUI — SPEC 011)
 - Решения: [`docs/adr/`](docs/adr/)
 - План работ: [`docs/plans/roadmap.md`](docs/plans/roadmap.md)
+- Плагин (отдельно): `https://github.com/ModernByte/rezka-noctalia`

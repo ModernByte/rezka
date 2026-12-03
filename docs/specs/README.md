@@ -20,9 +20,11 @@
 | [006](006-naming-and-filesystem.md) | Именование и файловая система | P1 | draft |
 | [007](007-failure-policies.md) | Политики при сбоях | P1 | draft |
 | [008](008-cli.md) | CLI | P1 | draft |
-| [009](009-noctalia-plugin.md) | Noctalia-плагин (отложен) | Future | draft |
 | [010](010-search-and-metadata.md) | Поиск и метаданные HDrezka | P1 | draft |
 | [011](011-tui.md) | TUI (основной интерфейс) | P1 | draft |
+
+> Спека плагина Noctalia перенесена в репозиторий `ModernByte/rezka-noctalia`
+> (`docs/specs/001-plugin.md`).
 
 ## Формат
 

@@ -14,7 +14,7 @@
 |------------|--------------------|------------|
 | [`product/`](product/) | Что и для кого? | [vision](product/vision.md), [ux](product/ux.md), [features](product/features.md) |
 | [`research/`](research/) | Что берём у других? | [разбор HDrezka Grabber](research/hdrezka-grabber-analysis.md), [доступ к данным (API/парсинг)](research/hdrezka-data-access.md) |
-| [`architecture/`](architecture/) | Как устроено? | [overview](architecture/overview.md), [domain-model](architecture/domain-model.md), [ipc-protocol](architecture/ipc-protocol.md), [tech-stack](architecture/tech-stack.md), [noctalia-plugin](architecture/noctalia-plugin.md) |
+| [`architecture/`](architecture/) | Как устроено? | [overview](architecture/overview.md), [domain-model](architecture/domain-model.md), [ipc-protocol](architecture/ipc-protocol.md), [tech-stack](architecture/tech-stack.md) |
 | [`engineering/`](engineering/) | Как делать качественно? | [performance](engineering/performance.md), [reliability](engineering/reliability.md), [security](engineering/security.md), [development](engineering/development.md) |
 | [`adr/`](adr/) | Почему так решили? | Architecture Decision Records |
 | [`specs/`](specs/) | Точный контракт? | Реализуемые спецификации подсистем |
