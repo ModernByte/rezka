@@ -71,6 +71,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "async-trait"
+version = "0.1.92"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "82f6aeea286b8eb4dd3431a1be1b59d290ace00f5bfd8e2a159bc2a05e2c1667"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 3.0.10",
+]
+
+[[package]]
 name = "autocfg"
 version = "1.5.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -503,7 +514,7 @@ checksum = "d902046e6a28a1e4c3cab97258a0ce11e994903f01c2d97a9447a0b3df85f4f6"
 
 [[package]]
 name = "rezka-cli"
-version = "0.12.1"
+version = "0.14.0"
 dependencies = [
  "clap",
  "rezka-core",
@@ -518,7 +529,7 @@ dependencies = [
 
 [[package]]
 name = "rezka-core"
-version = "0.12.1"
+version = "0.14.0"
 dependencies = [
  "chrono",
  "rusqlite",
@@ -531,7 +542,7 @@ dependencies = [
 
 [[package]]
 name = "rezka-daemon"
-version = "0.12.1"
+version = "0.14.0"
 dependencies = [
  "rezka-core",
  "rezka-ipc",
@@ -544,11 +555,11 @@ dependencies = [
 
 [[package]]
 name = "rezka-downloader"
-version = "0.12.1"
+version = "0.14.0"
 
 [[package]]
 name = "rezka-ipc"
-version = "0.12.1"
+version = "0.14.0"
 dependencies = [
  "futures-util",
  "rezka-core",
@@ -562,15 +573,21 @@ dependencies = [
 
 [[package]]
 name = "rezka-resolver"
-version = "0.12.1"
+version = "0.14.0"
 
 [[package]]
 name = "rezka-search"
-version = "0.12.1"
+version = "0.14.0"
+dependencies = [
+ "async-trait",
+ "rezka-core",
+ "thiserror",
+ "tokio",
+]
 
 [[package]]
 name = "rezka-tui"
-version = "0.12.1"
+version = "0.14.0"
 
 [[package]]
 name = "rsqlite-vfs"

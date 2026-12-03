@@ -16,6 +16,7 @@ pub mod event;
 pub mod failure;
 pub mod ids;
 pub mod job;
+pub mod search;
 pub mod status;
 pub mod store;
 pub mod title;
@@ -30,6 +31,7 @@ pub use failure::{
 };
 pub use ids::{ArtifactId, JobId, TitleId, VoiceId};
 pub use job::{DownloadJob, ErrorCategory, JobError, JobProgress};
+pub use search::{QualityOption, SearchPage, SearchQuery, SearchResult, TitleMetadata};
 pub use status::{ArtifactStatus, ArtifactTransitionError, JobStatus, JobTransitionError};
 pub use store::{
     CURRENT_SCHEMA_VERSION, RecoveryPolicy, RecoveryReport, Store, StoreError, StoredEvent,

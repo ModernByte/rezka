@@ -4,8 +4,8 @@
 > Детали — в [roadmap](docs/plans/roadmap.md) и [backlog](docs/plans/backlog.md).
 
 - **Текущая фаза:** Phase 0 — фундамент ядра
-- **Текущая версия:** `0.13.0`
-- **Последний PR:** #16 — bounded TTL/LRU-кэш
+- **Текущая версия:** `0.14.0`
+- **Последний PR:** #17 — поиск: типы, провайдеры, кэш
 - **Обновлено:** 2026-12-03
 
 ---
@@ -34,13 +34,14 @@
 - [x] **#14** CLI `config get/set/reset` (чтение/запись TOML, атомарно) — 91 тест.
 - [x] **#15** Автосоздание tag+release и динамический бейдж версии.
 - [x] **#16** Ограниченный TTL/LRU-кэш (`rezka-core::TtlCache`) — 98 тестов.
+- [x] **#17** Поиск: типы, `SearchProvider`, кэш-обёртка, fallback — 104 теста.
 
 ## Следующее (ближайшие PR)
 
-- [ ] **#17** Resolver (API-first/parser) + поиск + кэш.
-- [ ] **#18** Downloader (pure Rust, resume).
-- [ ] **#19** CLI `add`/`status` через демон.
-- [ ] **#20** `rezka doctor --repair`.
+- [ ] **#18** HTTP-клиент (reqwest) + HTML-парсер поиска на фикстурах.
+- [ ] **#19** Resolver (API-first/parser) + типы resolve.
+- [ ] **#20** Downloader (pure Rust, resume).
+- [ ] **#21** CLI `add`/`status` через демон.
 
 ## Follow-ups
 

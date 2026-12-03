@@ -3,6 +3,20 @@
 Формат основан на [Keep a Changelog](https://keepachangelog.com/ru/1.1.0/).
 Версионирование — [SemVer](https://semver.org/lang/ru/) (когда появится код).
 
+## [0.14.0] - 2026-12-03
+
+### Added
+
+- Типы поиска в `rezka-core::search`: `SearchQuery`, `SearchResult`,
+  `SearchPage`, `TitleMetadata`, `QualityOption`.
+- `rezka-search`: `SearchProvider` (async), `CachedSearchProvider` (TTL/LRU),
+  `FallbackProvider` (API-first → parser), `StaticSearchProvider`.
+- +6 тестов (всего 104).
+
+### Docs
+
+- SPEC 010: раздел «Реализация (v0.14)».
+
 ## [0.13.0] - 2026-12-03
 
 ### Added
