@@ -4,8 +4,8 @@
 > Детали — в [roadmap](docs/plans/roadmap.md) и [backlog](docs/plans/backlog.md).
 
 - **Текущая фаза:** Phase 0 — фундамент ядра
-- **Текущая версия:** `0.3.0`
-- **Последний PR:** #3 — доменная модель, часть 2 (задачи/артефакты/FSM)
+- **Текущая версия:** `0.4.0`
+- **Последний PR:** #4 — FailurePolicy и доменные события
 - **Обновлено:** 2026-12-03
 
 ---
@@ -21,13 +21,14 @@
       `EpisodeRange`, `Quality`, идентификаторы.
 - [x] **#3** Домен, часть 2: `DownloadJob`, `FileArtifact`, статусы и
       конечные автоматы (29 тестов).
+- [x] **#4** `FailurePolicy`, `DomainEvent`, per-job политика (33 теста).
 
 ## Следующее (ближайшие PR)
 
-- [ ] **#4** `FailurePolicy` и доменные события (`rezka-core`).
 - [ ] **#5** IPC-сообщения (типы) в `rezka-ipc`.
 - [ ] **#6** CLI-каркас на `clap` (`daemon`/`ping`/`--version`).
 - [ ] **#7** Хранилище состояния (SQLite + event log) — SPEC 002.
+- [ ] **#8** Конфиг (`toml`, XDG) — SPEC / docs.
 
 ## Follow-ups
 

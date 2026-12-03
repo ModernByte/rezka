@@ -4,6 +4,7 @@ use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
 use crate::artifact::FileArtifact;
+use crate::failure::FailurePolicy;
 use crate::ids::{JobId, VoiceId};
 use crate::status::{JobStatus, JobTransitionError};
 use crate::title::{EpisodeRange, Title};
@@ -75,6 +76,8 @@ pub struct DownloadJob {
     pub download_subtitles: bool,
     /// Приоритет в очереди.
     pub priority: Priority,
+    /// Политика при сбоях (переопределяет глобальную).
+    pub failure_policy: FailurePolicy,
     /// Текущий статус.
     pub status: JobStatus,
     /// Время создания.
@@ -106,6 +109,7 @@ impl DownloadJob {
             episode_range: None,
             download_subtitles: false,
             priority: Priority::default(),
+            failure_policy: FailurePolicy::default(),
             status: JobStatus::Pending,
             created_at: now,
             updated_at: now,
