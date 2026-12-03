@@ -4,110 +4,100 @@
 [![Version](https://img.shields.io/github/v/release/ModernByte/rezka?sort=semver&label=version)](https://github.com/ModernByte/rezka/releases)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 [![Rust 1.85+](https://img.shields.io/badge/rust-1.85%2B-orange.svg)](rust-toolchain.toml)
-[![Phase 0](https://img.shields.io/badge/phase-0%20foundation-informational.svg)](docs/plans/roadmap.md)
-[![Docs](https://img.shields.io/badge/docs-ready-blue.svg)](docs/README.md)
-[![PRs welcome](https://img.shields.io/badge/PRs-welcome-brightgreen.svg)](AGENTS.md)
+[![Status: alpha](https://img.shields.io/badge/status-alpha-orange.svg)](STATUS.md)
 
-**Современный, отказоустойчивый загрузчик медиа с HDrezka и зеркал**:
-Rust-ядро (daemon + CLI) и TUI.
+**Rezka — загрузчик фильмов и сериалов с HDrezka.** Ставит загрузки в очередь,
+докачивает после обрыва связи и продолжает работу после перезапуска.
 
-> Переписываем лучшие идеи [HDrezka Grabber](https://github.com/kristal374/HDrezka-Grabber)
-> на Rust. Плагин Noctalia — в отдельном репозитории
-> [rezka-noctalia](https://github.com/ModernByte/rezka-noctalia).
-> **Полный функциональный паритет** с оригиналом + улучшения.
+> Проект в активной разработке. Ядро уже умеет находить тайтлы и получать
+> ссылки, но команды «добавить и скачать» ещё не подключены — скачать фильм
+> прямо сейчас нельзя. Следите за [релизами](https://github.com/ModernByte/rezka/releases).
 
 ---
 
-## Что это
+## Что уже работает
 
-**Rezka** — это:
+- **Демон** — работает в фоне и хранит состояние на диске.
+- **Восстановление** — после падения или перезапуска задачи не теряются.
+- **Настройки** — обычный `config.toml`, чтение и изменение через CLI.
+- **Диагностика** — `rezka doctor` показывает версию, пути и состояние демона.
+- **Основа загрузчика** — поиск, получение ссылок и скачивание с докачкой уже
+  реализованы внутри; осталось соединить их с командами.
 
-1. **Rust-ядро** (`rezka`) — daemon + CLI
-   - поиск по HDrezka (постер, описание) и получение прямых ссылок
-   - умная очередь загрузок, параллельность, retry, resume
-   - шаблоны имён файлов, озвучки, качества, субтитры
-   - восстановление состояния после краша/перезагрузки
+## Что появится дальше
 
-2. **TUI** — основной интерфейс (`ratatui`)
-   - поиск с постерами и описанием
-   - очередь, прогресс, управление загрузками
+- команды `rezka search` и `rezka add`;
+- очередь загрузок с прогрессом;
+- TUI — основной интерфейс в терминале;
+- выбор озвучки, качества и серий;
+- шаблоны имён файлов и субтитры.
 
-Один backend — несколько фронтов (TUI, CLI; отдельно — плагин Noctalia и
-будущий web-UI). Данные получаем по принципу **API-first, иначе HTML-парсинг**.
-
----
-
-## Документация
-
-Вся документация — в [`docs/`](docs/README.md). Это единственная точка входа.
-Для ИИ-агентов и контрибьюторов обязателен [AGENTS.md](AGENTS.md).
-
-| Раздел | Содержание |
-|--------|------------|
-| [docs/product](docs/product/) | [vision](docs/product/vision.md), [ux](docs/product/ux.md), [features](docs/product/features.md) (реестр требований `FR-###`) |
-| [docs/research](docs/research/) | [разбор HDrezka Grabber](docs/research/hdrezka-grabber-analysis.md), [доступ к данным](docs/research/hdrezka-data-access.md) |
-| [docs/architecture](docs/architecture/) | [overview](docs/architecture/overview.md), [domain-model](docs/architecture/domain-model.md), [ipc-protocol](docs/architecture/ipc-protocol.md), [tech-stack](docs/architecture/tech-stack.md) |
-| [docs/engineering](docs/engineering/) | [performance](docs/engineering/performance.md), [reliability](docs/engineering/reliability.md), [security](docs/engineering/security.md), [development](docs/engineering/development.md) |
-| [docs/adr](docs/adr/) | Принятые архитектурные решения |
-| [docs/specs](docs/specs/) | Реализуемые спецификации подсистем |
-| [docs/plans](docs/plans/) | [roadmap](docs/plans/roadmap.md), [backlog](docs/plans/backlog.md), [definition-of-done](docs/plans/definition-of-done.md) |
-
-**Быстрые ссылки:** [Roadmap](docs/plans/roadmap.md) ·
-[Backlog / приоритеты](docs/plans/backlog.md) ·
-[Требования](docs/product/features.md) · [Спеки](docs/specs/) · [ADR](docs/adr/)
+Порядок работ — в [roadmap](docs/plans/roadmap.md).
 
 ---
 
-## Статус
+## Установка
 
-Проект на стадии проектирования: документация готова, код ещё не начат.
-Текущая фаза — **Phase 0** ([roadmap](docs/plans/roadmap.md)).
-Порядок: Rust-ядро → TUI с поиском → паритет.
-
----
-
-## Быстрый старт (будущий)
+Пока только сборка из исходников. Нужен [Rust](https://rustup.rs/) 1.85 или
+новее и Linux.
 
 ```bash
-# Установка (пример)
-paru -S rezka          # или cargo install
-
-# Запуск daemon
-rezka daemon
-
-# Основной интерфейс — TUI: поиск с постерами + очередь
-rezka                  # или rezka tui
-
-# CLI (автоматизация)
-rezka search "Интерстеллар"
-rezka add "https://rezka.ag/..." --voice "LostFilm" --quality 1080
-rezka ls
+git clone https://github.com/ModernByte/rezka.git
+cd rezka
+cargo build --release
 ```
 
-Плагин Noctalia — в отдельном репозитории
-[modernbyte/rezka-noctalia](https://github.com/ModernByte/rezka-noctalia).
+Готовый бинарник — `target/release/rezka`. Пакетов в AUR и готовых сборок пока
+нет; они появятся после MVP.
+
+## Быстрый старт
+
+Запустите демон в одном терминале:
+
+```bash
+./target/release/rezka daemon
+```
+
+В другом терминале проверьте, что он отвечает:
+
+```bash
+./target/release/rezka ping        # pong
+./target/release/rezka ls          # список задач
+./target/release/rezka doctor      # версия, пути, состояние
+```
+
+Запуск `rezka` без команды пока показывает заглушку TUI — интерфейс появится
+позже.
+
+## Настройки
+
+Файл настроек: `~/.config/rezka/config.toml` (или `$XDG_CONFIG_HOME`).
+Если файла нет, используются значения по умолчанию.
+
+```toml
+[download]
+max_concurrent_downloads = 4   # сколько файлов качать одновременно
+max_attempts = 3               # попыток на файл
+retry_delay_secs = 5           # пауза перед повтором
+```
+
+Читать и менять значения можно через CLI:
+
+```bash
+./target/release/rezka config get download.max_concurrent_downloads
+./target/release/rezka config set download.max_attempts 5
+```
+
+Все параметры — в [SPEC 012](docs/specs/012-config.md).
 
 ---
 
-## Структура репозитория
+## Для разработчиков
 
-```
-rezka/
-├── AGENTS.md          # канон для агентов и контрибьюторов
-├── README.md
-├── CHANGELOG.md
-└── docs/              # вся документация (см. docs/README.md)
-```
-
-Директории `crates/` и `systemd/` появятся на Phase 0; плагин — отдельный
-репозиторий ([development](docs/engineering/development.md)).
-
----
+Разработка, архитектура, тесты и правила PR — в [CONTRIBUTING.md](CONTRIBUTING.md).
+Обязательный канон проекта — [AGENTS.md](AGENTS.md).
+Полная карта документации — [docs/README.md](docs/README.md).
 
 ## Лицензия
 
-MIT (планируется)
-
----
-
-*Документация актуальна на декабрь 2026.*
+[MIT](LICENSE).

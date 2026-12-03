@@ -1,5 +1,19 @@
 # Разработка
 
+Краткий старт, проверки и правила PR — в [CONTRIBUTING.md](../../CONTRIBUTING.md).
+Здесь — детали окружения, сборки и текущего состояния кода.
+
+## Текущее состояние
+
+- Phase 0: домен, состояние, IPC, демон, конфиг — готовы.
+- Phase 1: поиск, resolver и pure-Rust downloader — готовы как библиотеки.
+- CLI: работают `daemon`, `ping`, `ls`, `config`, `doctor`; `add`, `search`,
+  `pause`/`resume`/`cancel`/`retry` — заглушки.
+- TUI — заглушка, появится в Phase 2.
+
+Актуальный статус — в [STATUS.md](../../STATUS.md), план — в
+[roadmap](../plans/roadmap.md).
+
 ## Структура репозитория
 
 ```
@@ -10,44 +24,72 @@ rezka/
 │   ├── rezka-net/             # общий HTTP-транспорт, безопасные настройки (lib)
 │   ├── rezka-resolver/        # парсеры и ссылки, API-first (lib)
 │   ├── rezka-search/          # поиск и метаданные, API/parser (lib)
-│   ├── rezka-downloader/      # pure + aria2 backends (lib)
+│   ├── rezka-downloader/      # pure-Rust backend (+ aria2 в планах) (lib)
 │   ├── rezka-ipc/             # протокол + server (lib)
 │   ├── rezka-daemon/          # жизненный цикл демона + обработчики IPC (lib)
 │   ├── rezka-cli/             # бинарь `rezka`: daemon + CLI + запуск TUI
-│   └── rezka-tui/             # lib: TUI (ratatui)
+│   └── rezka-tui/             # lib: TUI (ratatui), Phase 2
 ├── docs/                      # эта документация
 ├── systemd/
 │   └── rezka.service          # user unit
-└── README.md
+├── CONTRIBUTING.md            # вход для разработчика
+└── README.md                  # вход для пользователя
 ```
 
 Библиотечные крейты публикуются на crates.io; бинарник `rezka` ставится через
 `cargo install`, AUR или релиз-бинарь
 ([ADR-0010](../adr/0010-core-as-service-and-libraries.md)).
 
-## Режимы запуска бинаря
+## Сборка и запуск
 
 ```bash
-rezka daemon                  # основной режим
-rezka                         # TUI (основной интерфейс)
-rezka add ...                 # CLI (подключается к daemon или one-shot)
-rezka --socket /tmp/test.sock daemon
+cargo build --release
+./target/release/rezka daemon          # демон, foreground
+./target/release/rezka ping            # во втором терминале
+./target/release/rezka ls
+./target/release/rezka doctor
+```
+
+Планируемые режимы (ещё не реализованы):
+
+```bash
+rezka                       # TUI (основной интерфейс)
+rezka add <url>             # постановка задачи
+rezka search "<запрос>"     # поиск
+```
+
+Отладочный сокет и данные:
+
+```bash
+rezka --socket /tmp/test.sock --data-dir /tmp/rezka-data daemon
 ```
 
 ## Тестирование
 
 - Unit-тесты доменной логики и state machine.
-- Integration-тесты resolver'а против записанных HTML-фикстур.
+- Integration-тесты поиска и resolver'а на записанных HTML-фикстурах
+  (сеть не используется).
+- Тесты загрузчика на локальном HTTP-сервере (Range/If-Range, retry, диск,
+  лимит параллелизма).
 - Contract-тесты IPC.
 - Ручной `rezka doctor`.
 
 ## CI
 
 - `cargo fmt --check`
-- `cargo clippy --all-targets -- -D warnings`
-- `cargo test`
+- `cargo clippy --workspace --all-targets -- -D warnings`
+- `cargo test --workspace`
 - `cargo audit`
-- Сборка release-бинарника
+- Сборка release-бинарника и релиз по тегу.
+
+## Документация и версии
+
+1. Изменение поведения → спека в [docs/specs](../specs/) или ADR в
+   [docs/adr](../adr/).
+2. В каждом PR: версия в `[workspace.package].version`, секция в
+   [CHANGELOG.md](../../CHANGELOG.md), обновление [STATUS.md](../../STATUS.md).
+3. Пользовательские изменения — в [README.md](../../README.md); правила
+   разработки — в [CONTRIBUTING.md](../../CONTRIBUTING.md).
 
 ## Публикация
 

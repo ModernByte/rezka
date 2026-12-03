@@ -4,8 +4,8 @@
 > Детали — в [roadmap](docs/plans/roadmap.md) и [backlog](docs/plans/backlog.md).
 
 - **Текущая фаза:** Phase 0 — фундамент ядра
-- **Текущая версия:** `0.17.0`
-- **Последний PR:** #20 — downloader: pure-Rust, resume, retry, лимит
+- **Текущая версия:** `0.17.1`
+- **Последний PR:** документация — README для пользователей + CONTRIBUTING
 - **Обновлено:** 2026-12-03
 
 ---
@@ -42,6 +42,8 @@
       фикстуры фильма и сериала, failover-тесты — 147 тестов.
 - [x] **#20** Downloader: pure-Rust backend (Range/If-Range, `.part` + atomic
       rename, retry, `Disk`), `LimitedDownloader` — 161 тест.
+- [x] Документация: пользовательский README, `CONTRIBUTING.md`, актуализация
+      карты docs, development, AGENTS и roadmap.
 
 ## Следующее (ближайшие PR)
 
