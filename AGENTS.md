@@ -123,7 +123,7 @@ rezka/
 
 - Edition **2024**.
 - Workspace из крейтов: `rezka-core`, `rezka-resolver`, `rezka-search`,
-  `rezka-downloader`, `rezka-ipc`, `rezka-cli`, `rezka-tui`
+  `rezka-downloader`, `rezka-ipc`, `rezka-daemon`, `rezka-cli`, `rezka-tui`
   (см. [development](docs/engineering/development.md)).
 - `thiserror` — в библиотеках, `anyhow` — только в бинаре.
 - Async — `tokio`; блокирующее — через `spawn_blocking`.

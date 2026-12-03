@@ -366,6 +366,13 @@ impl Config {
         Self::load_or_default(Self::config_path())
     }
 
+    /// Каталог данных по умолчанию (`$XDG_DATA_HOME/rezka`).
+    pub fn data_dir() -> PathBuf {
+        let xdg = std::env::var_os("XDG_DATA_HOME").map(PathBuf::from);
+        let home = std::env::var_os("HOME").map(PathBuf::from);
+        data_dir_for(xdg.as_deref(), home.as_deref())
+    }
+
     /// Парсит TOML и валидирует.
     pub fn from_toml(text: &str) -> Result<Self, ConfigError> {
         let config: Self = toml::from_str(text)?;
@@ -420,6 +427,15 @@ pub fn config_path_for(xdg_config_home: Option<&Path>, home: Option<&Path>) -> P
         .or_else(|| home.map(|h| h.join(".config")))
         .unwrap_or_else(|| PathBuf::from(".config"));
     base.join("rezka").join("config.toml")
+}
+
+/// Вычисляет каталог данных из XDG/HOME (чистая функция для тестов).
+pub fn data_dir_for(xdg_data_home: Option<&Path>, home: Option<&Path>) -> PathBuf {
+    let base = xdg_data_home
+        .map(Path::to_path_buf)
+        .or_else(|| home.map(|h| h.join(".local/share")))
+        .unwrap_or_else(|| PathBuf::from(".local/share"));
+    base.join("rezka")
 }
 
 #[cfg(test)]
@@ -493,6 +509,22 @@ mod tests {
         assert_eq!(
             config_path_for(None, None),
             PathBuf::from(".config/rezka/config.toml")
+        );
+    }
+
+    #[test]
+    fn data_dir_resolution() {
+        assert_eq!(
+            data_dir_for(Some(Path::new("/xdg")), Some(Path::new("/home/u"))),
+            PathBuf::from("/xdg/rezka")
+        );
+        assert_eq!(
+            data_dir_for(None, Some(Path::new("/home/u"))),
+            PathBuf::from("/home/u/.local/share/rezka")
+        );
+        assert_eq!(
+            data_dir_for(None, None),
+            PathBuf::from(".local/share/rezka")
         );
     }
 

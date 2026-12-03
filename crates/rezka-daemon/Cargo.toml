@@ -1,0 +1,19 @@
+[package]
+name = "rezka-daemon"
+description = "Жизненный цикл демона Rezka и обработчики IPC"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+rezka-core = { path = "../rezka-core" }
+rezka-ipc = { path = "../rezka-ipc" }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+tokio = { workspace = true }
+tracing = { workspace = true }
+
+[dev-dependencies]
+tempfile = { workspace = true }

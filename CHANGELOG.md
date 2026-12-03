@@ -3,6 +3,25 @@
 Формат основан на [Keep a Changelog](https://keepachangelog.com/ru/1.1.0/).
 Версионирование — [SemVer](https://semver.org/lang/ru/) (когда появится код).
 
+## [0.11.0] - 2026-12-03
+
+### Added
+
+- `rezka-daemon`: жизненный цикл — конфиг → хранилище → recovery → IPC-сервер;
+  graceful shutdown по SIGTERM/SIGINT; каталог данных `0700`.
+- `rezka-ipc::client`: `connect` / `call` / `hello` / `ping`.
+- CLI: реальный `rezka daemon`, `rezka ping`, `rezka ls [--status] [--json]`;
+  глобальные `--config` и `--data-dir`.
+- Демон обрабатывает `list` и `doctor`; capabilities `ping/list/doctor`.
+- `systemd/rezka.service` (user unit).
+- +6 тестов (всего 84); сквозной сценарий daemon↔CLI проверен вживую.
+- Обновлены ADR-0007, development, AGENTS, SPEC 003/008, roadmap.
+
+### Changed
+
+- `rezka daemon` теперь настоящий async-демон, а не заглушка.
+- Добавлены `tracing`/`tracing-subscriber`, tokio `signal` и `rt-multi-thread`.
+
 ## [0.10.0] - 2026-12-03
 
 ### Added

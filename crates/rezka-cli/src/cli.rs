@@ -36,6 +36,14 @@ pub struct Cli {
     #[arg(long, global = true, value_name = "PATH")]
     pub socket: Option<PathBuf>,
 
+    /// Путь к конфигу (по умолчанию `$XDG_CONFIG_HOME/rezka/config.toml`).
+    #[arg(long, global = true, value_name = "PATH")]
+    pub config: Option<PathBuf>,
+
+    /// Каталог данных (по умолчанию `$XDG_DATA_HOME/rezka`).
+    #[arg(long, global = true, value_name = "PATH")]
+    pub data_dir: Option<PathBuf>,
+
     /// Подкоманда. Без подкоманды запускается TUI.
     #[command(subcommand)]
     pub command: Option<Command>,
