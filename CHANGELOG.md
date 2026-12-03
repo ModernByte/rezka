@@ -3,6 +3,18 @@
 Формат основан на [Keep a Changelog](https://keepachangelog.com/ru/1.1.0/).
 Версионирование — [SemVer](https://semver.org/lang/ru/) (когда появится код).
 
+## [0.11.1] - 2026-12-03
+
+### Fixed
+
+- CI: job `cargo audit` больше не использует `rustsec/audit-check` (падал на
+  `push` с `Resource not accessible by integration`); теперь прямой `cargo-audit`
+  через `taiki-e/install-action`.
+
+### Added
+
+- Бейдж **версии** в README и CI-проверка, что он совпадает с `Cargo.toml`.
+
 ## [0.11.0] - 2026-12-03
 
 ### Added
