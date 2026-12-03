@@ -72,3 +72,24 @@ panic = "abort"
 - Синхронный DNS
 - Хранение всего прогресса в SQLite на каждый процент
 - Неограниченный рост event log без compaction
+
+---
+
+## Практики из кейсов Cloudflare
+
+Опираемся на плейбук
+[`.opencode/skills/cloudflare-perf-playbook/SKILL.md`](../../.opencode/skills/cloudflare-perf-playbook/SKILL.md)
+(два кейса Cloudflare, вместе ~200 ТБ RAM):
+
+- **Не расти там, где не нужно:** `Box<[T]>`/`Box<str>` вместо `Vec`/`String`
+  для неизменяемых данных; убирать capacity и резерв.
+- **Меньше аллокаций и указателей:** единый contiguous буфер + компактные
+  offset'ы; переиспользуемый scratch buffer; батчинг.
+- **Считать layout:** alignment/padding, упаковка `bool` в bitflags, аккуратные
+  `enum` (боксинг больших редких вариантов).
+- **Измерять:** бенчмарк на реалистичном распределении + production p90/p99;
+  кастомный allocator для учёта аллокаций.
+- **Безопасный rollout:** dual-path/dual-read, stable per-key выбор, rollback,
+  поэтапно по скоупу, только затем удаление старого пути.
+
+Для Rezka: кэш resolve/search и event log — первые кандидаты на эти техники.

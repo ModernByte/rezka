@@ -3,6 +3,16 @@
 Формат основан на [Keep a Changelog](https://keepachangelog.com/ru/1.1.0/).
 Версионирование — [SemVer](https://semver.org/lang/ru/) (когда появится код).
 
+## [0.5.1] - 2026-12-03
+
+### Added
+
+- Скилл `cloudflare-perf-playbook` (`.opencode/skills/`) — практики
+  оптимизации памяти/CPU и безопасной выкатки из двух кейсов Cloudflare
+  (~200 ТБ RAM), с референсами по каждому кейсу.
+- Раздел «Практики из кейсов Cloudflare» в `docs/engineering/performance.md`.
+- Правило использовать плейбук — в `AGENTS.md`.
+
 ## [0.5.0] - 2026-12-03
 
 ### Added
