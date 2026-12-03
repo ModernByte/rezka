@@ -43,12 +43,14 @@ CREATE INDEX idx_artifacts_job ON artifacts(job_id);
 
 -- Append-only лог событий
 CREATE TABLE events (
-    seq INTEGER PRIMARY KEY AUTOINCREMENT,
-    at TEXT NOT NULL,
+    seq    INTEGER PRIMARY KEY AUTOINCREMENT,
+    at_ms  INTEGER NOT NULL,
     job_id TEXT,
-    kind TEXT NOT NULL,
-    data TEXT NOT NULL
+    kind   TEXT NOT NULL,
+    data   TEXT NOT NULL
 );
+CREATE INDEX idx_events_job ON events(job_id);
+CREATE INDEX idx_events_kind ON events(kind);
 
 -- Последний успешный snapshot: seq, до которого состояние агрегировано
 CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);

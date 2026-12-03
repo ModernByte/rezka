@@ -4,8 +4,8 @@
 > Детали — в [roadmap](docs/plans/roadmap.md) и [backlog](docs/plans/backlog.md).
 
 - **Текущая фаза:** Phase 0 — фундамент ядра
-- **Текущая версия:** `0.6.0`
-- **Последний PR:** #7 — CLI-каркас на clap
+- **Текущая версия:** `0.7.0`
+- **Последний PR:** #8 — SQLite-хранилище + event log
 - **Обновлено:** 2026-12-03
 
 ---
@@ -25,13 +25,14 @@
 - [x] **#5** Типы IPC-протокола в `rezka-ipc` (41 тест).
 - [x] **#6** Скилл `cloudflare-perf-playbook` + правила оптимизации.
 - [x] **#7** CLI-каркас на `clap`, коды возврата, `doctor` (49 тестов).
+- [x] **#8** SQLite-хранилище + append-only event log (55 тестов).
 
 ## Следующее (ближайшие PR)
 
-- [ ] **#8** Хранилище состояния (SQLite + event log) — SPEC 002.
-- [ ] **#9** Конфиг (`toml`, XDG).
-- [ ] **#10** Транспорт IPC-сервера (Unix socket).
-- [ ] **#11** Демон: жизненный цикл + graceful shutdown.
+- [ ] **#9** Snapshot/compaction + recovery при старте (SPEC 002).
+- [ ] **#10** Конфиг (`toml`, XDG).
+- [ ] **#11** Транспорт IPC-сервера (Unix socket).
+- [ ] **#12** Демон: жизненный цикл + graceful shutdown.
 
 ## Follow-ups
 

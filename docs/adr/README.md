@@ -37,3 +37,4 @@
 | [0008](0008-tui-primary-client.md) | TUI как основной клиент, Noctalia отложен | accepted |
 | [0009](0009-api-first-data-access.md) | API-first доступ к данным, парсинг как fallback | accepted |
 | [0010](0010-core-as-service-and-libraries.md) | Ядро — сервис; библиотечные крейты для Rust | accepted |
+| [0011](0011-sqlite-rusqlite-blocking.md) | SQLite через rusqlite + blocking executor | accepted |

@@ -15,7 +15,7 @@
 | Сериализация | `serde` + `serde_json` | |
 | Ошибки | `thiserror` + `anyhow` | thiserror для библиотек, anyhow для бинаря |
 | Логирование | `tracing` + `tracing-subscriber` | env-filter, json |
-| SQLite | `sqlx` 0.8 (runtime-tokio-rustls) или `rusqlite` | предпочтение sqlx при async |
+| SQLite | `rusqlite` 0.43 (bundled) + blocking executor | выбрано в [ADR-0011](../adr/0011-sqlite-rusqlite-blocking.md); WAL, `user_version` |
 | HTML parsing | `scraper` или `lol_html` | |
 | Шаблоны | `minijinja` | безопасный |
 | UUID | `uuid` v4 + serde |
