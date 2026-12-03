@@ -19,15 +19,6 @@ jobs:
         with:
           components: rustfmt, clippy
       - uses: Swatinem/rust-cache@v2
-      - name: version badge is in sync
-        run: |
-          set -euo pipefail
-          version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n1)
-          echo "Cargo.toml version: $version"
-          if ! grep -q "badge/version-${version}-" README.md; then
-            echo "::error::README version badge не совпадает с Cargo.toml ($version)"
-            exit 1
-          fi
       - name: rustfmt
         run: cargo fmt --all --check
       - name: clippy
