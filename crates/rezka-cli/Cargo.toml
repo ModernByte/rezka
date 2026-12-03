@@ -12,3 +12,5 @@ name = "rezka"
 path = "src/main.rs"
 
 [dependencies]
+clap = { workspace = true }
+rezka-tui = { path = "../rezka-tui" }
