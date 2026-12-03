@@ -4,8 +4,8 @@
 > Детали — в [roadmap](docs/plans/roadmap.md) и [backlog](docs/plans/backlog.md).
 
 - **Текущая фаза:** Phase 0 — фундамент ядра
-- **Текущая версия:** `0.5.1`
-- **Последний PR:** #6 — performance playbook (скилл Cloudflare)
+- **Текущая версия:** `0.6.0`
+- **Последний PR:** #7 — CLI-каркас на clap
 - **Обновлено:** 2026-12-03
 
 ---
@@ -24,13 +24,14 @@
 - [x] **#4** `FailurePolicy`, `DomainEvent`, per-job политика (33 теста).
 - [x] **#5** Типы IPC-протокола в `rezka-ipc` (41 тест).
 - [x] **#6** Скилл `cloudflare-perf-playbook` + правила оптимизации.
+- [x] **#7** CLI-каркас на `clap`, коды возврата, `doctor` (49 тестов).
 
 ## Следующее (ближайшие PR)
 
-- [ ] **#7** CLI-каркас на `clap` (`daemon`/`ping`/`--version`).
 - [ ] **#8** Хранилище состояния (SQLite + event log) — SPEC 002.
 - [ ] **#9** Конфиг (`toml`, XDG).
 - [ ] **#10** Транспорт IPC-сервера (Unix socket).
+- [ ] **#11** Демон: жизненный цикл + graceful shutdown.
 
 ## Follow-ups
 

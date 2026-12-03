@@ -3,6 +3,18 @@
 Формат основан на [Keep a Changelog](https://keepachangelog.com/ru/1.1.0/).
 Версионирование — [SemVer](https://semver.org/lang/ru/) (когда появится код).
 
+## [0.6.0] - 2026-12-03
+
+### Added
+
+- CLI-каркас `rezka` на `clap`: `daemon`, `ping`, `ls`, `status`, `add`,
+  `search`, `pause`, `resume`, `cancel`, `retry`, `config`, `doctor`, `tui`.
+- Коды возврата по SPEC 008; путь к сокету из `$XDG_RUNTIME_DIR`
+  (переопределяется `--socket`).
+- `rezka doctor` — базовая диагностика (версия, ОС, сокет, статус демона).
+- 8 тестов разбора CLI и путей (всего 49).
+- `rezka-tui::run()` — заглушка TUI (Phase 2).
+
 ## [0.5.1] - 2026-12-03
 
 ### Added
