@@ -3,6 +3,19 @@
 Формат основан на [Keep a Changelog](https://keepachangelog.com/ru/1.1.0/).
 Версионирование — [SemVer](https://semver.org/lang/ru/) (когда появится код).
 
+## [0.3.0] - 2026-12-03
+
+### Added
+
+- `rezka-core`: домен, часть 2 (SPEC 001):
+  - `JobStatus` / `ArtifactStatus` с таблицей допустимых переходов;
+  - `JobTransitionError` / `ArtifactTransitionError`;
+  - `DownloadJob`, `JobProgress`, `JobError`, `ErrorCategory`;
+  - `FileArtifact`, `ArtifactKind`, `ArtifactError`;
+  - `Priority`.
+- Конечные автоматы задачи и артефакта, проверка «скачано ≤ размер».
+- +16 unit-тестов (всего 29).
+
 ## [0.2.0] - 2026-12-03
 
 ### Added
