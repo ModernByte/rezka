@@ -11,15 +11,12 @@ members = [
 ]
 
 [workspace.package]
-version = "0.1.0"
+version = "0.2.0"
 edition = "2024"
 rust-version = "1.85"
 license = "MIT"
-authors = ["ModernByte"]
 repository = "https://github.com/ModernByte/rezka"
-homepage = "https://github.com/ModernByte/rezka"
-keywords = ["hdrezka", "download", "media", "tui"]
-categories = ["command-line-utilities"]
 
 [workspace.dependencies]
-# Наполняется по мере реализации (tokio, reqwest, serde, ...).
+serde = { version = "1", features = ["derive"] }
+thiserror = "2"

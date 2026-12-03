@@ -3,6 +3,19 @@
 Формат основан на [Keep a Changelog](https://keepachangelog.com/ru/1.1.0/).
 Версионирование — [SemVer](https://semver.org/lang/ru/) (когда появится код).
 
+## [0.2.0] - 2026-12-03
+
+### Added
+
+- `rezka-core`: доменная модель, часть 1 (SPEC 001):
+  - идентификаторы `TitleId`, `VoiceId`, `JobId`, `ArtifactId`;
+  - перечисления `TitleKind`, `Source`, `Category`, `Quality`
+    (ранг и человекочитаемый label);
+  - `Title`, `Voice`, `Season`, `Episode`, `EpisodeRef`, `RangeEnd`,
+    `EpisodeRange` с валидацией «конец не раньше начала».
+- Serde-сериализация доменных типов, `thiserror` для ошибок.
+- 13 unit-тестов домена.
+
 ## [0.1.0] - 2026-12-03
 
 ### Added
