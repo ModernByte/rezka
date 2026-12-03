@@ -24,6 +24,7 @@ resolver, downloader, IPC, CLI). Нужна структура, которая:
 | `rezka-search` | поиск и метаданные (API/parser) |
 | `rezka-downloader` | pure-Rust и aria2 backends |
 | `rezka-ipc` | протокол + сервер |
+| `rezka-daemon` | жизненный цикл демона + обработчики IPC |
 | `rezka-cli` | бинарь (clap): daemon + CLI |
 | `rezka-tui` | TUI-клиент (ratatui) — основной интерфейс |
 

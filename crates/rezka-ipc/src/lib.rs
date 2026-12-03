@@ -6,10 +6,14 @@
 
 #![forbid(unsafe_code)]
 
+#[cfg(unix)]
+pub mod client;
 pub mod protocol;
 #[cfg(unix)]
 pub mod server;
 
+#[cfg(unix)]
+pub use client::{Client, ClientError};
 pub use protocol::*;
 #[cfg(unix)]
 pub use server::{Handler, Server, ServerError};

@@ -4,8 +4,8 @@
 > Детали — в [roadmap](docs/plans/roadmap.md) и [backlog](docs/plans/backlog.md).
 
 - **Текущая фаза:** Phase 0 — фундамент ядра
-- **Текущая версия:** `0.10.0`
-- **Последний PR:** #11 — IPC-транспорт (Unix socket, hello/ping)
+- **Текущая версия:** `0.11.0`
+- **Последний PR:** #12 — демон (lifecycle, graceful shutdown, CLI ping/ls)
 - **Обновлено:** 2026-12-03
 
 ---
@@ -29,13 +29,14 @@
 - [x] **#9** Snapshot/compaction + recovery при старте (61 тест).
 - [x] **#10** Конфиг (`toml`, XDG, валидация) + `RecoveryPolicy` (70 тестов).
 - [x] **#11** IPC-транспорт (Unix socket, `0600`, hello/ping, JSON Lines) — 78 тестов.
+- [x] **#12** Демон (lifecycle, graceful shutdown), IPC-клиент, CLI `ping`/`ls` — 84 теста.
 
 ## Следующее (ближайшие PR)
 
-- [ ] **#12** Демон: жизненный цикл + graceful shutdown + CLI `ping`.
 - [ ] **#13** CLI `config get/set/reset` (чтение/запись TOML).
 - [ ] **#14** Кэш resolve/search (компактный layout, TTL).
-- [ ] **#15** `rezka-daemon` binary (systemd-unit).
+- [ ] **#15** Resolver (API-first/parser) + поиск.
+- [ ] **#16** Downloader (pure Rust, resume).
 
 ## Follow-ups
 
