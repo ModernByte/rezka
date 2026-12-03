@@ -50,6 +50,7 @@ pub enum EpisodeFailAction {
 
 /// Политика при сбоях. Может задаваться глобально и переопределяться per-job.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct FailurePolicy {
     /// Нет выбранного качества.
     pub on_missing_quality: MissingQualityAction,

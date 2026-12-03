@@ -15,6 +15,7 @@ use std::path::Path;
 
 use chrono::Utc;
 use rusqlite::{Connection, OptionalExtension, params};
+use serde::{Deserialize, Serialize};
 
 use crate::event::DomainEvent;
 use crate::ids::JobId;
@@ -25,7 +26,8 @@ use crate::status::{ArtifactStatus, ArtifactTransitionError, JobStatus, JobTrans
 pub const CURRENT_SCHEMA_VERSION: i64 = 1;
 
 /// Политика восстановления после прерывания.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum RecoveryPolicy {
     /// Перевести прерванные задачи обратно в готовность.
     Resume,

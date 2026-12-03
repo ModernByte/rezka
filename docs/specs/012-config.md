@@ -1,0 +1,111 @@
+# SPEC 012: Конфигурация
+
+- **Статус:** draft
+- **Дата:** 2026-12-03
+- **Требования:** FR-090, FR-020..FR-033, FR-040..FR-043
+- **Связанные:** [SPEC 002](002-state-store-and-recovery.md),
+  [SPEC 004](004-resolver.md), [SPEC 005](005-download-engine.md),
+  [SPEC 006](006-naming-and-filesystem.md),
+  [SPEC 007](007-failure-policies.md), [ADR-0011](../adr/0011-sqlite-rusqlite-blocking.md)
+
+## Назначение
+
+Единый конфиг демона в TOML. CLI и TUI читают/меняют те же значения; источник
+истины — файл конфигурации.
+
+## Путь (XDG)
+
+1. `$XDG_CONFIG_HOME/rezka/config.toml`
+2. иначе `$HOME/.config/rezka/config.toml`
+3. если ни того, ни другого — `.config/rezka/config.toml` (от текущего каталога)
+
+## Загрузка
+
+- Файла нет → значения по умолчанию (`Config::default`).
+- Файл есть → TOML + валидация (`Config::from_toml`).
+- Неизвестные поля/секции → **ошибка** (`deny_unknown_fields`).
+- Частичная секция дополняется значениями по умолчанию (`#[serde(default)]`).
+
+## Секции и значения по умолчанию
+
+```toml
+[download]
+max_concurrent_downloads = 4
+max_concurrent_episodes_per_series = 4
+max_attempts = 3
+retry_delay_secs = 5
+start_timeout_secs = 10
+priority = "video"          # video | subtitles
+backend = "rust"            # rust | aria2
+
+[failure]
+on_missing_quality = "downgrade"    # downgrade | skip_episode | fail_job
+on_missing_subtitles = "ignore"     # ignore | skip_episode
+on_subtitle_fail = "skip_subs"      # skip_subs | retry | fail_job
+on_episode_fail = "skip_episode"    # skip_episode | retry | fail_job
+
+[resolver]
+mirrors = []                 # пусто — встроенные
+max_concurrent_resolves = 2
+per_host_limit = 1
+cache_ttl_secs = 300
+headless_fallback = false
+
+[recovery]
+on_interrupt = "resume"      # resume | pause | ask
+max_auto_retries = 5
+retry_backoff = "exponential" # fixed | exponential
+
+[naming]
+create_root_folder = true
+root_folder_name = "Rezka"
+per_series_folder = true
+replace_spaces = true
+movie_template = "{{title}} ({{year}}).{{ext}}"
+series_template = "{{title}}_S{{season:02}}E{{episode:02}}.{{ext}}"
+subtitle_template = "{{title}}_S{{season:02}}E{{episode:02}}.{{voice}}.{{ext}}"
+# download_root = "/path/to/downloads"
+
+[search]
+provider = "auto"            # auto | api | parser
+debounce_ms = 300
+cache_ttl_secs = 900
+fetch_posters = true
+
+[tui]
+posters = "auto"             # auto | off | ascii
+theme = "default"
+tick_ms = 100
+
+[state]
+snapshot_interval_hours = 6
+snapshot_max_events = 100000
+
+[logging]
+level = "info"
+format = "plain"             # plain | json
+```
+
+## Связь с recovery
+
+`recovery.on_interrupt` напрямую парсится в `RecoveryPolicy`
+(`resume`/`pause`/`ask`) и передаётся в `Store::recover` (SPEC 002).
+
+## Валидация
+
+- `max_concurrent_downloads`, `max_concurrent_episodes_per_series`,
+  `max_attempts`, `max_concurrent_resolves`, `per_host_limit` — ≥ 1.
+- `root_folder_name` не пустой, если `create_root_folder = true`.
+- Шаблоны `movie_template` / `series_template` / `subtitle_template` не пустые.
+
+## Критерии приёмки
+
+- [ ] Значения по умолчанию сериализуются/десериализуются без потерь.
+- [ ] Частичный конфиг дополняется значениями по умолчанию.
+- [ ] Неизвестное поле и невалидные значения дают понятную ошибку.
+- [ ] `on_interrupt` корректно мапится в `RecoveryPolicy`.
+- [ ] Путь резолвится по XDG/HOME (и есть fallback).
+
+## Открытые вопросы
+
+- Нужен ли `config get/set/reset` с записью обратно в TOML (сейчас read-only)?
