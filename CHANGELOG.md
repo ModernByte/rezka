@@ -3,6 +3,16 @@
 Формат основан на [Keep a Changelog](https://keepachangelog.com/ru/1.1.0/).
 Версионирование — [SemVer](https://semver.org/lang/ru/) (когда появится код).
 
+## [0.5.0] - 2026-12-03
+
+### Added
+
+- `rezka-ipc`: типы IPC-протокола (SPEC 003):
+  - `Request` / `Response` / `ErrorBody` / `Event`;
+  - `ErrorCode` (стабильные коды) и `PROTOCOL_VERSION`;
+  - `HelloParams` / `HelloResult`, `AddParams`.
+- 8 unit-тестов протокола (всего 41).
+
 ## [0.4.0] - 2026-12-03
 
 ### Added
