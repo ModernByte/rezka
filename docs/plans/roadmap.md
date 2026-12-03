@@ -17,17 +17,18 @@
 
 Цель: скелет, который запускается, хранит состояние и общается по IPC.
 
-- [ ] Workspace + crates skeleton ([ADR-0007](../adr/0007-cargo-workspace.md))
-- [ ] Доменная модель + state machine + FailurePolicy — [FR-001](../product/features.md), [SPEC 001](../specs/001-domain-model.md)
+- [x] Workspace + crates skeleton ([ADR-0007](../adr/0007-cargo-workspace.md))
+- [x] Доменная модель + state machine + FailurePolicy — [FR-001](../product/features.md), [SPEC 001](../specs/001-domain-model.md)
 - [x] SQLite schema + append-only event log — FR-080, [SPEC 002](../specs/002-state-store-and-recovery.md)
 - [x] Snapshot/compaction + recovery — FR-081/082, [SPEC 002](../specs/002-state-store-and-recovery.md)
 - [x] Базовый IPC (Unix socket + JSON) — FR-070/071, [SPEC 003](../specs/003-ipc-protocol.md)
 - [x] Демон: жизненный цикл + graceful shutdown (SIGTERM/SIGINT)
-- [ ] CLI: `daemon`, `ping`, `add` (заглушка), `list`, `config` — FR-050
+- [x] CLI: `daemon`, `ping`, `ls`, `config`, `doctor`; `add`/`search` — заглушки — FR-050
 - [x] Конфиг `config.toml` (toml, XDG, валидация) — FR-090, [SPEC 012](../specs/012-config.md)
 - [x] systemd user unit
 
 **Exit criteria:** daemon поднимается, `ping` отвечает, job переживает рестарт.
+Сейчас: daemon/ping/list готовы, создание job — в #21 (`rezka add`).
 
 ---
 

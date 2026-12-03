@@ -59,7 +59,8 @@
 ```
 rezka/
 ├── AGENTS.md                 # ← этот файл (канон)
-├── README.md                 # точка входа для человека
+├── README.md                 # точка входа для пользователя
+├── CONTRIBUTING.md           # точка входа для разработчика
 ├── CHANGELOG.md              # история изменений (Keep a Changelog)
 ├── docs/
 │   ├── README.md             # карта документации и соглашения
@@ -70,12 +71,13 @@ rezka/
 │   ├── adr/                  # ПОЧЕМУ так решили (ADR, нумерованные)
 │   ├── specs/                # КОНТРАКТЫ подсистем (нумерованные)
 │   └── plans/                # ЧТО и КОГДА (roadmap, backlog, definition-of-done)
-├── crates/                   # Rust workspace (появится на Phase 0)
+├── crates/                   # Rust workspace (core, net, search, resolver, downloader, ipc, daemon, cli, tui)
 └── systemd/                  # user unit для daemon
 ```
 
 Плагин Noctalia — в **смежном репозитории** `ModernByte/rezka-noctalia`, не
-здесь. Директории кода появятся по мере реализации (`docs/plans/roadmap.md`).
+здесь. Текущее состояние крейтов — в [`STATUS.md`](STATUS.md) и
+[`docs/engineering/development.md`](docs/engineering/development.md).
 
 ---
 
@@ -156,23 +158,26 @@ rezka/
 
 ---
 
-## 6. Команды (появятся по мере реализации)
+## 6. Команды
 
-Ожидаемые проверки перед сдачей задачи:
+Проверки перед сдачей задачи:
 
 ```bash
 cargo fmt --check
-cargo clippy --all-targets -- -D warnings
-cargo test
+cargo clippy --workspace --all-targets -- -D warnings
+cargo test --workspace
 cargo audit
 ```
 
-Запуск/диагностика:
+Запуск/диагностика (реализовано):
 
 ```bash
 rezka daemon
+rezka ping
+rezka ls
+rezka ls --json
 rezka doctor
-rezka --json ls
+rezka config get download.max_attempts
 ```
 
 Если команда ещё не реализована — не выдумывай её поведение, сверься с текущей
