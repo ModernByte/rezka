@@ -183,11 +183,11 @@ dependencies = [
 
 [[package]]
 name = "rezka-cli"
-version = "0.5.0"
+version = "0.5.1"
 
 [[package]]
 name = "rezka-core"
-version = "0.5.0"
+version = "0.5.1"
 dependencies = [
  "chrono",
  "serde",
@@ -197,11 +197,11 @@ dependencies = [
 
 [[package]]
 name = "rezka-downloader"
-version = "0.5.0"
+version = "0.5.1"
 
 [[package]]
 name = "rezka-ipc"
-version = "0.5.0"
+version = "0.5.1"
 dependencies = [
  "rezka-core",
  "serde",
@@ -210,15 +210,15 @@ dependencies = [
 
 [[package]]
 name = "rezka-resolver"
-version = "0.5.0"
+version = "0.5.1"
 
 [[package]]
 name = "rezka-search"
-version = "0.5.0"
+version = "0.5.1"
 
 [[package]]
 name = "rezka-tui"
-version = "0.5.0"
+version = "0.5.1"
 
 [[package]]
 name = "rustversion"
