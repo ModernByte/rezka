@@ -90,12 +90,15 @@ fetch_posters = true
 
 ## Реализация (v0.15)
 
-- `rezka-search::http` — транспорт на `reqwest` (rustls):
+- HTTP-транспорт на `reqwest` (rustls):
   - только HTTPS, исключение — loopback (тесты/локальные зеркала);
   - таймауты (20 с запрос, 5 с соединение), ≤5 редиректов, тело ≤2 МиБ;
   - классификация ошибок: `Transient` (сеть/429/5xx), `Challenge`
-    (Cloudflare/DDoS-Guard), `Backend` (прочие статусы/URL);
+    (Cloudflare/DDoS-Guard/Anubis), `NotFound` (404/410), `Backend`;
   - `HttpOptions` позволяет переопределить таймауты, User-Agent и лимиты.
+  - В v0.16 транспорт вынесен в `rezka-net` (ADR-0012); `rezka-search`
+    реэкспортирует `HttpClient`/`HttpOptions` и переводит `HttpError` в
+    `SearchError`.
 - `rezka-search::parser` — `parse_search_page`:
   - карточки `.b-content__inline_item`: `url`, `title`, постер, год, категория
     (`films`/`series`/`cartoons`/`animation`);

@@ -1,0 +1,7 @@
+{
+  "success": true,
+  "url": "[480p]https://stream.example/series/s01e01-480.mp4,[720p]https://stream.example/series/s01e01-720.mp4,[1080p]https://stream.example/series/s01e01-1080.mp4",
+  "quality": "720p",
+  "subtitle": false,
+  "premium_content": 0
+}

@@ -1,0 +1,467 @@
+//! Реализация [`Resolver`]: HTTP-страница → метаданные → AJAX-ссылки (SPEC 004).
+
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use async_trait::async_trait;
+use url::Url;
+
+use rezka_core::{EpisodeRef, Quality, RangeEnd, Season};
+use rezka_net::{HttpClient, HttpOptions};
+
+use crate::error::ResolveError;
+use crate::parser::{StreamEntry, parse_streams, parse_title_page};
+use crate::types::{ResolveOpts, ResolvedFile, ResolvedTitle, ResolvedVoice, Selection};
+
+/// Базовый URL сайта по умолчанию.
+pub const DEFAULT_BASE_URL: &str = "https://rezka.ag";
+
+/// Получение метаданных и прямых ссылок.
+#[async_trait]
+pub trait Resolver: Send + Sync {
+    /// Разбирает страницу тайтла: озвучки, сезоны/серии, метаданные.
+    async fn resolve(&self, url: &str, opts: &ResolveOpts) -> Result<ResolvedTitle, ResolveError>;
+
+    /// Получает прямые ссылки под выбранную озвучку/качество/диапазон.
+    async fn resolve_files(
+        &self,
+        title: &ResolvedTitle,
+        selection: &Selection,
+        opts: &ResolveOpts,
+    ) -> Result<Vec<ResolvedFile>, ResolveError>;
+}
+
+/// Основной резолвер: `reqwest` + HTML-парсер + AJAX-эндпоинт сайта.
+pub struct RezkaHttpResolver {
+    client: HttpClient,
+    base_url: Url,
+}
+
+impl RezkaHttpResolver {
+    /// Резолвер для базового URL (например, [`DEFAULT_BASE_URL`]).
+    pub fn new(base_url: &str) -> Result<Self, ResolveError> {
+        Self::with_options(base_url, HttpOptions::default())
+    }
+
+    /// Резолвер с явными настройками HTTP.
+    pub fn with_options(base_url: &str, options: HttpOptions) -> Result<Self, ResolveError> {
+        let base_url = parse_base_url(base_url)?;
+        let client = HttpClient::with_options(options)?;
+        Ok(Self { client, base_url })
+    }
+
+    /// Резолвер с готовым HTTP-клиентом.
+    pub fn with_client(base_url: &str, client: HttpClient) -> Result<Self, ResolveError> {
+        let base_url = parse_base_url(base_url)?;
+        Ok(Self { client, base_url })
+    }
+
+    /// Базовый URL.
+    pub fn base_url(&self) -> &Url {
+        &self.base_url
+    }
+
+    async fn fetch_streams(
+        &self,
+        title: &ResolvedTitle,
+        voice: &ResolvedVoice,
+        episode: Option<EpisodeRef>,
+    ) -> Result<Vec<StreamEntry>, ResolveError> {
+        let url = self.ajax_url()?;
+        let id = title.item_id.as_str();
+        let translator = voice.id.as_str();
+        let season = episode.map(|episode| episode.season.to_string());
+        let number = episode.map(|episode| episode.episode.to_string());
+        let camrip = bool_str(voice.camrip);
+        let ads = bool_str(voice.ads);
+        let director = bool_str(voice.director);
+
+        let form: Vec<(&str, &str)> = if episode.is_some() {
+            vec![
+                ("id", id),
+                ("translator_id", translator),
+                ("season", season.as_deref().unwrap_or_default()),
+                ("episode", number.as_deref().unwrap_or_default()),
+                ("favs", ""),
+                ("action", "get_stream"),
+            ]
+        } else {
+            vec![
+                ("id", id),
+                ("translator_id", translator),
+                ("is_camrip", camrip),
+                ("is_ads", ads),
+                ("is_director", director),
+                ("favs", ""),
+                ("action", "get_movie"),
+            ]
+        };
+
+        let json = self.client.post_form_json(&url, &form).await?;
+
+        if json.get("premium_content").and_then(|value| value.as_u64()) == Some(1) {
+            return Err(ResolveError::Permanent(
+                "контент доступен только по подписке".into(),
+            ));
+        }
+        if json.get("success").and_then(|value| value.as_bool()) != Some(true) {
+            let message = json
+                .get("message")
+                .and_then(|value| value.as_str())
+                .unwrap_or("сайт отклонил запрос");
+            return Err(ResolveError::Permanent(message.to_string()));
+        }
+
+        let raw = json
+            .get("url")
+            .and_then(|value| value.as_str())
+            .ok_or_else(|| ResolveError::Parse("в ответе нет поля url".into()))?;
+        let streams = parse_streams(raw);
+        if streams.is_empty() {
+            return Err(ResolveError::Parse("пустой список потоков".into()));
+        }
+        Ok(streams)
+    }
+
+    fn ajax_url(&self) -> Result<Url, ResolveError> {
+        let mut url = self
+            .base_url
+            .join("ajax/get_cdn_series/")
+            .map_err(|_| ResolveError::Internal)?;
+        url.query_pairs_mut()
+            .append_pair("t", &now_millis().to_string());
+        Ok(url)
+    }
+}
+
+#[async_trait]
+impl Resolver for RezkaHttpResolver {
+    async fn resolve(&self, url: &str, _opts: &ResolveOpts) -> Result<ResolvedTitle, ResolveError> {
+        let url = Url::parse(url)
+            .map_err(|err| ResolveError::Permanent(format!("некорректный URL: {err}")))?;
+        rezka_net::ensure_safe_url(&url)?;
+        let html = self.client.get_text(&url).await?;
+        parse_title_page(&html, &url)
+    }
+
+    async fn resolve_files(
+        &self,
+        title: &ResolvedTitle,
+        selection: &Selection,
+        opts: &ResolveOpts,
+    ) -> Result<Vec<ResolvedFile>, ResolveError> {
+        let voice = match &selection.voice_id {
+            Some(id) => title
+                .voice(id)
+                .ok_or_else(|| ResolveError::NoMatch(format!("озвучка {id} недоступна")))?,
+            None => title
+                .default_voice()
+                .ok_or_else(|| ResolveError::NoMatch("у тайтла нет доступных озвучек".into()))?,
+        };
+
+        let episodes: Vec<Option<EpisodeRef>> = if title.is_series() {
+            select_episodes(&title.seasons, selection.range.as_ref())?
+                .into_iter()
+                .map(Some)
+                .collect()
+        } else {
+            vec![None]
+        };
+
+        let mut files = Vec::with_capacity(episodes.len());
+        for episode in episodes {
+            let streams = self.fetch_streams(title, voice, episode).await?;
+            let stream = pick_quality(&streams, selection.quality.as_ref())?;
+            files.push(ResolvedFile {
+                url: stream.url.clone(),
+                quality: stream.quality.clone(),
+                voice_id: voice.id.clone(),
+                episode,
+                size_bytes: None,
+            });
+        }
+
+        if opts.probe_sizes {
+            for file in &mut files {
+                let Ok(url) = Url::parse(&file.url) else {
+                    continue;
+                };
+                if let Ok(info) = self.client.head(&url).await {
+                    file.size_bytes = info.content_length;
+                }
+            }
+        }
+
+        Ok(files)
+    }
+}
+
+/// Обёртка с failover по списку зеркал.
+///
+/// Переключается на следующее зеркало при `Transient`/`Challenge`; `Permanent`,
+/// `Parse` и `NoMatch` возвращаются сразу.
+pub struct MirrorResolver {
+    resolvers: Vec<RezkaHttpResolver>,
+}
+
+impl MirrorResolver {
+    /// Создаёт резолверы для списка базовых URL.
+    pub fn new(base_urls: &[&str]) -> Result<Self, ResolveError> {
+        let resolvers = base_urls
+            .iter()
+            .map(|url| RezkaHttpResolver::new(url))
+            .collect::<Result<Vec<_>, _>>()?;
+        Self::from_resolvers(resolvers)
+    }
+
+    /// Создаёт обёртку из готовых резолверов.
+    pub fn from_resolvers(resolvers: Vec<RezkaHttpResolver>) -> Result<Self, ResolveError> {
+        if resolvers.is_empty() {
+            return Err(ResolveError::Permanent("список зеркал пуст".into()));
+        }
+        Ok(Self { resolvers })
+    }
+}
+
+#[async_trait]
+impl Resolver for MirrorResolver {
+    async fn resolve(&self, url: &str, opts: &ResolveOpts) -> Result<ResolvedTitle, ResolveError> {
+        let page = Url::parse(url)
+            .map_err(|err| ResolveError::Permanent(format!("некорректный URL: {err}")))?;
+        let mut last_error = None;
+        for resolver in &self.resolvers {
+            // Одно и то же зеркало может быть недоступно: переносим путь на
+            // базовый URL конкретного зеркала, а не запрашиваем тот же хост.
+            let page = rebase_url(&page, resolver.base_url());
+            match resolver.resolve(page.as_str(), opts).await {
+                Ok(title) => return Ok(title),
+                Err(error) if should_failover(&error) => last_error = Some(error),
+                Err(error) => return Err(error),
+            }
+        }
+        Err(last_error.unwrap_or(ResolveError::Internal))
+    }
+
+    async fn resolve_files(
+        &self,
+        title: &ResolvedTitle,
+        selection: &Selection,
+        opts: &ResolveOpts,
+    ) -> Result<Vec<ResolvedFile>, ResolveError> {
+        let mut last_error = None;
+        for resolver in &self.resolvers {
+            match resolver.resolve_files(title, selection, opts).await {
+                Ok(files) => return Ok(files),
+                Err(error) if should_failover(&error) => last_error = Some(error),
+                Err(error) => return Err(error),
+            }
+        }
+        Err(last_error.unwrap_or(ResolveError::Internal))
+    }
+}
+
+fn should_failover(error: &ResolveError) -> bool {
+    matches!(
+        error,
+        ResolveError::Transient(_) | ResolveError::Challenge(_)
+    )
+}
+
+/// Переносит путь/запрос страницы на origin зеркала.
+fn rebase_url(page: &Url, base: &Url) -> Url {
+    let mut rebased = page.clone();
+    let _ = rebased.set_scheme(base.scheme());
+    let _ = rebased.set_host(base.host_str());
+    let _ = rebased.set_port(base.port());
+    rebased
+}
+
+fn parse_base_url(base_url: &str) -> Result<Url, ResolveError> {
+    let url = Url::parse(base_url)
+        .map_err(|err| ResolveError::Permanent(format!("некорректный base_url: {err}")))?;
+    rezka_net::ensure_safe_url(&url)?;
+    Ok(url)
+}
+
+fn bool_str(value: bool) -> &'static str {
+    if value { "1" } else { "0" }
+}
+
+fn now_millis() -> u128 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|duration| duration.as_millis())
+        .unwrap_or(0)
+}
+
+fn pick_quality<'a>(
+    streams: &'a [StreamEntry],
+    wanted: Option<&Quality>,
+) -> Result<&'a StreamEntry, ResolveError> {
+    match wanted {
+        Some(quality) => streams
+            .iter()
+            .find(|stream| &stream.quality == quality)
+            .ok_or_else(|| {
+                let available = streams
+                    .iter()
+                    .map(|stream| stream.quality.label())
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                ResolveError::NoMatch(format!(
+                    "качество {} не найдено (есть: {available})",
+                    quality.label()
+                ))
+            }),
+        None => streams
+            .iter()
+            .max_by_key(|stream| stream.quality.rank())
+            .ok_or_else(|| ResolveError::Parse("нет доступных качеств".into())),
+    }
+}
+
+fn select_episodes(
+    seasons: &[Season],
+    range: Option<&rezka_core::EpisodeRange>,
+) -> Result<Vec<EpisodeRef>, ResolveError> {
+    let mut episodes: Vec<EpisodeRef> = seasons
+        .iter()
+        .flat_map(|season| {
+            season
+                .episodes
+                .iter()
+                .map(|episode| EpisodeRef::new(season.number, episode.number))
+        })
+        .collect();
+    episodes.sort_unstable();
+
+    if let Some(range) = range {
+        episodes.retain(|episode| {
+            *episode >= range.from
+                && match range.to {
+                    RangeEnd::Exact(end) => *episode <= end,
+                    RangeEnd::EndOfSeason(season) => episode.season <= season,
+                    RangeEnd::EndOfSeries => true,
+                }
+        });
+    }
+
+    if episodes.is_empty() {
+        return Err(ResolveError::NoMatch(
+            "диапазон не содержит доступных серий".into(),
+        ));
+    }
+    Ok(episodes)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rezka_core::{Episode, EpisodeRange, RangeEnd, Season};
+
+    fn seasons() -> Vec<Season> {
+        vec![
+            Season {
+                number: 1,
+                episodes: (1..=3)
+                    .map(|number| Episode {
+                        season: 1,
+                        number,
+                        title: None,
+                    })
+                    .collect(),
+            },
+            Season {
+                number: 2,
+                episodes: (1..=2)
+                    .map(|number| Episode {
+                        season: 2,
+                        number,
+                        title: None,
+                    })
+                    .collect(),
+            },
+        ]
+    }
+
+    #[test]
+    fn select_all_episodes_without_range() {
+        let episodes = select_episodes(&seasons(), None).unwrap();
+        assert_eq!(episodes.len(), 5);
+        assert_eq!(episodes[0], EpisodeRef::new(1, 1));
+        assert_eq!(episodes[4], EpisodeRef::new(2, 2));
+    }
+
+    #[test]
+    fn select_exact_range() {
+        let range = EpisodeRange::new(
+            EpisodeRef::new(1, 2),
+            RangeEnd::Exact(EpisodeRef::new(2, 1)),
+        )
+        .unwrap();
+        let episodes = select_episodes(&seasons(), Some(&range)).unwrap();
+        assert_eq!(
+            episodes,
+            vec![
+                EpisodeRef::new(1, 2),
+                EpisodeRef::new(1, 3),
+                EpisodeRef::new(2, 1)
+            ]
+        );
+    }
+
+    #[test]
+    fn select_to_end_of_season() {
+        let range = EpisodeRange::new(EpisodeRef::new(1, 2), RangeEnd::EndOfSeason(1)).unwrap();
+        let episodes = select_episodes(&seasons(), Some(&range)).unwrap();
+        assert_eq!(episodes, vec![EpisodeRef::new(1, 2), EpisodeRef::new(1, 3)]);
+    }
+
+    #[test]
+    fn empty_range_is_no_match() {
+        let range = EpisodeRange::new(EpisodeRef::new(9, 1), RangeEnd::EndOfSeries).unwrap();
+        assert!(matches!(
+            select_episodes(&seasons(), Some(&range)),
+            Err(ResolveError::NoMatch(_))
+        ));
+    }
+
+    fn streams() -> Vec<StreamEntry> {
+        vec![
+            StreamEntry {
+                quality: Quality::Q480,
+                url: "https://x/480.mp4".into(),
+            },
+            StreamEntry {
+                quality: Quality::Q1080,
+                url: "https://x/1080.mp4".into(),
+            },
+            StreamEntry {
+                quality: Quality::Q720,
+                url: "https://x/720.mp4".into(),
+            },
+        ]
+    }
+
+    #[test]
+    fn pick_best_quality_by_default() {
+        let streams = streams();
+        let stream = pick_quality(&streams, None).unwrap();
+        assert_eq!(stream.quality, Quality::Q1080);
+    }
+
+    #[test]
+    fn pick_requested_quality() {
+        let streams = streams();
+        let stream = pick_quality(&streams, Some(&Quality::Q720)).unwrap();
+        assert_eq!(stream.url, "https://x/720.mp4");
+    }
+
+    #[test]
+    fn missing_quality_is_no_match() {
+        let streams = streams();
+        assert!(matches!(
+            pick_quality(&streams, Some(&Quality::Q2160)),
+            Err(ResolveError::NoMatch(_))
+        ));
+    }
+}

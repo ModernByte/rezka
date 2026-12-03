@@ -3,6 +3,44 @@
 Формат основан на [Keep a Changelog](https://keepachangelog.com/ru/1.1.0/).
 Версионирование — [SemVer](https://semver.org/lang/ru/) (когда появится код).
 
+## [0.16.0] - 2026-12-03
+
+### Added
+
+- Крейт `rezka-net` — общий HTTP-транспорт (ADR-0012):
+  - `HttpClient`: GET (текст/байты), POST формы с JSON, HEAD;
+  - `HttpOptions`: таймауты, User-Agent, `Accept-Language`, редиректы, лимит тела;
+  - `HttpError`: `Transient` / `Challenge` / `NotFound` / `Parse` / `Backend`;
+  - `ensure_safe_url` — HTTPS-only, HTTP только для loopback;
+  - `looks_like_challenge` — Cloudflare, DDoS-Guard, **Anubis**
+    (`anubis_challenge`, `within.website/x/cmd/anubis`,
+    «Проверяем, что вы не бот»).
+- `rezka-resolver` — получение метаданных и ссылок (SPEC 004):
+  - `parse_title_page`: тип тайтла, название/оригинал/год/постер/описание,
+    озвучки с флагами, сезоны и серии;
+  - `parse_streams`: разбор строк Player.js `[720p]url or mirror,…`, включая
+    HTML-метки `1080p Ultra`;
+  - `RezkaHttpResolver`: страница тайтла → `POST ajax/get_cdn_series/` →
+    `ResolvedFile` (озвучка, качество, серия, опционально размер через HEAD);
+  - `MirrorResolver`: failover по зеркалам на `Transient`/`Challenge`;
+  - `ResolvedTitle`, `ResolvedVoice`, `ResolvedFile`, `ResolveOpts`,
+    `Selection`, `ResolveError`.
+- Тесты на фрагментах реальных страниц (фильм «Матрица» 2026-04, сериал
+  «Луис Мигель» 2025-09), странице Anubis и failover по зеркалам на локальных
+  серверах; всего 147 тестов (+27).
+
+### Changed
+
+- `rezka-search` использует `rezka-net`; `HttpClient`/`HttpOptions`
+  реэкспортируются для совместимости, `HttpError` переводится в `SearchError`.
+- `HttpError::NotFound` для 404/410 (раньше — `Backend`).
+
+### Docs
+
+- SPEC 004: реализация v0.16, эндпоинты, ошибки, критерии приёмки.
+- SPEC 010: транспорт вынесен в `rezka-net`, добавлен детект Anubis.
+- ADR-0012: общий HTTP-транспорт в отдельном крейте.
+
 ## [0.15.0] - 2026-12-03
 
 ### Added

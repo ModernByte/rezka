@@ -24,3 +24,15 @@ pub enum SearchError {
     #[error("внутренняя ошибка поиска")]
     Internal,
 }
+
+impl From<rezka_net::HttpError> for SearchError {
+    fn from(err: rezka_net::HttpError) -> Self {
+        match err {
+            rezka_net::HttpError::Transient(message) => SearchError::Transient(message),
+            rezka_net::HttpError::Challenge(message) => SearchError::Challenge(message),
+            rezka_net::HttpError::NotFound(message) => SearchError::Backend(message),
+            rezka_net::HttpError::Parse(message) => SearchError::Parse(message),
+            rezka_net::HttpError::Backend(message) => SearchError::Backend(message),
+        }
+    }
+}

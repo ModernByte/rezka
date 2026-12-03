@@ -7,6 +7,7 @@ rezka/
 ├── Cargo.toml                 # workspace
 ├── crates/
 │   ├── rezka-core/            # домен + queue + state (lib)
+│   ├── rezka-net/             # общий HTTP-транспорт, безопасные настройки (lib)
 │   ├── rezka-resolver/        # парсеры и ссылки, API-first (lib)
 │   ├── rezka-search/          # поиск и метаданные, API/parser (lib)
 │   ├── rezka-downloader/      # pure + aria2 backends (lib)

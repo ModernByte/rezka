@@ -12,7 +12,6 @@
 #![forbid(unsafe_code)]
 
 mod error;
-pub mod http;
 pub mod parser;
 
 use std::collections::HashMap;
@@ -25,8 +24,8 @@ use url::Url;
 use rezka_core::{SearchPage, SearchQuery, TtlCache};
 
 pub use error::SearchError;
-pub use http::{HttpClient, HttpOptions};
 pub use parser::{apply_filters, parse_search_page};
+pub use rezka_net::{HttpClient, HttpOptions};
 
 /// Базовый URL сайта по умолчанию.
 pub const DEFAULT_BASE_URL: &str = "https://rezka.ag";
@@ -79,7 +78,7 @@ impl HttpSearchProvider {
     pub fn new(base_url: &str) -> Result<Self, SearchError> {
         let base_url = Url::parse(base_url)
             .map_err(|err| SearchError::Backend(format!("некорректный base_url: {err}")))?;
-        http::validate_url(&base_url)?;
+        rezka_net::ensure_safe_url(&base_url)?;
         let client = HttpClient::new()?;
         Ok(Self { client, base_url })
     }
@@ -88,7 +87,7 @@ impl HttpSearchProvider {
     pub fn with_client(base_url: &str, client: HttpClient) -> Result<Self, SearchError> {
         let base_url = Url::parse(base_url)
             .map_err(|err| SearchError::Backend(format!("некорректный base_url: {err}")))?;
-        http::validate_url(&base_url)?;
+        rezka_net::ensure_safe_url(&base_url)?;
         Ok(Self { client, base_url })
     }
 

@@ -18,7 +18,7 @@ use crate::SearchError;
 ///
 /// `base_url` используется для разрешения относительных ссылок и постеров.
 pub fn parse_search_page(html: &str, base_url: &Url) -> Result<SearchPage, SearchError> {
-    if crate::http::looks_like_challenge(html) {
+    if rezka_net::looks_like_challenge(html) {
         return Err(SearchError::Challenge("страница проверки браузера".into()));
     }
 

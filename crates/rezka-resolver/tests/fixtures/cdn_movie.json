@@ -1,0 +1,7 @@
+{
+  "success": true,
+  "url": "[360p]https://stream.example/film/360.mp4 or https://mirror.example/film/360.mp4,[480p]https://stream.example/film/480.mp4,[720p]https://stream.example/film/720.mp4,[<span class=\"pjs-prem-quality\">1080p Ultra<img src=\"https://static.hdrezka.ac/prem.svg\" alt=\"\"><\/span>]https://stream.example/film/1080u.mp4",
+  "quality": "480p",
+  "subtitle": false,
+  "premium_content": 0
+}
