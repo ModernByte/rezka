@@ -11,6 +11,10 @@ repository.workspace = true
 rezka-core = { path = "../rezka-core" }
 async-trait = { workspace = true }
 thiserror = { workspace = true }
+reqwest = { workspace = true }
+scraper = { workspace = true }
+url = { workspace = true }
 
 [dev-dependencies]
 tokio = { workspace = true }
+url = { workspace = true }

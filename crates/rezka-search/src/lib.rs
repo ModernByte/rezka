@@ -1,32 +1,35 @@
 //! # rezka-search
 //!
-//! Поиск тайтлов: абстракция провайдера, кэширующая обёртка и статический
-//! провайдер для тестов/офлайна. Реальные API/парсеры подключаются отдельно
-//! (SPEC 010, ADR-0009).
+//! Поиск тайтлов: абстракция провайдера, кэширующая обёртка, HTTP-транспорт и
+//! HTML-парсер страницы поиска (SPEC 010, ADR-0009).
 //!
 //! Стратегия «API-first, иначе парсинг» реализуется композицией провайдеров:
 //! сначала API, при ошибке — парсер. См. [`FallbackProvider`].
+//!
+//! [`HttpSearchProvider`] — рабочий провайдер поверх `rezka.ag` (или зеркала):
+//! HTTP-запрос → [`parse_search_page`] → нормализованный [`SearchPage`].
 
 #![forbid(unsafe_code)]
+
+mod error;
+pub mod http;
+pub mod parser;
 
 use std::collections::HashMap;
 use std::sync::{Mutex, PoisonError};
 use std::time::Duration;
 
 use async_trait::async_trait;
+use url::Url;
 
 use rezka_core::{SearchPage, SearchQuery, TtlCache};
 
-/// Ошибки поиска.
-#[derive(Debug, thiserror::Error)]
-pub enum SearchError {
-    /// Ошибка бэкенда (сеть/API/парсинг).
-    #[error("ошибка поиска: {0}")]
-    Backend(String),
-    /// Внутренняя ошибка.
-    #[error("внутренняя ошибка поиска")]
-    Internal,
-}
+pub use error::SearchError;
+pub use http::{HttpClient, HttpOptions};
+pub use parser::{apply_filters, parse_search_page};
+
+/// Базовый URL сайта по умолчанию.
+pub const DEFAULT_BASE_URL: &str = "https://rezka.ag";
 
 /// Источник данных поиска.
 #[async_trait]
@@ -58,6 +61,68 @@ impl StaticSearchProvider {
 impl SearchProvider for StaticSearchProvider {
     async fn search(&self, query: &SearchQuery) -> Result<SearchPage, SearchError> {
         Ok(self.pages.get(&query.text).cloned().unwrap_or_default())
+    }
+}
+
+/// Провайдер поиска поверх сайта (HTTP + HTML-парсер).
+///
+/// Поддерживает зеркала: достаточно передать их базовый URL. Запросы идут
+/// только по HTTPS (loopback — исключение для тестов), с таймаутами и лимитом
+/// размера ответа (см. [`HttpOptions`]).
+pub struct HttpSearchProvider {
+    client: HttpClient,
+    base_url: Url,
+}
+
+impl HttpSearchProvider {
+    /// Провайдер для базового URL (например, [`DEFAULT_BASE_URL`]).
+    pub fn new(base_url: &str) -> Result<Self, SearchError> {
+        let base_url = Url::parse(base_url)
+            .map_err(|err| SearchError::Backend(format!("некорректный base_url: {err}")))?;
+        http::validate_url(&base_url)?;
+        let client = HttpClient::new()?;
+        Ok(Self { client, base_url })
+    }
+
+    /// Провайдер с готовым HTTP-клиентом (например, с другими таймаутами).
+    pub fn with_client(base_url: &str, client: HttpClient) -> Result<Self, SearchError> {
+        let base_url = Url::parse(base_url)
+            .map_err(|err| SearchError::Backend(format!("некорректный base_url: {err}")))?;
+        http::validate_url(&base_url)?;
+        Ok(Self { client, base_url })
+    }
+
+    /// Собирает URL страницы результатов для запроса.
+    pub fn search_url(&self, query: &SearchQuery) -> Result<Url, SearchError> {
+        let mut url = self
+            .base_url
+            .join("search/")
+            .map_err(|err| SearchError::Backend(format!("некорректный URL поиска: {err}")))?;
+
+        {
+            let mut pairs = url.query_pairs_mut();
+            pairs
+                .append_pair("do", "search")
+                .append_pair("subaction", "search")
+                .append_pair("q", &query.text);
+            // На сайте страницы нумеруются с единицы; page=1 подразумевается.
+            if query.page > 0 {
+                pairs.append_pair("page", &(query.page + 1).to_string());
+            }
+        }
+
+        Ok(url)
+    }
+}
+
+#[async_trait]
+impl SearchProvider for HttpSearchProvider {
+    async fn search(&self, query: &SearchQuery) -> Result<SearchPage, SearchError> {
+        let url = self.search_url(query)?;
+        let html = self.client.get_text(&url).await?;
+        let mut page = parse_search_page(&html, &self.base_url)?;
+        apply_filters(&mut page, query);
+        Ok(page)
     }
 }
 
@@ -214,5 +279,26 @@ mod tests {
         );
         let page = provider.search(&SearchQuery::new("m")).await.unwrap();
         assert_eq!(page.results.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn http_provider_builds_encoded_search_url() {
+        let provider = HttpSearchProvider::new(DEFAULT_BASE_URL).unwrap();
+        let mut query = SearchQuery::new("матрица");
+        query.page = 2;
+
+        let url = provider.search_url(&query).unwrap();
+        assert_eq!(
+            url.as_str(),
+            "https://rezka.ag/search/?do=search&subaction=search&q=%D0%BC%D0%B0%D1%82%D1%80%D0%B8%D1%86%D0%B0&page=3"
+        );
+    }
+
+    #[test]
+    fn http_provider_rejects_insecure_base_url() {
+        assert!(matches!(
+            HttpSearchProvider::new("http://rezka.ag"),
+            Err(SearchError::Backend(_))
+        ));
     }
 }
