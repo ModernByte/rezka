@@ -4,8 +4,8 @@
 > Детали — в [roadmap](docs/plans/roadmap.md) и [backlog](docs/plans/backlog.md).
 
 - **Текущая фаза:** Phase 0 — фундамент ядра
-- **Текущая версия:** `0.1.0`
-- **Последний PR:** #1 — foundation skeleton (workspace, CI, meta)
+- **Текущая версия:** `0.2.0`
+- **Последний PR:** #2 — доменная модель, часть 1 (тайтлы/озвучки/качества)
 - **Обновлено:** 2026-12-03
 
 ---
@@ -17,15 +17,17 @@
 - [x] **#1** Rust workspace + 7 крейтов-скелетов.
 - [x] **#1** CI (fmt + clippy + test + audit), `rust-toolchain.toml`, LICENSE.
 - [x] **#1** Политика версионирования, бейджи, `STATUS.md`.
+- [x] **#2** Домен, часть 1: `Title`/`Voice`/`Season`/`Episode`,
+      `EpisodeRange`, `Quality`, идентификаторы (13 тестов).
 
 ## Следующее (ближайшие PR)
 
-- [ ] **#2** Доменная модель в `rezka-core`: `Title`, `Voice`, `Quality`,
-      `EpisodeRange`, `DownloadJob`, `FileArtifact` + конечные автоматы.
-- [ ] **#3** `rezka-core`: `FailurePolicy` и доменные события.
-- [ ] **#4** IPC-сообщения (типы) в `rezka-ipc`.
-- [ ] **#5** CLI-каркас на `clap` (`daemon`/`ping`/`--version`).
-- [ ] **#6** Хранилище состояния (SQLite + event log) — SPEC 002.
+- [ ] **#3** Домен, часть 2: `DownloadJob`, `FileArtifact`, статусы и
+      конечные автоматы (`rezka-core`).
+- [ ] **#4** `FailurePolicy` и доменные события (`rezka-core`).
+- [ ] **#5** IPC-сообщения (типы) в `rezka-ipc`.
+- [ ] **#6** CLI-каркас на `clap` (`daemon`/`ping`/`--version`).
+- [ ] **#7** Хранилище состояния (SQLite + event log) — SPEC 002.
 
 ## Follow-ups
 
