@@ -28,7 +28,7 @@
 - [x] systemd user unit
 
 **Exit criteria:** daemon поднимается, `ping` отвечает, job переживает рестарт.
-Сейчас: daemon/ping/list готовы, создание job — в #21 (`rezka add`).
+Сейчас: daemon/ping/list готовы, создание job — следующий PR (`rezka add`).
 
 ---
 
