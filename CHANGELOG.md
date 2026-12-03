@@ -3,6 +3,20 @@
 Формат основан на [Keep a Changelog](https://keepachangelog.com/ru/1.1.0/).
 Версионирование — [SemVer](https://semver.org/lang/ru/) (когда появится код).
 
+## [0.13.0] - 2026-12-03
+
+### Added
+
+- `rezka-core::TtlCache` — ограниченный по памяти TTL/LRU-кэш:
+  - детерминированный (время через `*_at`);
+  - удаление просроченных записей и вытеснение LRU при переполнении;
+  - `capacity == 0` выключает кэш.
+- +7 тестов (всего 98).
+
+### Docs
+
+- `docs/engineering/performance.md`: описан bounded-кэш.
+
 ## [0.12.1] - 2026-12-03
 
 ### Added

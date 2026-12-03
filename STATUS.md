@@ -4,8 +4,8 @@
 > Детали — в [roadmap](docs/plans/roadmap.md) и [backlog](docs/plans/backlog.md).
 
 - **Текущая фаза:** Phase 0 — фундамент ядра
-- **Текущая версия:** `0.12.1`
-- **Последний PR:** #15 — автотег/релиз + динамический бейдж версии
+- **Текущая версия:** `0.13.0`
+- **Последний PR:** #16 — bounded TTL/LRU-кэш
 - **Обновлено:** 2026-12-03
 
 ---
@@ -33,13 +33,14 @@
 - [x] **#13** Fix CI (`cargo audit` без GitHub API) + бейдж версии.
 - [x] **#14** CLI `config get/set/reset` (чтение/запись TOML, атомарно) — 91 тест.
 - [x] **#15** Автосоздание tag+release и динамический бейдж версии.
+- [x] **#16** Ограниченный TTL/LRU-кэш (`rezka-core::TtlCache`) — 98 тестов.
 
 ## Следующее (ближайшие PR)
 
-- [ ] **#16** Кэш resolve/search (компактный layout, TTL).
-- [ ] **#17** Resolver (API-first/parser) + поиск.
+- [ ] **#17** Resolver (API-first/parser) + поиск + кэш.
 - [ ] **#18** Downloader (pure Rust, resume).
 - [ ] **#19** CLI `add`/`status` через демон.
+- [ ] **#20** `rezka doctor --repair`.
 
 ## Follow-ups
 
