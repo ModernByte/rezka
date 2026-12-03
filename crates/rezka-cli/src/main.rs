@@ -6,7 +6,7 @@ use std::path::Path;
 use std::process::ExitCode;
 
 use clap::Parser;
-use rezka_core::Config;
+use rezka_core::{Config, ConfigError};
 use rezka_daemon::DaemonOptions;
 use rezka_ipc::{Client, Request};
 use serde_json::Value;
@@ -43,14 +43,7 @@ async fn main() -> ExitCode {
         Command::Resume { .. } => not_implemented("resume"),
         Command::Cancel { .. } => not_implemented("cancel"),
         Command::Retry { .. } => not_implemented("retry"),
-        Command::Config { cmd } => {
-            let action = match cmd {
-                ConfigCmd::Get { .. } => "config get",
-                ConfigCmd::Set { .. } => "config set",
-                ConfigCmd::Reset => "config reset",
-            };
-            not_implemented(action)
-        }
+        Command::Config { cmd } => run_config(cmd, &config_path),
     }
 }
 
@@ -184,6 +177,54 @@ fn run_doctor(socket: &Path, config_path: &Path, repair: bool) -> ExitCode {
         println!("repair: пока не реализовано (Phase 0)");
     }
     ExitCode::from(exit_code::OK)
+}
+
+fn run_config(cmd: ConfigCmd, config_path: &Path) -> ExitCode {
+    match cmd {
+        ConfigCmd::Get { key, json } => match Config::get_value(config_path, &key) {
+            Ok(Some(value)) => {
+                if json {
+                    match serde_json::to_string_pretty(&value) {
+                        Ok(text) => println!("{text}"),
+                        Err(err) => {
+                            eprintln!("rezka: {err}");
+                            return ExitCode::from(exit_code::ERROR);
+                        }
+                    }
+                } else {
+                    println!("{}", Config::format_value(&value));
+                }
+                ExitCode::from(exit_code::OK)
+            }
+            Ok(None) => {
+                eprintln!("rezka: ключ не найден: {key}");
+                ExitCode::from(exit_code::NOT_FOUND)
+            }
+            Err(err) => config_error(err),
+        },
+        ConfigCmd::Set { key, value } => {
+            let parsed = Config::parse_cli_value(&value);
+            match Config::set_value(config_path, &key, parsed) {
+                Ok(_) => {
+                    println!("ok: {key} = {value}");
+                    ExitCode::from(exit_code::OK)
+                }
+                Err(err) => config_error(err),
+            }
+        }
+        ConfigCmd::Reset => match Config::reset_file(config_path) {
+            Ok(_) => {
+                println!("конфиг сброшен: {}", config_path.display());
+                ExitCode::from(exit_code::OK)
+            }
+            Err(err) => config_error(err),
+        },
+    }
+}
+
+fn config_error(err: ConfigError) -> ExitCode {
+    eprintln!("rezka: {err}");
+    ExitCode::from(exit_code::CONFIG)
 }
 
 fn not_implemented(what: &str) -> ExitCode {

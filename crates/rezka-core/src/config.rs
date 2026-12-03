@@ -328,6 +328,18 @@ pub enum ConfigError {
     /// Ошибка разбора TOML.
     #[error("ошибка TOML: {0}")]
     Toml(#[from] toml::de::Error),
+    /// Ошибка сериализации TOML.
+    #[error("ошибка сериализации TOML: {0}")]
+    TomlSer(#[from] toml::ser::Error),
+    /// Не удалось записать файл.
+    #[error("не удалось записать конфиг {path}: {source}")]
+    Write {
+        /// Путь к файлу.
+        path: PathBuf,
+        /// Причина.
+        #[source]
+        source: std::io::Error,
+    },
     /// Некорректные значения.
     #[error("некорректная конфигурация: {0}")]
     Invalid(String),
@@ -418,6 +430,60 @@ impl Config {
             Err(ConfigError::Invalid(errors.join("; ")))
         }
     }
+
+    /// Читает значение по точечному ключу (из файла или дефолтов).
+    pub fn get_value(path: &Path, key: &str) -> Result<Option<toml::Value>, ConfigError> {
+        let parts = split_key(key)?;
+        let document = load_document(path)?;
+        Ok(get_nested(&document, &parts).cloned())
+    }
+
+    /// Устанавливает значение по точечному ключу и атомарно пишет файл.
+    ///
+    /// Значение валидируется **до** записи, поэтому некорректный ввод не портит
+    /// существующий конфиг.
+    pub fn set_value(path: &Path, key: &str, value: toml::Value) -> Result<Self, ConfigError> {
+        let parts = split_key(key)?;
+        let mut document = load_document(path)?;
+        set_nested(&mut document, &parts, value)?;
+        let text = toml::to_string_pretty(&document)?;
+        let config = Self::from_toml(&text)?;
+        write_atomic(path, &text)?;
+        Ok(config)
+    }
+
+    /// Сбрасывает файл конфигурации к значениям по умолчанию.
+    pub fn reset_file(path: &Path) -> Result<Self, ConfigError> {
+        let config = Self::default();
+        let text = toml::to_string_pretty(&config)?;
+        write_atomic(path, &text)?;
+        Ok(config)
+    }
+
+    /// Разбирает значение из CLI: TOML-литерал (`5`, `true`, `"x"`) или строка.
+    pub fn parse_cli_value(raw: &str) -> toml::Value {
+        let document = format!("value = {raw}");
+        if let Ok(parsed) = toml::from_str::<toml::Value>(&document)
+            && let Some(value) = parsed.get("value")
+        {
+            return value.clone();
+        }
+        toml::Value::String(raw.to_string())
+    }
+
+    /// Человекочитаемое представление значения.
+    pub fn format_value(value: &toml::Value) -> String {
+        match value {
+            toml::Value::String(s) => s.clone(),
+            toml::Value::Integer(i) => i.to_string(),
+            toml::Value::Float(f) => f.to_string(),
+            toml::Value::Boolean(b) => b.to_string(),
+            toml::Value::Datetime(d) => d.to_string(),
+            other => {
+                serde_json::to_string(other).unwrap_or_else(|_| "<сложное значение>".to_string())
+            }
+        }
+    }
 }
 
 /// Вычисляет путь к конфигу из XDG/HOME (чистая функция для тестов).
@@ -436,6 +502,88 @@ pub fn data_dir_for(xdg_data_home: Option<&Path>, home: Option<&Path>) -> PathBu
         .or_else(|| home.map(|h| h.join(".local/share")))
         .unwrap_or_else(|| PathBuf::from(".local/share"));
     base.join("rezka")
+}
+
+fn split_key(key: &str) -> Result<Vec<&str>, ConfigError> {
+    let parts: Vec<&str> = key.split('.').collect();
+    if parts.iter().any(|part| part.is_empty()) {
+        return Err(ConfigError::Invalid(format!("некорректный ключ: {key}")));
+    }
+    Ok(parts)
+}
+
+fn get_nested<'a>(value: &'a toml::Value, parts: &[&str]) -> Option<&'a toml::Value> {
+    let mut current = value;
+    for part in parts {
+        current = current.get(*part)?;
+    }
+    Some(current)
+}
+
+fn set_nested(
+    value: &mut toml::Value,
+    parts: &[&str],
+    new: toml::Value,
+) -> Result<(), ConfigError> {
+    match parts {
+        [] => Err(ConfigError::Invalid("пустой ключ".to_string())),
+        [last] => {
+            let table = value
+                .as_table_mut()
+                .ok_or_else(|| ConfigError::Invalid("ключ указывает не на таблицу".into()))?;
+            table.insert((*last).to_string(), new);
+            Ok(())
+        }
+        [head, rest @ ..] => {
+            let table = value
+                .as_table_mut()
+                .ok_or_else(|| ConfigError::Invalid("ключ указывает не на таблицу".into()))?;
+            let entry = table
+                .entry((*head).to_string())
+                .or_insert_with(|| toml::Value::Table(Default::default()));
+            set_nested(entry, rest, new)
+        }
+    }
+}
+
+fn load_document(path: &Path) -> Result<toml::Value, ConfigError> {
+    if path.exists() {
+        let text = fs::read_to_string(path).map_err(|source| ConfigError::Read {
+            path: path.to_path_buf(),
+            source,
+        })?;
+        Ok(toml::from_str(&text)?)
+    } else {
+        Ok(toml::Value::try_from(Config::default())?)
+    }
+}
+
+fn write_atomic(path: &Path, text: &str) -> Result<(), ConfigError> {
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent).map_err(|source| ConfigError::Write {
+            path: path.to_path_buf(),
+            source,
+        })?;
+    }
+    let file_name = path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or("config.toml");
+    let tmp_path = path.with_file_name(format!(".{file_name}.tmp"));
+    fs::write(&tmp_path, text).map_err(|source| ConfigError::Write {
+        path: tmp_path.clone(),
+        source,
+    })?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = fs::set_permissions(&tmp_path, fs::Permissions::from_mode(0o600));
+    }
+    fs::rename(&tmp_path, path).map_err(|source| ConfigError::Write {
+        path: path.to_path_buf(),
+        source,
+    })?;
+    Ok(())
 }
 
 #[cfg(test)]
@@ -534,5 +682,88 @@ mod tests {
         let path = dir.path().join("config.toml");
         let config = Config::load_or_default(&path).unwrap();
         assert_eq!(config, Config::default());
+    }
+
+    #[test]
+    fn parse_cli_values() {
+        assert_eq!(Config::parse_cli_value("5"), toml::Value::Integer(5));
+        assert_eq!(Config::parse_cli_value("true"), toml::Value::Boolean(true));
+        assert_eq!(
+            Config::parse_cli_value("LostFilm"),
+            toml::Value::String("LostFilm".into())
+        );
+        assert_eq!(
+            Config::parse_cli_value("\"quoted\""),
+            toml::Value::String("quoted".into())
+        );
+    }
+
+    #[test]
+    fn set_get_reset_roundtrip() {
+        let dir = tempfile::tempdir().unwrap();
+        // вложенный путь: проверяем создание каталога
+        let path = dir.path().join("rezka/config.toml");
+
+        Config::set_value(&path, "download.max_attempts", Config::parse_cli_value("7")).unwrap();
+        assert_eq!(
+            Config::get_value(&path, "download.max_attempts").unwrap(),
+            Some(toml::Value::Integer(7))
+        );
+        assert_eq!(Config::load(&path).unwrap().download.max_attempts, 7);
+
+        Config::reset_file(&path).unwrap();
+        assert_eq!(Config::load(&path).unwrap(), Config::default());
+    }
+
+    #[test]
+    fn set_preserves_other_values() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        std::fs::write(&path, "[naming]\nroot_folder_name = \"Mine\"\n").unwrap();
+
+        Config::set_value(&path, "download.max_attempts", Config::parse_cli_value("9")).unwrap();
+        let loaded = Config::load(&path).unwrap();
+        assert_eq!(loaded.naming.root_folder_name, "Mine");
+        assert_eq!(loaded.download.max_attempts, 9);
+    }
+
+    #[test]
+    fn invalid_set_does_not_write() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        let err = Config::set_value(&path, "download.max_attempts", Config::parse_cli_value("0"))
+            .unwrap_err();
+        assert!(matches!(err, ConfigError::Invalid(_)));
+        assert!(!path.exists(), "некорректное значение не должно писаться");
+    }
+
+    #[test]
+    fn unknown_key_set_is_rejected() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        assert!(Config::set_value(&path, "download.nope", Config::parse_cli_value("1")).is_err());
+        assert!(!path.exists());
+    }
+
+    #[test]
+    fn get_missing_key_is_none() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        assert_eq!(Config::get_value(&path, "download.nope").unwrap(), None);
+    }
+
+    #[test]
+    fn write_is_atomic_and_private() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        Config::reset_file(&path).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode, 0o600);
+        }
+        // временный файл не остался
+        assert!(!dir.path().join(".config.toml.tmp").exists());
     }
 }

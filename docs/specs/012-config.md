@@ -98,6 +98,16 @@ format = "plain"             # plain | json
 - `root_folder_name` не пустой, если `create_root_folder = true`.
 - Шаблоны `movie_template` / `series_template` / `subtitle_template` не пустые.
 
+## CLI `config`
+
+- `rezka config get <key> [--json]` — печатает значение (из файла или дефолтов);
+  отсутствие ключа → exit 4.
+- `rezka config set <key> <value>` — значение парсится как TOML-литерал
+  (`5`, `true`, `"x"`), иначе — как строка; валидация **до** записи; запись
+  атомарная (`tmp` + `rename`), права файла `0600`.
+- `rezka config reset` — записывает значения по умолчанию.
+- Ключи — точечные: `download.max_attempts`, `recovery.on_interrupt`, ….
+
 ## Критерии приёмки
 
 - [ ] Значения по умолчанию сериализуются/десериализуются без потерь.
