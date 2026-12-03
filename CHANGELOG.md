@@ -1,0 +1,75 @@
+# Changelog
+
+Формат основан на [Keep a Changelog](https://keepachangelog.com/ru/1.1.0/).
+Версионирование — [SemVer](https://semver.org/lang/ru/) (когда появится код).
+
+## [Unreleased]
+
+### Added
+
+- **AGENTS.md** — канон проекта для ИИ-агентов и контрибьюторов.
+- **docs/** — документация реорганизована по лучшим практикам:
+  `product/`, `research/`, `architecture/`, `engineering/`, `adr/`, `specs/`,
+  `plans/`. Добавлен индекс [`docs/README.md`](docs/README.md).
+- **docs/adr/** — 9 Architecture Decision Records (Rust+Tokio, Unix-socket IPC,
+  SQLite+event sourcing, MiniJinja, downloader backends, тонкий Noctalia-плагин,
+  Cargo workspace, **TUI как основной клиент**, **API-first доступ к данным**).
+- **docs/specs/** — 11 спецификаций подсистем (домен, состояние/recovery, IPC,
+  resolver, downloader, именование, failure policies, CLI, Noctalia-плагин,
+  **поиск и метаданные**, **TUI**).
+- **docs/research/hdrezka-data-access.md** — исследование доступа к данным
+  (нет официального API → API-first, HTML-парсинг как fallback).
+- **docs/plans/** — [`backlog.md`](docs/plans/backlog.md) (приоритеты `P0..P3`)
+  и [`definition-of-done.md`](docs/plans/definition-of-done.md).
+- Требования получили стабильные ID `FR-###` в
+  [`docs/product/features.md`](docs/product/features.md).
+
+### Changed
+
+- **Изменены приоритеты:** сначала Rust-ядро, затем **TUI с поиском**
+  (постер, описание), затем паритет. Плагин Noctalia перенесён в `Future`
+  ([ADR-0008](docs/adr/0008-tui-primary-client.md)).
+- **Добавлено направление «Поиск»** по HDrezka (FR-120..127) и **TUI**
+  (FR-130..138); требования Noctalia FR-060..063 переведены в `Future`.
+- Данные получаем по принципу **API-first, иначе HTML-парсинг**
+  ([ADR-0009](docs/adr/0009-api-first-data-access.md)).
+- Обновлены [`roadmap`](docs/plans/roadmap.md), [`backlog`](docs/plans/backlog.md),
+  [`features`](docs/product/features.md), `vision`/`ux`, архитектура, стек и
+  `AGENTS.md` под новый порядок.
+- Документы переименованы и перенесены из корня в `docs/` (см. таблицу ниже).
+- [`docs/plans/roadmap.md`](docs/plans/roadmap.md) дополнен приоритетами и
+  ссылками на требования/спеки.
+- Обновлены все внутренние ссылки между документами.
+
+| Было | Стало |
+|------|-------|
+| `01-VISION.md` | `docs/product/vision.md` |
+| `02-ORIGINAL-ANALYSIS.md` | `docs/research/hdrezka-grabber-analysis.md` |
+| `03-ARCHITECTURE.md` | `docs/architecture/overview.md` |
+| `04-DOMAIN-MODEL.md` | `docs/architecture/domain-model.md` |
+| `05-IPC-PROTOCOL.md` | `docs/architecture/ipc-protocol.md` |
+| `06-PERFORMANCE.md` | `docs/engineering/performance.md` |
+| `07-RELIABILITY.md` | `docs/engineering/reliability.md` |
+| `08-SECURITY.md` | `docs/engineering/security.md` |
+| `09-UX.md` | `docs/product/ux.md` |
+| `10-TECH-STACK.md` | `docs/architecture/tech-stack.md` |
+| `11-NOCTALIA-PLUGIN.md` | `docs/architecture/noctalia-plugin.md` |
+| `12-DEVELOPMENT.md` | `docs/engineering/development.md` |
+| `13-ROADMAP.md` | `docs/plans/roadmap.md` |
+| `14-FEATURES.md` | `docs/product/features.md` |
+
+## [2026-12-02]
+
+- Первая полная версия пакета документации.
+- Название проекта: **Rezka**.
+- Покрытие: vision, анализ оригинала, архитектура, домен, IPC, performance,
+  reliability, security, UX, стек, Noctalia, разработка, roadmap.
+
+### Обновление (тот же день)
+
+- Добавлен `14-FEATURES.md` — полный обязательный паритет с HDrezka Grabber
+  + улучшения.
+- Обновлены vision/domain/UX/roadmap под скриншоты popup и settings оригинала.
+- Зафиксированы: диапазон серий, размер файла рядом с качеством, probe реального
+  качества, concurrency limits, retry/start timeout/max attempts, failure
+  policies, шаблоны имён, debug/maintenance действия.

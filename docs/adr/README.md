@@ -1,0 +1,38 @@
+# Architecture Decision Records (ADR)
+
+Здесь фиксируются **значимые архитектурные решения** и их обоснование.
+
+- Один файл — одно решение.
+- Нумерация `NNNN-kebab-case.md`, монотонная, **без переиспользования** номеров.
+- Отменённое решение не удаляется, а помечается `superseded by NNNN` и получает
+  ссылку на заменяющее.
+
+## Формат
+
+```markdown
+# ADR NNNN: Краткое название
+
+- **Статус:** draft | review | accepted | superseded by NNNN | deprecated
+- **Дата:** YYYY-MM-DD
+- **Контекст/Требования:** FR-### (ссылки на требования)
+
+## Контекст
+## Решение
+## Последствия
+## Альтернативы
+## Ссылки
+```
+
+## Индекс
+
+| ADR | Решение | Статус |
+|-----|---------|--------|
+| [0001](0001-rust-tokio-core.md) | Ядро на Rust + Tokio | accepted |
+| [0002](0002-unix-socket-ipc.md) | Unix Domain Socket как основной IPC | accepted |
+| [0003](0003-sqlite-event-sourced-state.md) | SQLite + event sourcing для состояния | accepted |
+| [0004](0004-minijinja-naming-templates.md) | MiniJinja для шаблонов имён | accepted |
+| [0005](0005-downloader-backends.md) | Pure-Rust downloader по умолчанию, aria2c опционально | accepted |
+| [0006](0006-thin-noctalia-plugin.md) | Noctalia-плагин как тонкий фронтенд | accepted (реализация отложена) |
+| [0007](0007-cargo-workspace.md) | Cargo workspace из доменных крейтов | accepted |
+| [0008](0008-tui-primary-client.md) | TUI как основной клиент, Noctalia отложен | accepted |
+| [0009](0009-api-first-data-access.md) | API-first доступ к данным, парсинг как fallback | accepted |

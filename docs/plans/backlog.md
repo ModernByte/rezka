@@ -1,0 +1,165 @@
+# Backlog (приоритеты и порядок работ)
+
+Единый источник приоритетов проекта. Требования берутся из
+[`../product/features.md`](../product/features.md), фазы — из
+[`roadmap.md`](roadmap.md).
+
+## Шкала приоритетов
+
+| Метка | Значение | Правило |
+|-------|----------|---------|
+| `P0` | Блокер MVP | Без этого продукт не запускается/не восстанавливается |
+| `P1` | Ядро MVP | Нужно для готовности MVP (Фазы 0–2) |
+| `P2` | Паритет | Полный паритет с HDrezka Grabber (Фаза 3) |
+| `P3` | Улучшения | Сверх оригинала (Фаза 4) |
+| `Future` | Отложено | Не входит в MVP (Noctalia и пр.) |
+
+**Правило выбора:** не начинать `P1`, пока открыт `P0`; не начинать `P2/P3`,
+пока не закрыт предыдущий уровень — без явного указания пользователя.
+
+> **Декабрь 2026:** ядро → **TUI + поиск** → паритет. Noctalia-плагин отложен
+> ([ADR-0008](../adr/0008-tui-primary-client.md)).
+
+## Статусы
+
+`Todo` → `Doing` → `Review` → `Done`; отдельно `Blocked` (с причиной).
+
+## P0 — Фундамент ядра (Фаза 0)
+
+| ID | Требование | Спека | Статус |
+|----|------------|-------|--------|
+| FR-001 | Добавление фильма/сериала по URL | [004](../specs/004-resolver.md) | Todo |
+| FR-020 | Движок загрузки: очередь, параллельность, resume | [005](../specs/005-download-engine.md) | Todo |
+| FR-070 | Unix-socket IPC + JSON Lines | [003](../specs/003-ipc-protocol.md) | Todo |
+| FR-071 | Права сокета `0600`, только XDG runtime dir | [003](../specs/003-ipc-protocol.md) | Todo |
+| FR-080 | SQLite + append-only event log | [002](../specs/002-state-store-and-recovery.md) | Todo |
+| FR-081 | Snapshot + compaction event log | [002](../specs/002-state-store-and-recovery.md) | Todo |
+| FR-082 | Полный recovery после краха / рестарта | [002](../specs/002-state-store-and-recovery.md) | Todo |
+
+## P1 — Ядро MVP (Фазы 1–2)
+
+### Phase 1 — resolve + download
+
+| ID | Требование | Спека | Статус |
+|----|------------|-------|--------|
+| FR-002 | Диапазон серий (с/до) | [001](../specs/001-domain-model.md) | Todo |
+| FR-003 | Выбор озвучки | [011](../specs/011-tui.md) | Todo |
+| FR-004 | Выбор качества | [011](../specs/011-tui.md) | Todo |
+| FR-005 | Размер файла рядом с качеством | [004](../specs/004-resolver.md) | Todo |
+| FR-006 | Предупреждение о реальном качестве | [004](../specs/004-resolver.md) | Todo |
+| FR-007 | Кнопка запуска после resolve | [011](../specs/011-tui.md) | Todo |
+| FR-010 | Поддержка всех зеркал | [004](../specs/004-resolver.md) | Todo |
+| FR-011 | Список озвучек/качеств/размеров | [004](../specs/004-resolver.md) | Todo |
+| FR-012 | Probe реального качества (серверный) | [004](../specs/004-resolver.md) | Todo |
+| FR-013 | Дерево сезонов/серий | [004](../specs/004-resolver.md) | Todo |
+| FR-014 | Failover по зеркалам / Cloudflare | [004](../specs/004-resolver.md) | Todo |
+| FR-017 | Размер качества в форме добавления | [011](../specs/011-tui.md) | Todo |
+| FR-018 | Реальное качество (probe) | [004](../specs/004-resolver.md) | Todo |
+| FR-021 | Приоритет видео / субтитры | [007](../specs/007-failure-policies.md) | Todo |
+| FR-022 | Макс. одновременных загрузок | [005](../specs/005-download-engine.md) | Todo |
+| FR-023 | Макс. одновременных серий на сериал | [005](../specs/005-download-engine.md) | Todo |
+| FR-024 | Макс. попыток | [005](../specs/005-download-engine.md) | Todo |
+| FR-025 | Задержка между попытками | [005](../specs/005-download-engine.md) | Todo |
+| FR-026 | Таймаут до старта | [005](../specs/005-download-engine.md) | Todo |
+| FR-030 | Нет качества → downgrade/skip/fail | [007](../specs/007-failure-policies.md) | Todo |
+| FR-031 | Нет субтитров → ignore/skip | [007](../specs/007-failure-policies.md) | Todo |
+| FR-032 | Ошибка субтитров → skip/retry/fail | [007](../specs/007-failure-policies.md) | Todo |
+| FR-033 | Ошибка серии → skip/retry/fail | [007](../specs/007-failure-policies.md) | Todo |
+| FR-040 | Папка расширения в загрузках | [006](../specs/006-naming-and-filesystem.md) | Todo |
+| FR-041 | Отдельная папка на сериал | [006](../specs/006-naming-and-filesystem.md) | Todo |
+| FR-042 | Замена пробелов на `_` | [006](../specs/006-naming-and-filesystem.md) | Todo |
+| FR-043 | Шаблоны имён + preview | [006](../specs/006-naming-and-filesystem.md) | Todo |
+| FR-050 | CLI: команды управления | [008](../specs/008-cli.md) | Todo |
+| FR-051 | CLI: `--json` | [008](../specs/008-cli.md) | Todo |
+| FR-072 | Версионирование протокола | [003](../specs/003-ipc-protocol.md) | Todo |
+| FR-083 | Graceful shutdown | [002](../specs/002-state-store-and-recovery.md) | Todo |
+| FR-090 | Логирование | [008](../specs/008-cli.md) | Todo |
+| FR-094 | `pause --all` / `cancel --all` | [008](../specs/008-cli.md) | Todo |
+| FR-101 | Прогресс в реальном времени | [003](../specs/003-ipc-protocol.md) | Todo |
+| FR-102 | Статус каждого файла/эпизода | [001](../specs/001-domain-model.md) | Todo |
+
+### Phase 2 — TUI + поиск
+
+| ID | Требование | Спека | Статус |
+|----|------------|-------|--------|
+| FR-120 | Поиск по HDrezka по запросу | [010](../specs/010-search-and-metadata.md) | Todo |
+| FR-121 | Результаты: постер, название, год, рейтинг | [010](../specs/010-search-and-metadata.md) | Todo |
+| FR-122 | Карточка тайтла: описание, постер | [010](../specs/010-search-and-metadata.md) | Todo |
+| FR-123 | Выбор из поиска → resolve → add | [010](../specs/010-search-and-metadata.md) | Todo |
+| FR-124 | API-first, иначе HTML-парсинг | [ADR-0009](../adr/0009-api-first-data-access.md) | Todo |
+| FR-130 | TUI как основной интерфейс | [011](../specs/011-tui.md) | Todo |
+| FR-131 | Экран поиска с результатами | [011](../specs/011-tui.md) | Todo |
+| FR-132 | Экран очереди с прогрессом | [011](../specs/011-tui.md) | Todo |
+| FR-015 | Предпросмотр постера в форме | [011](../specs/011-tui.md) | Todo |
+
+## P2 — Паритет (Фаза 3)
+
+| ID | Требование | Спека | Статус |
+|----|------------|-------|--------|
+| FR-019 | Тёмная тема | [011](../specs/011-tui.md) | Todo |
+| FR-027 | Лимит одновременных resolve | [004](../specs/004-resolver.md) | Todo |
+| FR-028 | Per-host concurrency limit | [004](../specs/004-resolver.md) | Todo |
+| FR-045 | Санитизация + уникализация имён | [006](../specs/006-naming-and-filesystem.md) | Todo |
+| FR-052 | CLI: коды возврата | [008](../specs/008-cli.md) | Todo |
+| FR-091 | `rezka doctor --repair` | [008](../specs/008-cli.md) | Todo |
+| FR-092 | `rezka config reset` | [008](../specs/008-cli.md) | Todo |
+| FR-093 | `rezka cache clear` | [008](../specs/008-cli.md) | Todo |
+| FR-095 | `rezka history clear` | [008](../specs/008-cli.md) | Todo |
+| FR-096 | `rezka factory-reset` | [008](../specs/008-cli.md) | Todo |
+| FR-097 | `rezka doctor` полная диагностика | [008](../specs/008-cli.md) | Todo |
+| FR-100 | История загрузок | [002](../specs/002-state-store-and-recovery.md) | Todo |
+| FR-110 | aria2c backend | [005](../specs/005-download-engine.md) | Todo |
+| FR-125 | Пагинация результатов поиска | [010](../specs/010-search-and-metadata.md) | Todo |
+| FR-127 | Кэш поиска и метаданных | [002](../specs/002-state-store-and-recovery.md) | Todo |
+| FR-133 | Экран деталей job/тайтла | [011](../specs/011-tui.md) | Todo |
+| FR-134 | Управление в TUI | [011](../specs/011-tui.md) | Todo |
+| FR-135 | Настройки в TUI | [011](../specs/011-tui.md) | Todo |
+| FR-137 | Постер в терминале | [011](../specs/011-tui.md) | Todo |
+| FR-138 | Горячие клавиши + справка | [011](../specs/011-tui.md) | Todo |
+| FR-103 | Фильтры очереди | [011](../specs/011-tui.md) | Todo |
+
+## P3 — Улучшения (Фаза 4)
+
+| ID | Требование | Спека | Статус |
+|----|------------|-------|--------|
+| FR-008 | Быстрый режим добавления | [011](../specs/011-tui.md) | Todo |
+| FR-009 | Batch-добавление URL | [003](../specs/003-ipc-protocol.md) | Todo |
+| FR-016 | Умный диапазон «новые серии» | [001](../specs/001-domain-model.md) | Todo |
+| FR-029 | Adaptive concurrency | [005](../specs/005-download-engine.md) | Todo |
+| FR-034 | Карантин проблемных эпизодов | [007](../specs/007-failure-policies.md) | Todo |
+| FR-044 | Шаблон субтитров | [006](../specs/006-naming-and-filesystem.md) | Todo |
+| FR-046 | MiniJinja-условия/фильтры | [006](../specs/006-naming-and-filesystem.md) | Todo |
+| FR-047 | Preferred quality / voices | [006](../specs/006-naming-and-filesystem.md) | Todo |
+| FR-048 | Авто-выбор качества ≤ preferred | [004](../specs/004-resolver.md) | Todo |
+| FR-049 | Компактный/подробный режим | [011](../specs/011-tui.md) | Todo |
+| FR-058 | Pause/resume/priority в runtime | [005](../specs/005-download-engine.md) | Todo |
+| FR-098 | Экспорт логов | [008](../specs/008-cli.md) | Todo |
+| FR-104 | Статистика | [002](../specs/002-state-store-and-recovery.md) | Todo |
+| FR-105 | Открыть папку/файл | [011](../specs/011-tui.md) | Todo |
+| FR-106 | Экспорт истории JSON/CSV | [002](../specs/002-state-store-and-recovery.md) | Todo |
+| FR-111 | Priority queue | [005](../specs/005-download-engine.md) | Todo |
+| FR-112 | Disk space guard | [005](../specs/005-download-engine.md) | Todo |
+| FR-113 | Пресеты настроек | [011](../specs/011-tui.md) | Todo |
+| FR-114 | Экспорт/импорт очереди и истории | [002](../specs/002-state-store-and-recovery.md) | Todo |
+| FR-126 | Фильтры поиска (категория, год) | [010](../specs/010-search-and-metadata.md) | Todo |
+| FR-136 | Поток логов в TUI | [011](../specs/011-tui.md) | Todo |
+
+## Future — отложено
+
+| ID | Требование | Спека | Статус |
+|----|------------|-------|--------|
+| FR-060 | Noctalia panel | [009](../specs/009-noctalia-plugin.md) | Todo |
+| FR-061 | Noctalia service (autostart) | [009](../specs/009-noctalia-plugin.md) | Todo |
+| FR-062 | Noctalia widget | [009](../specs/009-noctalia-plugin.md) | Todo |
+| FR-063 | Noctalia launcher | [009](../specs/009-noctalia-plugin.md) | Todo |
+| FR-035 | Уведомления с действиями | [009](../specs/009-noctalia-plugin.md) | Todo |
+
+---
+
+## Как поддерживать backlog
+
+1. Новое требование — сначала `FR-###` в
+   [`../product/features.md`](../product/features.md).
+2. Затем строка здесь с приоритетом и ссылкой на спеку.
+3. Меняя статус — не удаляй строку, держи историю; `Done` остаётся.
+4. Изменение приоритета `P0/P1` — повод упомянуть пользователя.

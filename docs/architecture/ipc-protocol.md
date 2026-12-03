@@ -1,0 +1,137 @@
+# IPC Protocol
+
+## Транспорт
+
+**Основной:** Unix Domain Socket  
+Путь по умолчанию: `$XDG_RUNTIME_DIR/rezka.sock`
+
+**Дополнительный (debug / future):** HTTP `127.0.0.1:port`  
+Включается только явно через конфиг.
+
+## Формат сообщений
+
+JSON Lines (одна команда / событие = одна строка).
+
+### Request
+
+```json
+{
+  "id": "uuid-or-incremental",
+  "cmd": "add",
+  "params": { ... }
+}
+```
+
+### Response
+
+```json
+{
+  "id": "тот-же-id",
+  "ok": true,
+  "result": { ... }
+}
+```
+
+или
+
+```json
+{
+  "id": "...",
+  "ok": false,
+  "error": {
+    "code": "resolver_failed",
+    "message": "Cloudflare challenge",
+    "retryable": true
+  }
+}
+```
+
+### Events (server → client)
+
+Клиент может подписаться на поток событий:
+
+```json
+{
+  "event": "job.progress",
+  "data": {
+    "job_id": "...",
+    "downloaded_bytes": 123456789,
+    "total_bytes": 987654321,
+    "speed_bps": 4500000,
+    "eta_seconds": 120
+  }
+}
+```
+
+## Основные команды
+
+| cmd | Описание |
+|-----|----------|
+| `ping` | Проверка живости |
+| `add` | Добавить тайтл в очередь |
+| `resolve` | Только получить информацию (без постановки в очередь) |
+| `list` | Список job'ов |
+| `get` | Детали конкретного job |
+| `pause` | Приостановить |
+| `resume` | Возобновить |
+| `cancel` | Отменить |
+| `retry` | Повторить failed |
+| `set_priority` | Изменить приоритет |
+| `config.get` / `config.set` | Конфигурация |
+| `subscribe` | Подписка на события |
+| `doctor` | Диагностика |
+
+### Пример `add`
+
+```json
+{
+  "id": "1",
+  "cmd": "add",
+  "params": {
+    "url": "https://rezka.ag/films/...",
+    "voice": "LostFilm",
+    "quality": "1080",
+    "episodes": "1-8,12",
+    "priority": "normal",
+    "subtitles": true
+  }
+}
+```
+
+### Пример ответа `list`
+
+```json
+{
+  "id": "2",
+  "ok": true,
+  "result": {
+    "jobs": [
+      {
+        "id": "job_01H...",
+        "title": "Название",
+        "status": "downloading",
+        "progress": 0.47,
+        "speed_bps": 4200000,
+        "eta_seconds": 340
+      }
+    ]
+  }
+}
+```
+
+## Версионирование протокола
+
+В каждом соединении клиент сначала отправляет:
+
+```json
+{ "cmd": "hello", "params": { "protocol_version": 1, "client": "noctalia-plugin/0.1" } }
+```
+
+Сервер отвечает поддерживаемой версией и capabilities.
+
+## Безопасность IPC
+
+- Socket создаётся с правами `0600`
+- Привязка только к runtime dir текущего пользователя
+- Никакого remote доступа по умолчанию
+- HTTP-режим — только localhost + опциональный token

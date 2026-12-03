@@ -1,0 +1,216 @@
+# AGENTS.md — канон проекта Rezka
+
+Этот файл — **обязательная инструкция** для любого ИИ-агента (и полезная памятка
+для людей), работающего в репозитории Rezka. Читай его целиком **до** любых
+изменений. Если правило здесь противоречит привычкам — прав этот файл.
+
+---
+
+## 1. Что это за проект
+
+**Rezka** — это надёжный загрузчик медиа с HDrezka и зеркал, состоящий из:
+
+- **Rust-ядра** (`rezka`): daemon + CLI — поиск/resolve ссылок, очередь,
+  скачивание, состояние, восстановление после сбоев;
+- **TUI** (`ratatui`): основной интерфейс — поиск с постерами и описанием,
+  очередь, управление;
+- **тонкого Luau-плагина Noctalia** (отложен в `Future`).
+
+Порядок реализации: **ядро → TUI + поиск → паритет**. Данные получаем по
+принципу **API-first, иначе HTML-парсинг** (ADR-0009).
+Цель — **полный функциональный паритет** с расширением
+[HDrezka Grabber](https://github.com/kristal374/HDrezka-Grabber) плюс улучшения
+(переживание перезапуска, resume, Unix-socket IPC, event sourcing).
+
+Полное описание — в [`docs/README.md`](docs/README.md).
+
+---
+
+## 2. Золотые правила (не нарушать)
+
+1. **Спека прежде кода.** Меняешь поведение — сначала обнови
+   [`docs/specs/`](docs/specs/) или заведи/обнови ADR, только потом код.
+2. **Решение — в ADR.** Любое неочевидное архитектурное решение фиксируется
+   отдельным файлом в [`docs/adr/`](docs/adr/). Один ADR — одно решение.
+3. **Документация — часть задачи.** Код без обновлённой документации и
+   `CHANGELOG.md` считается незавершённым.
+4. **Требования нумеруются.** Функциональные требования живут в
+   [`docs/product/features.md`](docs/product/features.md) под ID `FR-###`.
+   Ссылайся на них, не переизобретай.
+5. **Приоритеты едины.** Используй шкалу `P0..P3` из
+   [`docs/plans/backlog.md`](docs/plans/backlog.md). Не начинай `P2/P3`,
+   пока не закрыт блокер `P0`.
+6. **Никакого исполнения кода сайта.** Безопасность — по
+   [`docs/engineering/security.md`](docs/engineering/security.md). Никаких
+   произвольных shell-команд из данных, полученных от сайта.
+7. **Не ломай recovery.** Состояние важнее скорости. Любое изменение движка
+   проверяй на сценарий «краш → рестарт → продолжили»
+   ([`docs/engineering/reliability.md`](docs/engineering/reliability.md)).
+8. **Не удаляй чужое молча.** Незнакомые файлы/изменения считай работой
+   пользователя: спроси или объясни, прежде чем удалять/перезаписывать.
+
+---
+
+## 3. Карта репозитория
+
+```
+rezka/
+├── AGENTS.md                 # ← этот файл (канон)
+├── README.md                 # точка входа для человека
+├── CHANGELOG.md              # история изменений (Keep a Changelog)
+├── docs/
+│   ├── README.md             # карта документации и соглашения
+│   ├── product/              # ЧТО и ДЛЯ КОГО (vision, ux, features)
+│   ├── research/             # анализ внешних решений
+│   ├── architecture/         # КАК устроено (overview, domain, ipc, stack, plugin)
+│   ├── engineering/          # КАЧЕСТВО (performance, reliability, security, development)
+│   ├── adr/                  # ПОЧЕМУ так решили (ADR, нумерованные)
+│   ├── specs/                # КОНТРАКТЫ подсистем (нумерованные)
+│   └── plans/                # ЧТО и КОГДА (roadmap, backlog, definition-of-done)
+├── crates/                   # Rust workspace (появится на Phase 0)
+├── noctalia-plugin/          # Luau-плагин Noctalia
+└── systemd/                  # user unit для daemon
+```
+
+Директории кода появятся по мере реализации (`docs/plans/roadmap.md`).
+
+---
+
+## 4. Документация: как с ней работать
+
+### 4.1 Типы документов
+
+| Директория | Отвечает на вопрос | Нумерация |
+|------------|--------------------|-----------|
+| `product/` | Что и для кого | нет |
+| `research/` | Что берём у других | нет |
+| `architecture/` | Как устроено | нет |
+| `engineering/` | Как делать качественно | нет |
+| `adr/` | Почему так решили | `NNNN-kebab.md` |
+| `specs/` | Точный контракт | `NNN-kebab.md` |
+| `plans/` | Что и когда | нет |
+
+### 4.2 Обязательная шапка ADR и спеки
+
+```markdown
+# ADR NNNN: Краткое название
+
+- **Статус:** draft | review | accepted | superseded by NNNN | deprecated
+- **Дата:** YYYY-MM-DD
+- **Контекст/Требования:** FR-###
+```
+
+У спеки вместо «ADR» — `SPEC NNN` и добавляется раздел «Критерии приёмки».
+
+### 4.3 Правило изменений
+
+1. Изменение поведения → правка спеки/новый ADR.
+2. Правка документации → обновить `CHANGELOG.md` (раздел `Unreleased`).
+3. Ссылки между документами — **относительные**, проверяй, что путь существует.
+4. Нумерацию ADR/спек не переиспользуй; устаревшее помечай `superseded`.
+
+---
+
+## 5. Технологический стек и конвенции
+
+Стек и обоснование — в
+[`docs/architecture/tech-stack.md`](docs/architecture/tech-stack.md).
+
+### Rust
+
+- Edition **2024**.
+- Workspace из крейтов: `rezka-core`, `rezka-resolver`, `rezka-search`,
+  `rezka-downloader`, `rezka-ipc`, `rezka-cli`, `rezka-tui`
+  (см. [development](docs/engineering/development.md)).
+- `thiserror` — в библиотеках, `anyhow` — только в бинаре.
+- Async — `tokio`; блокирующее — через `spawn_blocking`.
+- Логи — `tracing`, структурированно.
+
+### Luau (плагин Noctalia — отложен, `Future`)
+
+- Плагин **тонкий**: без бизнес-логики, только UI + вызовы `rezka`.
+- Взаимодействие — через Unix-socket IPC или `rezka --json <cmd>`.
+
+### Общие
+
+- Имена — на английском, `snake_case` / `SCREAMING_SNAKE_CASE` / `PascalCase`.
+- Никаких `unwrap()`/`expect()` в путях, где возможен внешний ввод/ошибка.
+- Публичные API задокументированы.
+
+---
+
+## 6. Команды (появятся по мере реализации)
+
+Ожидаемые проверки перед сдачей задачи:
+
+```bash
+cargo fmt --check
+cargo clippy --all-targets -- -D warnings
+cargo test
+cargo audit
+```
+
+Запуск/диагностика:
+
+```bash
+rezka daemon
+rezka doctor
+rezka --json ls
+```
+
+Если команда ещё не реализована — не выдумывай её поведение, сверься с текущей
+фазой в [`docs/plans/roadmap.md`](docs/plans/roadmap.md).
+
+---
+
+## 7. Приоритеты и как выбрать, что делать
+
+Шкала `P0..P3` (+ `Future`) описана в
+[`docs/plans/backlog.md`](docs/plans/backlog.md).
+
+Алгоритм выбора задачи:
+
+1. Сначала закрываем `P0` — без них нет работающего продукта.
+2. Затем `P1` — это критерий готовности MVP. Порядок под-фаз:
+   ядро (Phase 1) → **TUI + поиск** (Phase 2).
+3. `P2` — паритет с оригиналом.
+4. `P3` — улучшения.
+5. `Future` (Noctalia и пр.) — только по явному указанию.
+
+Не бери задачу из более низкого приоритета, пока открыт `P0`, без явного
+указания пользователя.
+
+---
+
+## 8. Определение готовности (Definition of Done)
+
+Кратко (полностью — [`docs/plans/definition-of-done.md`](docs/plans/definition-of-done.md)):
+
+- [ ] Поведение соответствует спеке (или спека обновлена).
+- [ ] Есть тесты (unit/integration/contract — по типу изменения).
+- [ ] `fmt`, `clippy -D warnings`, `test`, `audit` зелёные.
+- [ ] Документация и `CHANGELOG.md` обновлены.
+- [ ] Для архитектурных решений заведён ADR.
+
+---
+
+## 9. Окружение и ограничения
+
+- Целевая среда: Linux, CachyOS / Arch, Wayland, `systemd --user`.
+- Конфиг и данные — только в XDG-путях пользователя
+  (`~/.config/rezka`, `~/.local/share/rezka`, `$XDG_RUNTIME_DIR/rezka.sock`).
+- Права на IPC-socket — `0600`, никакого remote-доступа по умолчанию.
+- Если инструменты не могут писать в рабочую директорию — сообщи об этом
+  пользователю, не «изобретай» обходной путь с побочными эффектами.
+
+---
+
+## 10. Быстрые ссылки
+
+- Карта документации: [`docs/README.md`](docs/README.md)
+- Vision: [`docs/product/vision.md`](docs/product/vision.md)
+- Фичи: [`docs/product/features.md`](docs/product/features.md)
+- Архитектура: [`docs/architecture/overview.md`](docs/architecture/overview.md)
+- Спеки: [`docs/specs/`](docs/specs/) (поиск — SPEC 010, TUI — SPEC 011)
+- Решения: [`docs/adr/`](docs/adr/)
+- План работ: [`docs/plans/roadmap.md`](docs/plans/roadmap.md)

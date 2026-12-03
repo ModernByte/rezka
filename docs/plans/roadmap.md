@@ -1,0 +1,120 @@
+# Roadmap
+
+Порядок реализации по фазам. Приоритеты требований — в
+[`backlog.md`](backlog.md), критерии завершённости — в
+[`definition-of-done.md`](definition-of-done.md).
+
+**Смена порядка (декабрь 2026):** сначала Rust-ядро, затем **TUI с поиском**
+(постер, описание). Плагин Noctalia перенесён в `Future`
+([ADR-0008](../adr/0008-tui-primary-client.md)).
+
+**Правило:** фаза считается завершённой, только когда все её `P0/P1`-задачи —
+`Done` и пройден критерий готовности фазы.
+
+---
+
+## Phase 0 — Фундамент ядра (2–3 недели) · P0
+
+Цель: скелет, который запускается, хранит состояние и общается по IPC.
+
+- [ ] Workspace + crates skeleton ([ADR-0007](../adr/0007-cargo-workspace.md))
+- [ ] Доменная модель + state machine + FailurePolicy — [FR-001](../product/features.md), [SPEC 001](../specs/001-domain-model.md)
+- [ ] SQLite schema + event log + recovery — FR-080/081/082, [SPEC 002](../specs/002-state-store-and-recovery.md)
+- [ ] Базовый IPC (Unix socket + JSON) — FR-070/071, [SPEC 003](../specs/003-ipc-protocol.md)
+- [ ] CLI: `daemon`, `ping`, `add` (заглушка), `list`, `config` — FR-050
+- [ ] systemd user unit
+
+**Exit criteria:** daemon поднимается, `ping` отвечает, job переживает рестарт.
+
+---
+
+## Phase 1 — Resolve + Download MVP (ядро) · P1
+
+Цель: полностью работающее ядро без богатого UI.
+
+- [ ] Provider/Resolver: **API-first + HTML-парсинг** — FR-010/011/124, [ADR-0009](../adr/0009-api-first-data-access.md), [SPEC 004](../specs/004-resolver.md)
+- [ ] Получение озвучек, качеств, **размера файла** — FR-005/011
+- [ ] **Probe реального качества** + предупреждение — FR-006/012/018
+- [ ] Диапазон эпизодов (`from` / `to` / end of series) — FR-002
+- [ ] Pure-Rust downloader с resume — [SPEC 005](../specs/005-download-engine.md)
+- [ ] Concurrency limits (global + per-series) — FR-022/023
+- [ ] Retry + start_timeout + max_attempts — FR-024/025/026
+- [ ] Базовые FailurePolicy (downgrade / skip / ignore) — FR-030..033, [SPEC 007](../specs/007-failure-policies.md)
+- [ ] Шаблоны имён + папки + replace spaces — FR-040..043, [SPEC 006](../specs/006-naming-and-filesystem.md)
+- [ ] Прогресс и события — FR-101/102, [SPEC 003](../specs/003-ipc-protocol.md)
+
+**Exit criteria:** можно добавить сериал из CLI, скачать нужные серии с нужным
+качеством, пережить рестарт daemon и продолжить.
+
+---
+
+## Phase 2 — TUI + Поиск (основной интерфейс) · P1
+
+Цель: главный пользовательский сценарий — найти тайтл по постерам/описанию и
+запустить загрузку, не выходя из терминала.
+
+- [ ] SearchProvider: поиск + метаданные (постер, описание, рейтинг) — FR-120..124, [SPEC 010](../specs/010-search-and-metadata.md)
+- [ ] TUI-каркас (ratatui + crossterm) — FR-130, [SPEC 011](../specs/011-tui.md)
+- [ ] Экран поиска с результатами — FR-121/131
+- [ ] Карточка тайтла: постер + описание + выбор озвучки/качества/диапазона — FR-122/015
+- [ ] Отображение постера в терминале (sixel/kitty/half-block/ASCII) — FR-137
+- [ ] Экран очереди с прогрессом — FR-132
+- [ ] Управление (pause/resume/cancel/retry) — FR-134
+- [ ] Поток «поиск → resolve → add» — FR-123
+
+**Exit criteria (готовность MVP):**
+Можно запустить daemon, найти тайтл поиском в TUI (постер + описание), выбрать
+озвучку/качество/диапазон, запустить загрузку, увидеть прогресс, пережить
+рестарт daemon и продолжить. Плагин Noctalia в MVP не входит.
+
+---
+
+## Phase 3 — Полный паритет + надёжность · P2
+
+- [ ] aria2c backend — FR-110, [ADR-0005](../adr/0005-downloader-backends.md)
+- [ ] Все failure-политики и их комбинации — SPEC 007
+- [ ] Субтитры + приоритет video/subtitles — FR-021
+- [ ] История загрузок — FR-100
+- [ ] `rezka doctor` / repair / reset / clear cache / factory-reset — FR-091..097
+- [ ] Compaction event log — FR-081
+- [ ] Хорошие человекочитаемые ошибки + действия
+- [ ] Экран деталей job и настройки в TUI — FR-133/135
+
+**Exit criteria:** полный паритет по
+[`../product/features.md`](../product/features.md) (все «Обязательно» вне
+`Future` — `Done`).
+
+---
+
+## Phase 4 — Улучшения сверх оригинала · P3
+
+- [ ] Умные defaults (preferred quality/voices, last-used) — FR-047/048
+- [ ] Batch-добавление URL — FR-009
+- [ ] Priority queue в runtime — FR-058/111
+- [ ] Disk space guard — FR-112
+- [ ] Статистика — FR-104
+- [ ] Экспорт/импорт очереди и истории — FR-114
+- [ ] Пресеты настроек — FR-113
+- [ ] Поток логов в TUI — FR-136
+- [ ] Документация пользователя + AUR
+
+---
+
+## Future (после MVP)
+
+- **Noctalia-плагин** (тонкий фронтенд, ADR-0006): panel, widget, launcher,
+  уведомления — FR-060..063
+- Headless fallback для жёсткого Cloudflare
+- Простой web-UI на localhost
+- Плагинная система резолверов
+
+---
+
+## Критерии
+
+**MVP (Phase 0 + 1 + 2):**
+Можно запустить daemon, найти тайтл поиском в TUI (постер, описание), запустить
+загрузку серий, увидеть прогресс, пережить рестарт daemon и продолжить.
+
+**Паритет:**
+Любой сценарий HDrezka Grabber воспроизводится в Rezka.
