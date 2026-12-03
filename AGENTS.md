@@ -244,9 +244,11 @@ rezka --json ls
   - ломающее изменение → **minor** (до 1.0 это норма).
 - **Каждый PR** обязан:
   1. поднять `[workspace.package].version` в `Cargo.toml`;
-  2. обновить **бейдж версии** в `README.md` (CI проверяет совпадение);
-  3. добавить версионную секцию в `CHANGELOG.md`;
-  4. обновить `STATUS.md` (что сделано, что дальше, follow-ups).
+  2. добавить версионную секцию в `CHANGELOG.md`;
+  3. обновить `STATUS.md` (что сделано, что дальше, follow-ups).
+- Тег и релиз `v<version>` создаются автоматически workflow
+  [`.github/workflows/release.yml`](.github/workflows/release.yml) на push в
+  `main`; бейдж версии в README — **динамический** (из GitHub Releases).
 - Работаем **только через PR** в `main`; прямой push в `main` не делаем.
 - Версия протокола IPC (`protocol_version`) версионируется **отдельно** от
   версии пакета.

@@ -3,6 +3,18 @@
 Формат основан на [Keep a Changelog](https://keepachangelog.com/ru/1.1.0/).
 Версионирование — [SemVer](https://semver.org/lang/ru/) (когда появится код).
 
+## [0.12.1] - 2026-12-03
+
+### Added
+
+- Workflow `Release`: на push в `main` создаёт тег и GitHub Release
+  `v<version>` (если его ещё нет).
+- README: бейдж версии теперь **динамический** (из GitHub Releases).
+
+### Removed
+
+- CI-проверка статического бейджа версии (больше не нужна).
+
 ## [0.12.0] - 2026-12-03
 
 ### Added
