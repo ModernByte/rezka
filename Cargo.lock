@@ -503,7 +503,7 @@ checksum = "d902046e6a28a1e4c3cab97258a0ce11e994903f01c2d97a9447a0b3df85f4f6"
 
 [[package]]
 name = "rezka-cli"
-version = "0.12.0"
+version = "0.12.1"
 dependencies = [
  "clap",
  "rezka-core",
@@ -518,7 +518,7 @@ dependencies = [
 
 [[package]]
 name = "rezka-core"
-version = "0.12.0"
+version = "0.12.1"
 dependencies = [
  "chrono",
  "rusqlite",
@@ -531,7 +531,7 @@ dependencies = [
 
 [[package]]
 name = "rezka-daemon"
-version = "0.12.0"
+version = "0.12.1"
 dependencies = [
  "rezka-core",
  "rezka-ipc",
@@ -544,11 +544,11 @@ dependencies = [
 
 [[package]]
 name = "rezka-downloader"
-version = "0.12.0"
+version = "0.12.1"
 
 [[package]]
 name = "rezka-ipc"
-version = "0.12.0"
+version = "0.12.1"
 dependencies = [
  "futures-util",
  "rezka-core",
@@ -562,15 +562,15 @@ dependencies = [
 
 [[package]]
 name = "rezka-resolver"
-version = "0.12.0"
+version = "0.12.1"
 
 [[package]]
 name = "rezka-search"
-version = "0.12.0"
+version = "0.12.1"
 
 [[package]]
 name = "rezka-tui"
-version = "0.12.0"
+version = "0.12.1"
 
 [[package]]
 name = "rsqlite-vfs"

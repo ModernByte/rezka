@@ -10,6 +10,7 @@
 #![forbid(unsafe_code)]
 
 pub mod artifact;
+pub mod cache;
 pub mod config;
 pub mod event;
 pub mod failure;
@@ -21,6 +22,7 @@ pub mod title;
 pub mod value;
 
 pub use artifact::{ArtifactError, ArtifactKind, FileArtifact};
+pub use cache::TtlCache;
 pub use config::{Config, ConfigError};
 pub use event::DomainEvent;
 pub use failure::{
