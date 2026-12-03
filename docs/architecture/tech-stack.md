@@ -22,7 +22,7 @@
 | Time | `chrono` или `time` | |
 | Concurrent maps | `dashmap` | |
 | Async trait | `async-trait` | пока нужно |
-| Config | `figment` или `toml` + serde | XDG |
+| Config | `toml` + `serde` | выбрано; XDG, строгая валидация |
 | Progress (CLI) | `indicatif` | |
 | TUI | `ratatui` 0.29+ + `crossterm` | основной клиент ([ADR-0008](../adr/0008-tui-primary-client.md)) |
 | Постеры в TUI | `ratatui-image` + `image` | sixel / kitty / half-blocks + fallback |

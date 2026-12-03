@@ -3,6 +3,22 @@
 Формат основан на [Keep a Changelog](https://keepachangelog.com/ru/1.1.0/).
 Версионирование — [SemVer](https://semver.org/lang/ru/) (когда появится код).
 
+## [0.9.0] - 2026-12-03
+
+### Added
+
+- `rezka-core::config` — конфигурация (SPEC 012):
+  - секции `download`, `failure`, `resolver`, `recovery`, `naming`, `search`,
+    `tui`, `state`, `logging` со значениями по умолчанию;
+  - `Config::load` / `load_or_default` / `load_default` / `from_toml`;
+  - путь по XDG (`$XDG_CONFIG_HOME/rezka/config.toml`), fallback `~/.config`;
+  - строгая валидация и `deny_unknown_fields`;
+  - `recovery.on_interrupt` парсится в `RecoveryPolicy`.
+- `RecoveryPolicy` теперь `Serialize/Deserialize`; `FailurePolicy` —
+  `#[serde(default)]`.
+- +9 тестов (всего 70).
+- SPEC 012 (конфигурация), обновлены specs index, tech-stack, roadmap.
+
 ## [0.8.0] - 2026-12-03
 
 ### Added

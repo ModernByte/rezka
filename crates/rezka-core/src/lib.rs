@@ -10,6 +10,7 @@
 #![forbid(unsafe_code)]
 
 pub mod artifact;
+pub mod config;
 pub mod event;
 pub mod failure;
 pub mod ids;
@@ -20,6 +21,7 @@ pub mod title;
 pub mod value;
 
 pub use artifact::{ArtifactError, ArtifactKind, FileArtifact};
+pub use config::{Config, ConfigError};
 pub use event::DomainEvent;
 pub use failure::{
     EpisodeFailAction, FailurePolicy, MissingQualityAction, MissingSubsAction, SubFailAction,

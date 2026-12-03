@@ -4,8 +4,8 @@
 > Детали — в [roadmap](docs/plans/roadmap.md) и [backlog](docs/plans/backlog.md).
 
 - **Текущая фаза:** Phase 0 — фундамент ядра
-- **Текущая версия:** `0.8.0`
-- **Последний PR:** #9 — snapshot/compaction + recovery
+- **Текущая версия:** `0.9.0`
+- **Последний PR:** #10 — конфигурация (toml, XDG)
 - **Обновлено:** 2026-12-03
 
 ---
@@ -27,13 +27,14 @@
 - [x] **#7** CLI-каркас на `clap`, коды возврата, `doctor` (49 тестов).
 - [x] **#8** SQLite-хранилище + append-only event log (55 тестов).
 - [x] **#9** Snapshot/compaction + recovery при старте (61 тест).
+- [x] **#10** Конфиг (`toml`, XDG, валидация) + `RecoveryPolicy` (70 тестов).
 
 ## Следующее (ближайшие PR)
 
-- [ ] **#10** Конфиг (`toml`, XDG) + связка с recovery policy.
 - [ ] **#11** Транспорт IPC-сервера (Unix socket).
 - [ ] **#12** Демон: жизненный цикл + graceful shutdown.
-- [ ] **#13** Кэш resolve/search (компактный layout, TTL).
+- [ ] **#13** CLI `config get/set/reset` (чтение/запись TOML).
+- [ ] **#14** Кэш resolve/search (компактный layout, TTL).
 
 ## Follow-ups
 
