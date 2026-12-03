@@ -3,6 +3,19 @@
 Формат основан на [Keep a Changelog](https://keepachangelog.com/ru/1.1.0/).
 Версионирование — [SemVer](https://semver.org/lang/ru/) (когда появится код).
 
+## [0.12.0] - 2026-12-03
+
+### Added
+
+- CLI `config get/set/reset` (SPEC 012):
+  - `config get <key> [--json]` — файл или значения по умолчанию; нет ключа → exit 4;
+  - `config set <key> <value>` — значение как TOML-литерал или строка,
+    валидация **до** записи;
+  - `config reset` — запись значений по умолчанию.
+- `rezka-core`: `Config::get_value` / `set_value` / `reset_file` /
+  `parse_cli_value` / `format_value`; атомарная запись (tmp + rename), файл `0600`.
+- +7 тестов (всего 91).
+
 ## [0.11.1] - 2026-12-03
 
 ### Fixed

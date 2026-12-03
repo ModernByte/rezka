@@ -4,8 +4,8 @@
 > Детали — в [roadmap](docs/plans/roadmap.md) и [backlog](docs/plans/backlog.md).
 
 - **Текущая фаза:** Phase 0 — фундамент ядра
-- **Текущая версия:** `0.11.1`
-- **Последний PR:** #13 — fix CI (cargo audit) + бейдж версии
+- **Текущая версия:** `0.12.0`
+- **Последний PR:** #14 — CLI `config get/set/reset`
 - **Обновлено:** 2026-12-03
 
 ---
@@ -31,13 +31,14 @@
 - [x] **#11** IPC-транспорт (Unix socket, `0600`, hello/ping, JSON Lines) — 78 тестов.
 - [x] **#12** Демон (lifecycle, graceful shutdown), IPC-клиент, CLI `ping`/`ls` — 84 теста.
 - [x] **#13** Fix CI (`cargo audit` без GitHub API) + бейдж версии.
+- [x] **#14** CLI `config get/set/reset` (чтение/запись TOML, атомарно) — 91 тест.
 
 ## Следующее (ближайшие PR)
 
-- [ ] **#14** CLI `config get/set/reset` (чтение/запись TOML).
 - [ ] **#15** Кэш resolve/search (компактный layout, TTL).
 - [ ] **#16** Resolver (API-first/parser) + поиск.
 - [ ] **#17** Downloader (pure Rust, resume).
+- [ ] **#18** CLI `add`/`status` через демон.
 
 ## Follow-ups
 
