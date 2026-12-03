@@ -3,6 +3,24 @@
 Формат основан на [Keep a Changelog](https://keepachangelog.com/ru/1.1.0/).
 Версионирование — [SemVer](https://semver.org/lang/ru/) (когда появится код).
 
+## [0.8.0] - 2026-12-03
+
+### Added
+
+- `Store`: персистентность задач — `save_job`, `persist` (атомарно задача +
+  события), `load_jobs`, `get_job`.
+- Snapshot/compaction: `create_snapshot` (по `sqlite_sequence`),
+  `compact_events`, `snapshot_seq`, `last_assigned_seq`.
+- Recovery: `recover(RecoveryPolicy)` — `active → Interrupted →
+  Ready/Paused/Ask`, артефакты синхронно; `RecoveryReport`.
+- `JobStatus::as_str/is_active`, `ArtifactStatus::as_str`,
+  `Priority::as_i32` и `Ord`.
+- +6 тестов хранилища (всего 61).
+
+### Changed
+
+- SPEC 002 уточняет атомарную модель snapshot/recovery.
+
 ## [0.7.0] - 2026-12-03
 
 ### Added

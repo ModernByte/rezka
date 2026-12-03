@@ -5,7 +5,8 @@
 //!   долговечности;
 //! - компактное `at_ms INTEGER` вместо строковых дат;
 //! - индексы только по реально нужным полям (job_id, kind);
-//! - идемпотентные миграции через `PRAGMA user_version`.
+//! - идемпотентные миграции через `PRAGMA user_version`;
+//! - состояние и события пишутся **атомарно** в одной транзакции.
 //!
 //! Доступ синхронный (`rusqlite`); демон будет вызывать его через блокирующий
 //! executor, чтобы не держать async-рантайм.
@@ -16,9 +17,36 @@ use chrono::Utc;
 use rusqlite::{Connection, OptionalExtension, params};
 
 use crate::event::DomainEvent;
+use crate::ids::JobId;
+use crate::job::DownloadJob;
+use crate::status::{ArtifactStatus, ArtifactTransitionError, JobStatus, JobTransitionError};
 
 /// Текущая версия схемы БД.
 pub const CURRENT_SCHEMA_VERSION: i64 = 1;
+
+/// Политика восстановления после прерывания.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RecoveryPolicy {
+    /// Перевести прерванные задачи обратно в готовность.
+    Resume,
+    /// Оставить на паузе.
+    Pause,
+    /// Оставить в `Interrupted` и ждать решения пользователя.
+    Ask,
+}
+
+/// Итог восстановления при старте.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct RecoveryReport {
+    /// Сколько задач просмотрено.
+    pub scanned: usize,
+    /// Сколько активных задач помечено `Interrupted`.
+    pub interrupted: usize,
+    /// Сколько возобновлено (`Ready`).
+    pub resumed: usize,
+    /// Сколько поставлено на паузу.
+    pub paused: usize,
+}
 
 /// Ошибки хранилища.
 #[derive(Debug, thiserror::Error)]
@@ -27,7 +55,7 @@ pub enum StoreError {
     #[error("ошибка SQLite: {0}")]
     Sqlite(#[from] rusqlite::Error),
     /// Ошибка сериализации/десериализации события.
-    #[error("ошибка JSON события: {0}")]
+    #[error("ошибка JSON: {0}")]
     Json(#[from] serde_json::Error),
     /// Версия схемы новее, чем поддерживает бинарь.
     #[error("версия схемы {found} новее поддерживаемой {supported}")]
@@ -40,6 +68,12 @@ pub enum StoreError {
     /// Проверка целостности не прошла.
     #[error("БД повреждена: {0}")]
     Corrupt(String),
+    /// Недопустимый переход статуса задачи.
+    #[error(transparent)]
+    JobTransition(#[from] JobTransitionError),
+    /// Недопустимый переход статуса артефакта.
+    #[error(transparent)]
+    ArtifactTransition(#[from] ArtifactTransitionError),
 }
 
 /// Событие, прочитанное из лога.
@@ -124,23 +158,11 @@ impl Store {
         }
     }
 
+    // ---- События ----
+
     /// Добавляет событие в append-only лог и возвращает его `seq`.
     pub fn append_event(&self, event: &DomainEvent) -> Result<i64, StoreError> {
-        let value = serde_json::to_value(event)?;
-        let kind = value
-            .get("kind")
-            .and_then(|v| v.as_str())
-            .unwrap_or("unknown")
-            .to_string();
-        let job_id = event.job_id().map(|id| id.as_str().to_string());
-        let data = serde_json::to_string(&value)?;
-        let at_ms = Utc::now().timestamp_millis();
-
-        self.conn.execute(
-            "INSERT INTO events (at_ms, job_id, kind, data) VALUES (?1, ?2, ?3, ?4)",
-            params![at_ms, job_id, kind, data],
-        )?;
-        Ok(self.conn.last_insert_rowid())
+        insert_event(&self.conn, event)
     }
 
     /// Количество событий в логе.
@@ -150,13 +172,23 @@ impl Store {
             .query_row("SELECT COUNT(*) FROM events", [], |row| row.get(0))?)
     }
 
-    /// Номер последнего события (`0`, если лог пуст).
+    /// Номер последнего **оставшегося** события (`0`, если лог пуст).
     pub fn last_event_seq(&self) -> Result<i64, StoreError> {
         Ok(self
             .conn
             .query_row("SELECT COALESCE(MAX(seq), 0) FROM events", [], |row| {
                 row.get(0)
             })?)
+    }
+
+    /// Номер последнего **выданного** события (учитывает компакцию через
+    /// `sqlite_sequence`).
+    pub fn last_assigned_seq(&self) -> Result<i64, StoreError> {
+        Ok(self.conn.query_row(
+            "SELECT COALESCE((SELECT seq FROM sqlite_sequence WHERE name = 'events'), 0)",
+            [],
+            |row| row.get(0),
+        )?)
     }
 
     /// Читает события с `seq > after` в порядке возрастания.
@@ -180,6 +212,155 @@ impl Store {
         Ok(out)
     }
 
+    // ---- Snapshot / compaction ----
+
+    /// Текущая точка snapshot'а (номер последнего применённого события).
+    pub fn snapshot_seq(&self) -> Result<i64, StoreError> {
+        Ok(self
+            .meta_get("snapshot_seq")?
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(0))
+    }
+
+    /// Фиксирует snapshot: все события до текущего момента применены к
+    /// материализованному состоянию (`jobs`/`artifacts`).
+    pub fn create_snapshot(&self) -> Result<i64, StoreError> {
+        let seq = self.last_assigned_seq()?.max(self.snapshot_seq()?);
+        self.meta_set("snapshot_seq", &seq.to_string())?;
+        Ok(seq)
+    }
+
+    /// Удаляет события, покрытые snapshot'ом. Возвращает число удалённых.
+    pub fn compact_events(&self) -> Result<usize, StoreError> {
+        let upto = self.snapshot_seq()?;
+        Ok(self
+            .conn
+            .execute("DELETE FROM events WHERE seq <= ?1", [upto])?)
+    }
+
+    // ---- Задачи ----
+
+    /// Сохраняет задачу и её артефакты (без событий).
+    pub fn save_job(&self, job: &DownloadJob) -> Result<(), StoreError> {
+        let tx = self.conn.unchecked_transaction()?;
+        upsert_job(&tx, job)?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Атомарно сохраняет задачу и добавляет события.
+    pub fn persist(&self, job: &DownloadJob, events: &[DomainEvent]) -> Result<(), StoreError> {
+        let tx = self.conn.unchecked_transaction()?;
+        upsert_job(&tx, job)?;
+        for event in events {
+            insert_event(&tx, event)?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Загружает все задачи.
+    pub fn load_jobs(&self) -> Result<Vec<DownloadJob>, StoreError> {
+        let mut stmt = self
+            .conn
+            .prepare("SELECT payload FROM jobs ORDER BY updated_at ASC")?;
+        let rows = stmt.query_map([], |row| row.get::<_, String>(0))?;
+        let mut jobs = Vec::new();
+        for row in rows {
+            let payload = row?;
+            jobs.push(serde_json::from_str(&payload)?);
+        }
+        Ok(jobs)
+    }
+
+    /// Загружает задачу по идентификатору.
+    pub fn get_job(&self, id: &JobId) -> Result<Option<DownloadJob>, StoreError> {
+        let payload: Option<String> = self
+            .conn
+            .query_row(
+                "SELECT payload FROM jobs WHERE id = ?1",
+                [id.as_str()],
+                |row| row.get(0),
+            )
+            .optional()?;
+        match payload {
+            Some(payload) => Ok(Some(serde_json::from_str(&payload)?)),
+            None => Ok(None),
+        }
+    }
+
+    // ---- Recovery ----
+
+    /// Восстанавливает состояние после рестарта.
+    ///
+    /// Активные задачи (`Resolving`/`Downloading`) переводятся в `Interrupted`,
+    /// затем применяется политика. Каждый переход пишется в event log, а
+    /// итоговое состояние — атомарно.
+    pub fn recover(&self, policy: RecoveryPolicy) -> Result<RecoveryReport, StoreError> {
+        let mut report = RecoveryReport::default();
+        let jobs = self.load_jobs()?;
+
+        for mut job in jobs {
+            report.scanned += 1;
+            if !job.status.is_active() {
+                continue;
+            }
+
+            let from = job.status;
+            job.transition(JobStatus::Interrupted)?;
+            for artifact in &mut job.artifacts {
+                if matches!(
+                    artifact.status,
+                    ArtifactStatus::ResolvingUrl
+                        | ArtifactStatus::Queued
+                        | ArtifactStatus::Downloading
+                ) {
+                    artifact.transition(ArtifactStatus::Interrupted)?;
+                }
+            }
+            report.interrupted += 1;
+
+            let mut events = vec![DomainEvent::JobStatusChanged {
+                job_id: job.id.clone(),
+                from,
+                to: JobStatus::Interrupted,
+            }];
+
+            match policy {
+                RecoveryPolicy::Resume => {
+                    job.transition(JobStatus::Ready)?;
+                    for artifact in &mut job.artifacts {
+                        if artifact.status == ArtifactStatus::Interrupted {
+                            artifact.transition(ArtifactStatus::Queued)?;
+                        }
+                    }
+                    events.push(DomainEvent::JobStatusChanged {
+                        job_id: job.id.clone(),
+                        from: JobStatus::Interrupted,
+                        to: JobStatus::Ready,
+                    });
+                    report.resumed += 1;
+                }
+                RecoveryPolicy::Pause => {
+                    job.transition(JobStatus::Paused)?;
+                    events.push(DomainEvent::JobStatusChanged {
+                        job_id: job.id.clone(),
+                        from: JobStatus::Interrupted,
+                        to: JobStatus::Paused,
+                    });
+                    report.paused += 1;
+                }
+                RecoveryPolicy::Ask => {}
+            }
+
+            self.persist(&job, &events)?;
+        }
+
+        Ok(report)
+    }
+
+    // ---- Meta ----
+
     /// Устанавливает значение в `meta`.
     pub fn meta_set(&self, key: &str, value: &str) -> Result<(), StoreError> {
         self.conn.execute(
@@ -199,6 +380,71 @@ impl Store {
             })
             .optional()?)
     }
+}
+
+fn insert_event(conn: &Connection, event: &DomainEvent) -> Result<i64, StoreError> {
+    let value = serde_json::to_value(event)?;
+    let kind = value
+        .get("kind")
+        .and_then(|v| v.as_str())
+        .unwrap_or("unknown")
+        .to_string();
+    let job_id = event.job_id().map(|id| id.as_str().to_string());
+    let data = serde_json::to_string(&value)?;
+    let at_ms = Utc::now().timestamp_millis();
+
+    conn.execute(
+        "INSERT INTO events (at_ms, job_id, kind, data) VALUES (?1, ?2, ?3, ?4)",
+        params![at_ms, job_id, kind, data],
+    )?;
+    Ok(conn.last_insert_rowid())
+}
+
+fn upsert_job(conn: &Connection, job: &DownloadJob) -> Result<(), StoreError> {
+    let payload = serde_json::to_string(job)?;
+    let created_at = job.created_at.to_rfc3339();
+    let updated_at = job.updated_at.to_rfc3339();
+
+    conn.execute(
+        "INSERT INTO jobs (id, title, status, priority, created_at, updated_at, payload)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+         ON CONFLICT(id) DO UPDATE SET
+           title = excluded.title,
+           status = excluded.status,
+           priority = excluded.priority,
+           updated_at = excluded.updated_at,
+           payload = excluded.payload",
+        params![
+            job.id.as_str(),
+            job.title.title,
+            job.status.as_str(),
+            job.priority.as_i32(),
+            created_at,
+            updated_at,
+            payload
+        ],
+    )?;
+
+    // Артефакты — авторитетный список задачи: заменяем целиком.
+    conn.execute("DELETE FROM artifacts WHERE job_id = ?1", [job.id.as_str()])?;
+    for artifact in &job.artifacts {
+        let artifact_payload = serde_json::to_string(artifact)?;
+        let downloaded = i64::try_from(artifact.downloaded_bytes).unwrap_or(i64::MAX);
+        conn.execute(
+            "INSERT INTO artifacts (id, job_id, status, target_path, downloaded_bytes, payload)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            params![
+                artifact.id.as_str(),
+                artifact.job_id.as_str(),
+                artifact.status.as_str(),
+                artifact.target_path.to_string_lossy().to_string(),
+                downloaded,
+                artifact_payload
+            ],
+        )?;
+    }
+
+    Ok(())
 }
 
 /// Схема v1.
@@ -244,9 +490,53 @@ CREATE TABLE meta (
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::artifact::{ArtifactKind, FileArtifact};
     use crate::event::DomainEvent;
-    use crate::ids::JobId;
-    use crate::status::JobStatus;
+    use crate::ids::{ArtifactId, JobId, TitleId, VoiceId};
+    use crate::status::{ArtifactStatus, JobStatus};
+    use crate::title::Title;
+    use crate::value::{Priority, Quality, Source, TitleKind};
+
+    fn title() -> Title {
+        Title {
+            id: TitleId::new("t1"),
+            source: Source::Rezka,
+            kind: TitleKind::Movie,
+            url: "https://rezka.ag/film".into(),
+            title: "Film".into(),
+            original_title: None,
+            year: Some(2024),
+            poster_url: None,
+            description: None,
+            rating: None,
+            genres: vec![],
+            voices: vec![],
+            seasons: vec![],
+        }
+    }
+
+    fn downloading_job() -> DownloadJob {
+        let mut job = DownloadJob::new(
+            JobId::new("j1"),
+            title(),
+            VoiceId::new("v1"),
+            Quality::Q1080,
+        );
+        job.priority = Priority::High;
+        job.transition(JobStatus::Resolving).unwrap();
+        job.transition(JobStatus::Ready).unwrap();
+        job.transition(JobStatus::Downloading).unwrap();
+
+        let mut artifact =
+            FileArtifact::new(ArtifactId::new("a1"), JobId::new("j1"), ArtifactKind::Video);
+        artifact.filename = "film.mkv".into();
+        artifact.size_bytes = Some(1000);
+        artifact.transition(ArtifactStatus::ResolvingUrl).unwrap();
+        artifact.transition(ArtifactStatus::Queued).unwrap();
+        artifact.transition(ArtifactStatus::Downloading).unwrap();
+        job.artifacts.push(artifact);
+        job
+    }
 
     #[test]
     fn open_in_memory_schema_and_integrity() {
@@ -260,6 +550,7 @@ mod tests {
         let store = Store::open_in_memory().unwrap();
         assert_eq!(store.event_count().unwrap(), 0);
         assert_eq!(store.last_event_seq().unwrap(), 0);
+        assert_eq!(store.last_assigned_seq().unwrap(), 0);
 
         let ev = DomainEvent::JobStatusChanged {
             job_id: JobId::new("j1"),
@@ -270,6 +561,7 @@ mod tests {
         assert_eq!(seq, 1);
         assert_eq!(store.event_count().unwrap(), 1);
         assert_eq!(store.last_event_seq().unwrap(), 1);
+        assert_eq!(store.last_assigned_seq().unwrap(), 1);
 
         let all = store.load_events_after(0).unwrap();
         assert_eq!(all.len(), 1);
@@ -307,6 +599,132 @@ mod tests {
         assert_eq!(store.meta_get("k").unwrap().as_deref(), Some("v1"));
         store.meta_set("k", "v2").unwrap();
         assert_eq!(store.meta_get("k").unwrap().as_deref(), Some("v2"));
+    }
+
+    #[test]
+    fn save_and_load_job_with_artifact() {
+        let store = Store::open_in_memory().unwrap();
+        let job = downloading_job();
+        store.save_job(&job).unwrap();
+
+        let loaded = store.get_job(&JobId::new("j1")).unwrap().unwrap();
+        assert_eq!(loaded, job);
+        assert_eq!(loaded.artifacts.len(), 1);
+        assert!(store.get_job(&JobId::new("missing")).unwrap().is_none());
+
+        let all = store.load_jobs().unwrap();
+        assert_eq!(all.len(), 1);
+        assert_eq!(all[0].artifacts[0].status, ArtifactStatus::Downloading);
+    }
+
+    #[test]
+    fn persist_writes_job_and_events_atomically() {
+        let store = Store::open_in_memory().unwrap();
+        let job = downloading_job();
+        let ev = DomainEvent::JobStatusChanged {
+            job_id: job.id.clone(),
+            from: JobStatus::Ready,
+            to: JobStatus::Downloading,
+        };
+        store.persist(&job, std::slice::from_ref(&ev)).unwrap();
+        assert_eq!(store.get_job(&JobId::new("j1")).unwrap().unwrap(), job);
+        assert_eq!(store.event_count().unwrap(), 1);
+    }
+
+    #[test]
+    fn snapshot_compaction_trims_log_but_keeps_state() {
+        let store = Store::open_in_memory().unwrap();
+        let job = downloading_job();
+        store
+            .persist(
+                &job,
+                &[DomainEvent::JobStatusChanged {
+                    job_id: job.id.clone(),
+                    from: JobStatus::Ready,
+                    to: JobStatus::Downloading,
+                }],
+            )
+            .unwrap();
+
+        let snap = store.create_snapshot().unwrap();
+        assert_eq!(snap, 1);
+        assert_eq!(store.snapshot_seq().unwrap(), 1);
+
+        let deleted = store.compact_events().unwrap();
+        assert_eq!(deleted, 1);
+        assert_eq!(store.event_count().unwrap(), 0);
+        // состояние задачи не пострадало
+        assert_eq!(store.get_job(&JobId::new("j1")).unwrap().unwrap(), job);
+        // последний выданный seq помнит историю
+        assert_eq!(store.last_assigned_seq().unwrap(), 1);
+        // повторный snapshot не откатывается назад
+        assert_eq!(store.create_snapshot().unwrap(), 1);
+    }
+
+    #[test]
+    fn recover_resume_marks_interrupted_then_ready() {
+        let store = Store::open_in_memory().unwrap();
+        store.save_job(&downloading_job()).unwrap();
+
+        let report = store.recover(RecoveryPolicy::Resume).unwrap();
+        assert_eq!(
+            report,
+            RecoveryReport {
+                scanned: 1,
+                interrupted: 1,
+                resumed: 1,
+                paused: 0
+            }
+        );
+
+        let job = store.get_job(&JobId::new("j1")).unwrap().unwrap();
+        assert_eq!(job.status, JobStatus::Ready);
+        assert_eq!(job.artifacts[0].status, ArtifactStatus::Queued);
+        // два перехода: Downloading -> Interrupted -> Ready
+        assert_eq!(store.event_count().unwrap(), 2);
+    }
+
+    #[test]
+    fn recover_pause_and_ask() {
+        let store = Store::open_in_memory().unwrap();
+        store.save_job(&downloading_job()).unwrap();
+        let report = store.recover(RecoveryPolicy::Pause).unwrap();
+        assert_eq!(report.paused, 1);
+        assert_eq!(
+            store.get_job(&JobId::new("j1")).unwrap().unwrap().status,
+            JobStatus::Paused
+        );
+
+        let store = Store::open_in_memory().unwrap();
+        store.save_job(&downloading_job()).unwrap();
+        let report = store.recover(RecoveryPolicy::Ask).unwrap();
+        assert_eq!(report.interrupted, 1);
+        assert_eq!(report.resumed, 0);
+        assert_eq!(
+            store.get_job(&JobId::new("j1")).unwrap().unwrap().status,
+            JobStatus::Interrupted
+        );
+        assert_eq!(store.event_count().unwrap(), 1);
+    }
+
+    #[test]
+    fn recover_ignores_non_active_jobs() {
+        let store = Store::open_in_memory().unwrap();
+        let mut job =
+            DownloadJob::new(JobId::new("j2"), title(), VoiceId::new("v1"), Quality::Q720);
+        job.transition(JobStatus::Resolving).unwrap();
+        job.transition(JobStatus::Ready).unwrap();
+        job.transition(JobStatus::Downloading).unwrap();
+        job.transition(JobStatus::Paused).unwrap();
+        store.save_job(&job).unwrap();
+
+        let report = store.recover(RecoveryPolicy::Resume).unwrap();
+        assert_eq!(report.interrupted, 0);
+        assert_eq!(report.scanned, 1);
+        assert_eq!(
+            store.get_job(&JobId::new("j2")).unwrap().unwrap().status,
+            JobStatus::Paused
+        );
     }
 
     #[test]

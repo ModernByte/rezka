@@ -32,6 +32,26 @@ impl JobStatus {
         matches!(self, JobStatus::Completed | JobStatus::Cancelled)
     }
 
+    /// Является ли статус «активным» (идёт работа).
+    pub fn is_active(self) -> bool {
+        matches!(self, JobStatus::Resolving | JobStatus::Downloading)
+    }
+
+    /// Строковое представление (для хранения в БД).
+    pub fn as_str(self) -> &'static str {
+        match self {
+            JobStatus::Pending => "pending",
+            JobStatus::Resolving => "resolving",
+            JobStatus::Ready => "ready",
+            JobStatus::Downloading => "downloading",
+            JobStatus::Paused => "paused",
+            JobStatus::Completed => "completed",
+            JobStatus::Failed => "failed",
+            JobStatus::Cancelled => "cancelled",
+            JobStatus::Interrupted => "interrupted",
+        }
+    }
+
     /// Допустим ли переход в статус `next`.
     #[allow(clippy::match_like_matches_macro)]
     pub fn can_transition_to(self, next: JobStatus) -> bool {
@@ -84,6 +104,20 @@ impl ArtifactStatus {
     /// Является ли статус конечным.
     pub fn is_terminal(self) -> bool {
         matches!(self, ArtifactStatus::Completed)
+    }
+
+    /// Строковое представление (для хранения в БД).
+    pub fn as_str(self) -> &'static str {
+        match self {
+            ArtifactStatus::Pending => "pending",
+            ArtifactStatus::ResolvingUrl => "resolving_url",
+            ArtifactStatus::Queued => "queued",
+            ArtifactStatus::Downloading => "downloading",
+            ArtifactStatus::Verifying => "verifying",
+            ArtifactStatus::Completed => "completed",
+            ArtifactStatus::Failed => "failed",
+            ArtifactStatus::Interrupted => "interrupted",
+        }
     }
 
     /// Допустим ли переход в статус `next`.

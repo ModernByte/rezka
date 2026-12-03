@@ -38,7 +38,9 @@ pub enum Category {
 }
 
 /// Приоритет задачи в очереди.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize, PartialOrd, Ord,
+)]
 #[serde(rename_all = "snake_case")]
 pub enum Priority {
     /// Низкий.
@@ -48,6 +50,17 @@ pub enum Priority {
     Normal,
     /// Высокий.
     High,
+}
+
+impl Priority {
+    /// Числовое представление для хранения (0=Low, 1=Normal, 2=High).
+    pub fn as_i32(self) -> i32 {
+        match self {
+            Priority::Low => 0,
+            Priority::Normal => 1,
+            Priority::High => 2,
+        }
+    }
 }
 
 /// Качество видео.
