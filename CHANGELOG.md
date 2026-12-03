@@ -3,6 +3,16 @@
 Формат основан на [Keep a Changelog](https://keepachangelog.com/ru/1.1.0/).
 Версионирование — [SemVer](https://semver.org/lang/ru/) (когда появится код).
 
+## [0.4.0] - 2026-12-03
+
+### Added
+
+- `FailurePolicy` и действия при сбоях: `MissingQualityAction`,
+  `MissingSubsAction`, `SubFailAction`, `EpisodeFailAction` (SPEC 007).
+- `DomainEvent` — доменные события для event log (SPEC 002) с `job_id()`.
+- `DownloadJob::failure_policy` — per-job переопределение политики.
+- +4 теста (всего 33): дефолты политик, serde-круговорот событий.
+
 ## [0.3.0] - 2026-12-03
 
 ### Added
