@@ -3,7 +3,22 @@
 Формат основан на [Keep a Changelog](https://keepachangelog.com/ru/1.1.0/).
 Версионирование — [SemVer](https://semver.org/lang/ru/) (когда появится код).
 
-## [Unreleased]
+## [0.1.0] - 2026-12-03
+
+### Added
+
+- Rust workspace и 7 крейтов-скелетов: `rezka-core`, `rezka-resolver`,
+  `rezka-search`, `rezka-downloader`, `rezka-ipc`, `rezka-tui`, `rezka-cli`.
+- CI: `fmt`, `clippy -D warnings`, `test`, `cargo audit`
+  ([`.github/workflows/ci.yml`](.github/workflows/ci.yml)).
+- `rust-toolchain.toml`, `LICENSE` (MIT), `STATUS.md`, бейджи в README.
+- Политика версионирования (pre-1.0 SemVer) в `AGENTS.md`.
+
+### Changed
+
+- `.gitignore`: `Cargo.lock` теперь коммитится (это приложение).
+
+## [0.0.1] - 2026-12-03
 
 ### Added
 
