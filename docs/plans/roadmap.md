@@ -35,8 +35,8 @@
 
 Цель: полностью работающее ядро без богатого UI.
 
-- [ ] Provider/Resolver: **API-first + HTML-парсинг** — FR-010/011/124, [ADR-0009](../adr/0009-api-first-data-access.md), [SPEC 004](../specs/004-resolver.md)
-- [ ] Получение озвучек, качеств, **размера файла** — FR-005/011
+- [x] Provider/Resolver: **API-first + HTML-парсинг** — FR-010/011/124, [ADR-0009](../adr/0009-api-first-data-access.md), [SPEC 004](../specs/004-resolver.md)
+- [x] Получение озвучек, качеств, **размера файла** (`probe_sizes`, HEAD) — FR-005/011
 - [ ] **Probe реального качества** + предупреждение — FR-006/012/018
 - [ ] Диапазон эпизодов (`from` / `to` / end of series) — FR-002
 - [ ] Pure-Rust downloader с resume — [SPEC 005](../specs/005-download-engine.md)

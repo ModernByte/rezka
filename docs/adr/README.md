@@ -38,3 +38,4 @@
 | [0009](0009-api-first-data-access.md) | API-first доступ к данным, парсинг как fallback | accepted |
 | [0010](0010-core-as-service-and-libraries.md) | Ядро — сервис; библиотечные крейты для Rust | accepted |
 | [0011](0011-sqlite-rusqlite-blocking.md) | SQLite через rusqlite + blocking executor | accepted |
+| [0012](0012-shared-http-transport.md) | Общий HTTP-транспорт в крейте `rezka-net` | accepted |

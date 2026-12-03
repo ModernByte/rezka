@@ -8,3 +8,13 @@ license.workspace = true
 repository.workspace = true
 
 [dependencies]
+rezka-core = { path = "../rezka-core" }
+rezka-net = { path = "../rezka-net" }
+async-trait = { workspace = true }
+thiserror = { workspace = true }
+serde = { workspace = true }
+scraper = { workspace = true }
+url = { workspace = true }
+
+[dev-dependencies]
+tokio = { workspace = true }

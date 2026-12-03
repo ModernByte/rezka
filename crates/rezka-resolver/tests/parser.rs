@@ -1,0 +1,200 @@
+//! Тесты парсеров resolver на записанных фикстурах.
+//!
+//! Фикстуры — фрагменты реальных страниц HDrezka (архив Wayback Machine,
+//! 2026-04 и 2025-09): только блоки, которые читает парсер. Сеть не нужна.
+
+use rezka_core::{Episode, EpisodeRef, Quality, Season, TitleKind, VoiceId};
+use rezka_resolver::{ResolveError, parse_streams, parse_title_page};
+use url::Url;
+
+const FILM: &str = include_str!("fixtures/film.html");
+const SERIES: &str = include_str!("fixtures/series.html");
+const ANUBIS: &str = include_str!("fixtures/anubis.html");
+
+fn url(raw: &str) -> Url {
+    Url::parse(raw).unwrap()
+}
+
+fn episode(season: u32, number: u32) -> Episode {
+    Episode {
+        season,
+        number,
+        title: None,
+    }
+}
+
+#[test]
+fn parses_movie_page() {
+    let page = url("https://rezka.ag/films/fiction/981-matrica-1999-latest.html");
+    let title = parse_title_page(FILM, &page).unwrap();
+
+    assert_eq!(title.item_id, "981");
+    assert_eq!(title.kind, TitleKind::Movie);
+    assert_eq!(title.title, "Матрица");
+    assert_eq!(title.original_title.as_deref(), Some("The Matrix"));
+    assert_eq!(title.year, Some(1999));
+    assert!(!title.is_series());
+    assert!(title.seasons.is_empty());
+    assert!(
+        title
+            .poster_url
+            .as_deref()
+            .unwrap()
+            .starts_with("https://static.hdrezka.ac/"),
+        "постер: {:?}",
+        title.poster_url
+    );
+    assert!(
+        title
+            .description
+            .as_deref()
+            .unwrap_or_default()
+            .contains("Нео"),
+        "описание должно содержать текст страницы"
+    );
+}
+
+#[test]
+fn parses_movie_voices_with_flags() {
+    let page = url("https://rezka.ag/films/fiction/981-matrica-1999-latest.html");
+    let title = parse_title_page(FILM, &page).unwrap();
+
+    assert_eq!(title.voices.len(), 18, "все озвучки из #translators-list");
+
+    let default = title.default_voice().expect("озвучка по умолчанию");
+    assert!(default.is_default);
+    assert!(!default.name.is_empty());
+
+    let dub = title
+        .voices
+        .iter()
+        .find(|voice| voice.name == "Дубляж")
+        .expect("Дубляж");
+    assert_eq!(dub.id, VoiceId::new("56"));
+    assert!(dub.is_default);
+
+    // Флаги режиссёрской версии/рекламы читаются из data-атрибутов.
+    assert!(title.voices.iter().any(|voice| voice.director));
+    assert!(title.voices.iter().all(|voice| !voice.ads));
+}
+
+#[test]
+fn parses_series_page() {
+    let page = url("https://rezka.ag/series/drama/28486-luis-migel-serial-2018.html");
+    let title = parse_title_page(SERIES, &page).unwrap();
+
+    assert_eq!(title.item_id, "28486");
+    assert_eq!(title.kind, TitleKind::Series);
+    assert_eq!(title.title, "Луис Мигель: Сериал");
+    assert_eq!(title.year, Some(2018));
+    assert!(title.is_series());
+}
+
+#[test]
+fn parses_series_seasons_and_episodes() {
+    let page = url("https://rezka.ag/series/drama/28486-luis-migel-serial-2018.html");
+    let title = parse_title_page(SERIES, &page).unwrap();
+
+    assert_eq!(title.seasons.len(), 3);
+    assert_eq!(title.seasons[0].number, 1);
+    assert_eq!(title.seasons[0].episodes.len(), 13);
+    assert_eq!(title.seasons[1].episodes.len(), 8);
+    assert_eq!(title.seasons[2].episodes.len(), 6);
+    assert_eq!(title.seasons[0].episodes[0], episode(1, 1));
+    assert_eq!(title.seasons[2].episodes[5], episode(3, 6));
+}
+
+#[test]
+fn series_voices_are_parsed() {
+    let page = url("https://rezka.ag/series/drama/28486-luis-migel-serial-2018.html");
+    let title = parse_title_page(SERIES, &page).unwrap();
+
+    assert_eq!(title.voices.len(), 2);
+    assert_eq!(title.voices[0].id, VoiceId::new("111"));
+    assert_eq!(title.voices[0].name, "HDrezka Studio");
+    assert!(title.voices[0].is_default);
+    assert_eq!(title.voices[1].id, VoiceId::new("238"));
+    assert_eq!(title.voices[1].name, "Оригинал (+субтитры)");
+    assert!(!title.voices[1].is_default);
+}
+
+#[test]
+fn anubis_page_is_challenge_not_parse_error() {
+    let page = url("https://hdrezka.me/films/fiction/981-matrica-1999-latest.html");
+    assert!(matches!(
+        parse_title_page(ANUBIS, &page),
+        Err(ResolveError::Challenge(_))
+    ));
+}
+
+#[test]
+fn page_without_title_is_parse_error() {
+    let page = url("https://rezka.ag/films/fiction/981-matrica-1999-latest.html");
+    assert!(matches!(
+        parse_title_page("<html><body>ничего</body></html>", &page),
+        Err(ResolveError::Parse(_))
+    ));
+}
+
+#[test]
+fn title_converts_to_domain_title() {
+    let page = url("https://rezka.ag/series/drama/28486-luis-migel-serial-2018.html");
+    let resolved = parse_title_page(SERIES, &page).unwrap();
+    let title = resolved.to_title(rezka_core::Source::Rezka);
+
+    assert_eq!(title.id.as_str(), "28486");
+    assert_eq!(title.kind, TitleKind::Series);
+    assert_eq!(title.voices.len(), resolved.voices.len());
+    assert_eq!(title.seasons, resolved.seasons);
+    assert_eq!(
+        title.default_voice().map(|voice| voice.id.clone()),
+        Some(VoiceId::new("111"))
+    );
+}
+
+#[test]
+fn parses_multi_quality_streams() {
+    let raw = concat!(
+        "[360p]https://stream.example/360.mp4 or https://mirror.example/360.mp4,",
+        "[480p]https://stream.example/480.mp4,",
+        "[720p]https://stream.example/720.mp4,",
+        "[<span class=\"pjs-prem-quality\">1080p Ultra<img src=\"x.svg\" alt=\"\"></span>]",
+        "https://stream.example/1080u.mp4"
+    );
+    let streams = parse_streams(raw);
+
+    assert_eq!(streams.len(), 4);
+    assert_eq!(streams[0].quality, Quality::Q360);
+    assert_eq!(streams[0].url, "https://stream.example/360.mp4");
+    assert_eq!(streams[1].quality, Quality::Q480);
+    assert_eq!(streams[2].quality, Quality::Q720);
+    assert_eq!(streams[3].quality, Quality::Q1080Ultra);
+    assert_eq!(streams[3].url, "https://stream.example/1080u.mp4");
+}
+
+#[test]
+fn parses_streams_without_quality_prefix() {
+    let streams = parse_streams("[1080p]https://x/1080.mp4");
+    assert_eq!(streams.len(), 1);
+    assert_eq!(streams[0].quality, Quality::Q1080);
+}
+
+#[test]
+fn empty_stream_string_gives_no_entries() {
+    assert!(parse_streams("").is_empty());
+    assert!(parse_streams("[]").is_empty());
+}
+
+#[test]
+fn seasons_helper_matches_episode_refs() {
+    // Проверяет, что доменные типы и парсер согласованы по форме.
+    let season = Season {
+        number: 2,
+        episodes: vec![episode(2, 1), episode(2, 2)],
+    };
+    assert_eq!(season.episodes[1].season, 2);
+    assert_eq!(
+        EpisodeRef::new(season.number, season.episodes[1].number),
+        EpisodeRef::new(2, 2)
+    );
+}

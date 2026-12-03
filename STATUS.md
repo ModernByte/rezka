@@ -4,8 +4,8 @@
 > Детали — в [roadmap](docs/plans/roadmap.md) и [backlog](docs/plans/backlog.md).
 
 - **Текущая фаза:** Phase 0 — фундамент ядра
-- **Текущая версия:** `0.15.0`
-- **Последний PR:** #18 — поиск: HTTP-клиент и HTML-парсер
+- **Текущая версия:** `0.16.0`
+- **Последний PR:** #19 — resolver: метаданные и ссылки, общий HTTP-транспорт
 - **Обновлено:** 2026-12-03
 
 ---
@@ -37,10 +37,12 @@
 - [x] **#17** Поиск: типы, `SearchProvider`, кэш-обёртка, fallback — 104 теста.
 - [x] **#18** Поиск: HTTP-клиент (rustls, таймауты, лимиты, `Challenge`) +
       HTML-парсер выдачи на фикстурах, `HttpSearchProvider` — 120 тестов.
+- [x] **#19** Resolver: `rezka-net` (общий транспорт, детект Anubis),
+      парсеры страницы тайтла и потоков, `RezkaHttpResolver`/`MirrorResolver`,
+      фикстуры фильма и сериала, failover-тесты — 147 тестов.
 
 ## Следующее (ближайшие PR)
 
-- [ ] **#19** Resolver (API-first/parser) + типы resolve.
 - [ ] **#20** Downloader (pure Rust, resume).
 - [ ] **#21** CLI `add`/`status` через демон.
 
