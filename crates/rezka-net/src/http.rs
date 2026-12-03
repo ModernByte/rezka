@@ -53,6 +53,44 @@ pub struct HeadInfo {
     pub content_type: Option<String>,
 }
 
+/// Поток тела HTTP-ответа для скачивания.
+pub struct HttpStream {
+    response: reqwest::Response,
+}
+
+impl HttpStream {
+    /// HTTP-статус (`200` или `206`).
+    pub fn status(&self) -> u16 {
+        self.response.status().as_u16()
+    }
+
+    /// Заголовок ответа (например, `ETag`, `Content-Range`).
+    pub fn header(&self, name: &str) -> Option<&str> {
+        self.response
+            .headers()
+            .get(name)
+            .and_then(|value| value.to_str().ok())
+    }
+
+    /// Длина тела ответа из `Content-Length`.
+    pub fn content_length(&self) -> Option<u64> {
+        self.response
+            .headers()
+            .get(reqwest::header::CONTENT_LENGTH)
+            .and_then(|value| value.to_str().ok())
+            .and_then(|value| value.parse().ok())
+    }
+
+    /// Следующий фрагмент тела; `None` — конец файла.
+    pub async fn next_chunk(&mut self) -> Result<Option<Vec<u8>>, HttpError> {
+        self.response
+            .chunk()
+            .await
+            .map_err(map_request_error)
+            .map(|chunk| chunk.map(|bytes| bytes.to_vec()))
+    }
+}
+
 /// Обёртка над `reqwest` с безопасными настройками по умолчанию.
 #[derive(Debug, Clone)]
 pub struct HttpClient {
@@ -162,6 +200,57 @@ impl HttpClient {
         serde_json::from_str(&text).map_err(|err| HttpError::Parse(format!("ожидался JSON: {err}")))
     }
 
+    /// Открывает поток тела ответа (для скачивания файлов).
+    ///
+    /// `range_from = Some(n)` запрашивает `Range: bytes=n-` для resume.
+    /// Возвращаются только `200 OK` и `206 Partial Content`; `416` — отдельная
+    /// категория [`HttpError::RangeNotSatisfiable`]. HTML-страница вместо файла
+    /// классифицируется как `Challenge`/`Parse`, а не пишется на диск.
+    pub async fn get_stream(
+        &self,
+        url: &Url,
+        range_from: Option<u64>,
+        if_range: Option<&str>,
+    ) -> Result<HttpStream, HttpError> {
+        ensure_safe_url(url)?;
+
+        let mut request = self.inner.get(url.as_str()).header(
+            reqwest::header::ACCEPT_LANGUAGE,
+            self.accept_language.as_str(),
+        );
+        if let Some(offset) = range_from {
+            request = request.header(reqwest::header::RANGE, format!("bytes={offset}-"));
+            if let Some(validator) = if_range {
+                request = request.header(reqwest::header::IF_RANGE, validator);
+            }
+        }
+
+        let response = request.send().await.map_err(map_request_error)?;
+        let status = response.status();
+
+        if status == reqwest::StatusCode::RANGE_NOT_SATISFIABLE {
+            return Err(HttpError::RangeNotSatisfiable(format!("HTTP {status}")));
+        }
+        if !status.is_success() {
+            let body = read_body_limited(response, self.max_body_bytes)
+                .await
+                .unwrap_or_default();
+            return Err(classify_status(status, &String::from_utf8_lossy(&body)));
+        }
+
+        if is_html_response(&response) {
+            let body = read_body_limited(response, self.max_body_bytes).await?;
+            let text = String::from_utf8_lossy(&body);
+            return Err(if looks_like_challenge(&text) {
+                HttpError::Challenge("страница проверки браузера".into())
+            } else {
+                HttpError::Parse("вместо файла получена HTML-страница".into())
+            });
+        }
+
+        Ok(HttpStream { response })
+    }
+
     /// HEAD-запрос: размер и тип файла без скачивания тела.
     pub async fn head(&self, url: &Url) -> Result<HeadInfo, HttpError> {
         ensure_safe_url(url)?;
@@ -247,6 +336,18 @@ fn map_request_error(err: reqwest::Error) -> HttpError {
     } else {
         HttpError::Backend(format!("http: {err}"))
     }
+}
+
+fn is_html_response(response: &reqwest::Response) -> bool {
+    response
+        .headers()
+        .get(reqwest::header::CONTENT_TYPE)
+        .and_then(|value| value.to_str().ok())
+        .map(|value| {
+            let value = value.to_ascii_lowercase();
+            value.starts_with("text/html") || value.starts_with("application/xhtml")
+        })
+        .unwrap_or(false)
 }
 
 fn classify_status(status: reqwest::StatusCode, body: &str) -> HttpError {
