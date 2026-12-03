@@ -16,6 +16,7 @@
 | Ошибки | `thiserror` + `anyhow` | thiserror для библиотек, anyhow для бинаря |
 | Логирование | `tracing` + `tracing-subscriber` | env-filter, json |
 | SQLite | `rusqlite` 0.43 (bundled) + blocking executor | выбрано в [ADR-0011](../adr/0011-sqlite-rusqlite-blocking.md); WAL, `user_version` |
+| IPC-сервер | `tokio` + `tokio-util` (LinesCodec) + `futures-util` | Unix socket, JSON Lines, лимит строки |
 | HTML parsing | `scraper` или `lol_html` | |
 | Шаблоны | `minijinja` | безопасный |
 | UUID | `uuid` v4 + serde |

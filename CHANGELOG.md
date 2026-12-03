@@ -3,6 +3,23 @@
 Формат основан на [Keep a Changelog](https://keepachangelog.com/ru/1.1.0/).
 Версионирование — [SemVer](https://semver.org/lang/ru/) (когда появится код).
 
+## [0.10.0] - 2026-12-03
+
+### Added
+
+- `rezka-ipc::server` — Unix-socket сервер (JSON Lines):
+  - права сокета `0600`, безопасная обработка устаревшего сокета;
+  - лимит строки 1 MiB (`LinesCodec`) — защита от переполнения памяти;
+  - `hello` (проверка `protocol_version`, capabilities) и `ping` — на сервере;
+  - остальные команды делегируются `Handler`;
+  - `run_with_shutdown` — graceful-таймаут 5 с и удаление сокета.
+- Протокол вынесен в модуль `protocol`; **8 тестов сервера** (всего 78).
+- SPEC 003 «Реализация сервера»; tech-stack, roadmap.
+
+### Changed
+
+- `rezka-ipc` использует `tokio`, `tokio-util`, `futures-util`.
+
 ## [0.9.0] - 2026-12-03
 
 ### Added

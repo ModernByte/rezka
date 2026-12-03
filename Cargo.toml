@@ -11,7 +11,7 @@ members = [
 ]
 
 [workspace.package]
-version = "0.9.0"
+version = "0.10.0"
 edition = "2024"
 rust-version = "1.85"
 license = "MIT"
@@ -26,3 +26,6 @@ clap = { version = "4", features = ["derive"] }
 rusqlite = { version = "0.43", features = ["bundled"] }
 tempfile = "3"
 toml = "1"
+tokio = { version = "1", features = ["net", "io-util", "rt", "macros", "time", "sync"] }
+tokio-util = { version = "0.7", features = ["codec"] }
+futures-util = { version = "0.3", features = ["sink"] }

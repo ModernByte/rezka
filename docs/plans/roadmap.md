@@ -21,7 +21,7 @@
 - [ ] Доменная модель + state machine + FailurePolicy — [FR-001](../product/features.md), [SPEC 001](../specs/001-domain-model.md)
 - [x] SQLite schema + append-only event log — FR-080, [SPEC 002](../specs/002-state-store-and-recovery.md)
 - [x] Snapshot/compaction + recovery — FR-081/082, [SPEC 002](../specs/002-state-store-and-recovery.md)
-- [ ] Базовый IPC (Unix socket + JSON) — FR-070/071, [SPEC 003](../specs/003-ipc-protocol.md)
+- [x] Базовый IPC (Unix socket + JSON) — FR-070/071, [SPEC 003](../specs/003-ipc-protocol.md)
 - [ ] CLI: `daemon`, `ping`, `add` (заглушка), `list`, `config` — FR-050
 - [x] Конфиг `config.toml` (toml, XDG, валидация) — FR-090, [SPEC 012](../specs/012-config.md)
 - [ ] systemd user unit
