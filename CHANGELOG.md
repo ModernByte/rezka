@@ -3,6 +3,19 @@
 Формат основан на [Keep a Changelog](https://keepachangelog.com/ru/1.1.0/).
 Версионирование — [SemVer](https://semver.org/lang/ru/) (когда появится код).
 
+## [0.7.0] - 2026-12-03
+
+### Added
+
+- `rezka-core::store` — SQLite-хранилище (rusqlite bundled, WAL):
+  - идемпотентные миграции через `PRAGMA user_version`;
+  - схема v1: `jobs`, `artifacts`, `events`, `meta` + индексы;
+  - append-only event log: `append_event`, `load_events_after`, `event_count`,
+    `last_event_seq`;
+  - `meta_get`/`meta_set`, `integrity_check`, `schema_version`.
+- 6 тестов хранилища (всего 55), включая reopen и отказ при будущей версии схемы.
+- ADR-0011: SQLite через rusqlite + blocking executor.
+
 ## [0.6.0] - 2026-12-03
 
 ### Added
