@@ -37,6 +37,10 @@ cargo audit
 `cargo audit` сейчас допускает два предупреждения (`fxhash`,
 RUSTSEC-2025-0057) — они зафиксированы в CI.
 
+Если PR меняет упаковку, дополнительно нужны `namcap`, сборка в чистом chroot
+(`pkgctl build`) и smoke-install на Arch/CachyOS —
+[SPEC 013](docs/specs/013-distribution.md).
+
 ## Структура workspace
 
 | Крейт | Ответственность | Состояние |

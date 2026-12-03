@@ -213,6 +213,22 @@
 
 ---
 
+## 13. Дистрибуция и упаковка (Arch/CachyOS)
+
+| ID | Фича | Тип | Приоритет | Спека |
+|----|------|-----|-----------|-------|
+| FR-140 | `PKGBUILD` + `.SRCINFO`, установка `makepkg -si` | Обязательно | P2 | [013](../specs/013-distribution.md) |
+| FR-141 | GPG-подпись пакетов и базы репозитория | Обязательно | P2 | [013](../specs/013-distribution.md) |
+| FR-142 | Собственный pacman-репозиторий (GitHub Releases/R2) | Обязательно | P2 | [013](../specs/013-distribution.md) |
+| FR-143 | CI-сборка пакетов в чистом chroot | Обязательно | P2 | [013](../specs/013-distribution.md) |
+| FR-144 | AUR через доверенного мейнтейнера + передача прав | Обязательно | P2 | [013](../specs/013-distribution.md) |
+| FR-145 | Заявка в Chaotic-AUR | Улучшение | P3 | [013](../specs/013-distribution.md) |
+| FR-146 | Заявка в CachyOS-PKGBUILDS | Улучшение | P3 | [013](../specs/013-distribution.md) |
+| FR-147 | Документация установки, обновления и удаления | Обязательно | P2 | [013](../specs/013-distribution.md) |
+| FR-148 | QA пакета: `namcap`, `pkgctl build`, smoke-install | Обязательно | P2 | [013](../specs/013-distribution.md) |
+
+---
+
 ## Критерий готовности MVP
 
 MVP = **Phase 0 + 1 + 2** ([roadmap](../plans/roadmap.md)):

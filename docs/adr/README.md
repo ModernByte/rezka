@@ -39,3 +39,4 @@
 | [0010](0010-core-as-service-and-libraries.md) | Ядро — сервис; библиотечные крейты для Rust | accepted |
 | [0011](0011-sqlite-rusqlite-blocking.md) | SQLite через rusqlite + blocking executor | accepted |
 | [0012](0012-shared-http-transport.md) | Общий HTTP-транспорт в крейте `rezka-net` | accepted |
+| [0013](0013-distribution-channels.md) | Каналы дистрибуции: свой pacman-репозиторий, AUR, Chaotic/CachyOS | accepted |
