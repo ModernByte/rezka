@@ -1,0 +1,166 @@
+# SPEC 013: Дистрибуция и пакеты
+
+- **Статус:** accepted
+- **Дата:** 2026-12-03
+- **Требования:** FR-140…FR-148
+- **Связанные:** [ADR-0013](../adr/0013-distribution-channels.md),
+  [план дистрибуции](../plans/distribution.md)
+
+## Назначение
+
+Контракт на упаковку и доставку Rezka для Arch Linux и производных
+(CachyOS, EndeavourOS, Garuda). Спека не описывает код приложения — только то,
+как из релиза получается устанавливаемый и обновляемый пакет.
+
+## Область
+
+**In scope:**
+
+- `PKGBUILD` и `.SRCINFO` для сборки из исходников;
+- бинарный пакет `rezka-bin`;
+- собственный pacman-репозиторий с подписанной базой;
+- CI-сборка, проверка и публикация пакетов;
+- заявки в AUR, Chaotic-AUR и CachyOS-PKGBUILDS;
+- пользовательская инструкция по установке, обновлению и удалению.
+
+**Out of scope:**
+
+- Debian/Fedora/Flatpak/Snap;
+- автообновление внутри приложения;
+- сборка под Windows/macOS;
+- AUR-аккаунт и автоматический `git push` в AUR (пока регистрация закрыта).
+
+## Пакеты
+
+| Пакет | Источник | Назначение |
+|-------|----------|------------|
+| `rezka` | тег `vX.Y.Z` из GitHub, сборка через `cargo build --release` | основной пакет для Arch/CachyOS |
+| `rezka-bin` | готовый бинарник из GitHub Releases | установка без компиляции |
+
+Требования к обоим:
+
+- `pkgver` берётся из `[workspace.package].version` в `Cargo.toml`;
+- `pkgrel` увеличивается при изменении упаковки без смены версии;
+- `arch=('x86_64')` — другие архитектуры только после появления CI-сборки;
+- `license=('MIT')`;
+- `provides=('rezka')`, `conflicts=('rezka')` — чтобы `rezka` и `rezka-bin`
+  не ставились одновременно;
+- файлы: `/usr/bin/rezka`, `/usr/lib/systemd/user/rezka.service`,
+  `/usr/share/doc/rezka/` (README, LICENSE, CHANGELOG);
+- systemd-юнит **не включается** автоматически: пользователь решает сам;
+- конфиг и данные (`~/.config/rezka`, `~/.local/share/rezka`) не входят в пакет
+  и не удаляются при `pacman -R`.
+
+Пути в upstream-репозитории:
+
+```text
+PKGBUILD                         # пакет rezka (исходники)
+.SRCINFO                         # генерируется makepkg --printsrcinfo
+packaging/arch/rezka-bin/PKGBUILD
+packaging/arch/README.md         # как собрать и проверить локально
+```
+
+## Собственный pacman-репозиторий
+
+Репозиторий называется `rezka`, база — `rezka.db.tar.gz` (+ копия `rezka.db`),
+файлы — `rezka.files.tar.gz` (+ копия `rezka.files`). Пакеты и база
+подписываются GPG.
+
+Схема публикации:
+
+```text
+x86_64/
+  rezka-0.18.0-1-x86_64.pkg.tar.zst
+  rezka-0.18.0-1-x86_64.pkg.tar.zst.sig
+  rezka-bin-0.18.0-1-x86_64.pkg.tar.zst
+  rezka-bin-0.18.0-1-x86_64.pkg.tar.zst.sig
+rezka.db
+rezka.db.tar.gz
+rezka.db.tar.gz.sig
+rezka.files
+rezka.files.tar.gz
+rezka.files.tar.gz.sig
+```
+
+Хостинг — отдельный тег GitHub Releases `pacman-repo` (при лимитах GitHub
+переезд на Cloudflare R2 без смены формата). GitHub Releases не поддерживает
+симлинки, поэтому `rezka.db` и `rezka.files` публикуются как **копии**
+`*.tar.gz`, а не ссылки.
+
+Подключение у пользователя:
+
+```ini
+[rezka]
+SigLevel = Required DatabaseOptional
+Server = https://github.com/ModernByte/rezka/releases/download/pacman-repo
+```
+
+`SigLevel = Optional TrustAll` **запрещён**: он позволяет подменить пакет.
+Публичный ключ и его отпечаток публикуются в инструкции; пользователь
+импортирует ключ через `pacman-key --add` и локально подписывает его
+(`pacman-key --lsign-key`).
+
+## CI и проверки
+
+Сборка запускается по тегу `v*` и вручную (`workflow_dispatch`).
+
+1. Собрать пакет в чистом chroot (`pkgctl build` или `makechrootpkg`).
+2. `namcap PKGBUILD` и `namcap *.pkg.tar.zst` — без ошибок.
+3. Установить пакет в чистый Arch-контейнер, проверить
+   `rezka --version` и `rezka doctor`.
+4. Подписать пакеты и базу только на теге, ключ — из CI-секрета.
+5. `repo-add --sign` обновляет базу; старые версии сохраняются, но не более
+   последних пяти.
+6. Опубликовать артефакты в тег `pacman-repo`.
+
+PR-сборки не подписывают и не публикуют артефакты.
+
+## AUR
+
+Пока регистрация в AUR закрыта, пакет готовится полностью, но публикуется
+через доверенного мейнтейнера:
+
+- `PKGBUILD` и `.SRCINFO` проходят `namcap` и `pkgctl build`;
+- запрос отправляется в `aur-general@lists.archlinux.org` и/или
+  `#archlinux-aur` (Libera.Chat) со ссылкой на upstream и пакет;
+- с мейнтейнером заранее согласуется передача прав: сначала `co-maintainer`,
+  затем смена `Maintainer` после открытия регистрации;
+- автоматический `git push` в AUR не настраивается до появления аккаунта.
+
+## Chaotic-AUR и CachyOS
+
+После двух стабильных подписанных релизов:
+
+- заявка в Chaotic-AUR через их инфраструктурный репозиторий;
+- PR/запрос в `CachyOS/CachyOS-PKGBUILDS` с готовым `PKGBUILD`;
+- критерий — пакет собирается их сборочной системой без правок.
+
+## Ошибки и риски
+
+| Риск | Реакция |
+|------|---------|
+| Регистрация AUR закрыта | основной канал — собственный репозиторий; AUR — параллельно |
+| Лимиты GitHub Releases | переезд на R2, URL в инструкции обновляется |
+| Компрометация GPG-ключа | отзыв ключа, новый ключ, переподпись базы, предупреждение |
+| Конфликт `rezka`/`rezka-bin` | `provides`/`conflicts` в обоих пакетах |
+| Расхождение версии пакета и `Cargo.toml` | CI сравнивает `pkgver` с версией workspace |
+| Пакет не ставится на CachyOS | smoke-install в CI на образе CachyOS перед публикацией |
+
+## Критерии приёмки
+
+- [ ] `makepkg -si` на чистой Arch/CachyOS ставит `rezka`, `rezka --version`
+      и `rezka doctor` работают.
+- [ ] `namcap` не выдаёт ошибок; `pkgctl build` собирает пакет в чистом chroot.
+- [ ] `pacman -S rezka` из собственного репозитория устанавливает подписанный
+      пакет при `SigLevel = Required DatabaseOptional`.
+- [ ] `pacman -Syu` обновляет с предыдущей версии на новую.
+- [ ] `pacman -R rezka` не удаляет конфиг и данные пользователя.
+- [ ] Запрос в AUR отправлен; права переданы по согласованной схеме.
+- [ ] Инструкция покрывает импорт ключа, установку, обновление и удаление.
+
+## Открытые вопросы
+
+- GitHub Releases или Cloudflare R2 как основной хостинг — решить по замерам
+  после первого релиза.
+- Нужен ли отдельный `rezka-git` для сборки с `main`.
+- Поддержка `aarch64` — только при появлении CI-раннеров.

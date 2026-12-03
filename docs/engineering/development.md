@@ -10,6 +10,8 @@
 - CLI: работают `daemon`, `ping`, `ls`, `config`, `doctor`; `add`, `search`,
   `pause`/`resume`/`cancel`/`retry` — заглушки.
 - TUI — заглушка, появится в Phase 2.
+- Phase 2.5: дистрибуция (PKGBUILD, подпись, собственный pacman-репозиторий) —
+  запланирована, см. [distribution](../plans/distribution.md).
 
 Актуальный статус — в [STATUS.md](../../STATUS.md), план — в
 [roadmap](../plans/roadmap.md).
@@ -93,8 +95,11 @@ rezka --socket /tmp/test.sock --data-dir /tmp/rezka-data daemon
 
 ## Публикация
 
-- `cargo publish` — библиотечные крейты на crates.io.
-- Бинарник — `cargo install`, AUR, GitHub Releases.
+- `cargo publish` — библиотечные крейты на crates.io (после стабилизации API).
+- Бинарник — `cargo install` и GitHub Releases.
+- Arch/CachyOS — `PKGBUILD`, собственный pacman-репозиторий с подписанными
+  пакетами, затем AUR через доверенного мейнтейнера. План и критерии —
+  [distribution](../plans/distribution.md), [SPEC 013](../specs/013-distribution.md).
 - При несовместимом изменении IPC — поднять `protocol_version`.
 
 ## Смежный репозиторий: плагин

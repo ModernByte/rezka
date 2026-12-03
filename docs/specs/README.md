@@ -23,6 +23,7 @@
 | [010](010-search-and-metadata.md) | Поиск и метаданные HDrezka | P1 | draft |
 | [011](011-tui.md) | TUI (основной интерфейс) | P1 | draft |
 | [012](012-config.md) | Конфигурация (toml, XDG) | P1 | draft |
+| [013](013-distribution.md) | Дистрибуция и пакеты | P2 | accepted |
 
 > Спека плагина Noctalia перенесена в репозиторий `ModernByte/rezka-noctalia`
 > (`docs/specs/001-plugin.md`).

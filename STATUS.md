@@ -3,9 +3,9 @@
 > Живой статус работ. Обновляется в **каждом PR** (см. правило в `AGENTS.md`).
 > Детали — в [roadmap](docs/plans/roadmap.md) и [backlog](docs/plans/backlog.md).
 
-- **Текущая фаза:** Phase 0 — фундамент ядра
-- **Текущая версия:** `0.17.2`
-- **Последний PR:** #21 — документация: README для пользователей + CONTRIBUTING
+- **Текущая фаза:** Phase 1 — Resolve + Download MVP (ядро)
+- **Текущая версия:** `0.18.0`
+- **Последний PR:** #23 — дистрибуция: ADR-0013, SPEC 013, план и backlog
 - **Обновлено:** 2026-12-03
 
 ---
@@ -44,10 +44,14 @@
       rename, retry, `Disk`), `LimitedDownloader` — 161 тест.
 - [x] Документация: пользовательский README, `CONTRIBUTING.md`, актуализация
       карты docs, development, AGENTS и roadmap.
+- [x] Дистрибуция: ADR-0013 (каналы), SPEC 013 (пакеты, подпись, репозиторий),
+      FR-140…FR-148, Phase 2.5 и [план дистрибуции](docs/plans/distribution.md).
 
 ## Следующее (ближайшие PR)
 
 - [ ] **CLI** — `add`/`status` через демон (следующий PR).
+- [ ] **Phase 2.5** — `PKGBUILD`, подпись, собственный pacman-репозиторий
+      (после первого рабочего `add`).
 
 ## Follow-ups
 
@@ -55,3 +59,5 @@
 - [ ] Бейджи и `STATUS.md` в репозитории плагина `rezka-noctalia`.
 - [ ] Branch protection для `main` (требовать зелёный CI) — когда CI обкатается.
 - [ ] `cargo-deny`/`cargo-audit` в локальный dev-процесс.
+- [ ] AUR: следить за открытием регистрации и подготовить запрос мейнтейнеру
+      ([FR-144](docs/specs/013-distribution.md)).

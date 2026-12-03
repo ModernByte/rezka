@@ -28,7 +28,7 @@
 | [`engineering/`](engineering/) | Как делать качественно? | [performance](engineering/performance.md), [reliability](engineering/reliability.md), [security](engineering/security.md), [development](engineering/development.md) |
 | [`adr/`](adr/) | Почему так решили? | Architecture Decision Records |
 | [`specs/`](specs/) | Точный контракт? | Реализуемые спецификации подсистем |
-| [`plans/`](plans/) | Что и когда делаем? | [roadmap](plans/roadmap.md), [backlog](plans/backlog.md), [definition-of-done](plans/definition-of-done.md) |
+| [`plans/`](plans/) | Что и когда делаем? | [roadmap](plans/roadmap.md), [backlog](plans/backlog.md), [distribution](plans/distribution.md), [definition-of-done](plans/definition-of-done.md) |
 
 ---
 
