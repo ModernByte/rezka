@@ -15,6 +15,9 @@ use crate::types::{ResolveOpts, ResolvedFile, ResolvedTitle, ResolvedVoice, Sele
 /// Базовый URL сайта по умолчанию.
 pub const DEFAULT_BASE_URL: &str = "https://rezka.ag";
 
+/// Встроенный список зеркал для failover, если конфиг не задаёт свой.
+pub const DEFAULT_MIRRORS: &[&str] = &["https://rezka.ag", "https://hdrezka.me"];
+
 /// Получение метаданных и прямых ссылок.
 #[async_trait]
 pub trait Resolver: Send + Sync {

@@ -1,9 +1,9 @@
 # SPEC 003: IPC-протокол
 
-- **Статус:** draft
+- **Статус:** accepted (v0.19.0, protocol v2)
 - **Дата:** 2026-12-03
 - **Требования:** FR-070, FR-071, FR-072
-- **Связанные:** ADR-0002, [`../architecture/ipc-protocol.md`](../architecture/ipc-protocol.md)
+- **Связанные:** ADR-0002, ADR-0014, [`../architecture/ipc-protocol.md`](../architecture/ipc-protocol.md)
 
 ## Назначение
 
@@ -67,25 +67,62 @@
 | `subscribe` | подписка на поток событий |
 | `doctor` | диагностика |
 
+> **Реализация v0.19:** работают `hello`, `ping`, `add`, `list`, `get`,
+> `doctor`. Остальные команды — контракт на будущее.
+
 ### Пример `add`
 
 ```json
 { "id": "1", "cmd": "add", "params": {
     "url": "https://rezka.ag/films/...",
     "voice": "LostFilm", "quality": "1080",
-    "episodes": "1-8,12", "priority": "normal", "subtitles": true } }
+    "from": "S01E01", "to": "end", "priority": "high", "subtitles": true } }
 ```
+
+Поля `add`:
+
+| Поле | Тип | Обязательно | Значение |
+|------|-----|-------------|----------|
+| `url` | string | да | страница тайтла |
+| `voice` | string | нет | id или название озвучки (без регистра, допускается подстрока) |
+| `quality` | string | нет | `360`…`2160`, `1080 Ultra` или custom; нет — лучшее доступное |
+| `from` | string | нет | начало диапазона `S01E01`; для фильмов запрещён |
+| `to` | string | нет | `end` (по умолчанию) или `S02E05` |
+| `priority` | `low`/`normal`/`high` | нет | по умолчанию `normal` |
+| `subtitles` | bool | нет | по умолчанию `false` |
+
+Без `from`/`to` добавляются все серии. Для сериала выбор проверяется по одной
+серии (`from` или первой доступной), чтобы вернуть ошибку до постановки задачи.
+
+Ответ `add` и `get` — задача в поле `job`:
+
+```json
+{ "id": "1", "ok": true, "result": { "job": {
+    "id": "d3fb87bf-…", "title": "Матрица", "year": 1999, "kind": "movie",
+    "status": "pending", "priority": 2,
+    "voice": { "id": "56", "name": "Дубляж" },
+    "quality": "1080p", "episode_range": null, "subtitles": false,
+    "progress": { "downloaded_bytes": 0, "total_bytes": null, "fraction": null },
+    "error": null, "created_at": "…", "updated_at": "…", "artifacts": 0 } } }
+```
+
+`episode_range` для сериала: `{"from":{"season":1,"episode":2},
+"to":{"exact":{"season":2,"episode":1}}}` или `"to":"end_of_series"`.
+
+`list` отдаёт компактную форму: `id`, `title`, `status`, `priority`,
+`progress` (доля `0..1` или `null`), `quality`.
 
 ## Версионирование
 
 Первое сообщение соединения:
 
 ```json
-{ "cmd": "hello", "params": { "protocol_version": 1, "client": "noctalia-plugin/0.1" } }
+{ "cmd": "hello", "params": { "protocol_version": 2, "client": "noctalia-plugin/0.1" } }
 ```
 
 Сервер отвечает поддерживаемой версией и списком capabilities. Несовместимость
-версий → понятная ошибка, соединение закрывается.
+версий → `unsupported_version` (соединение остаётся открытым, чтобы клиент мог
+сообщить понятную ошибку).
 
 ## Ошибки
 
@@ -93,7 +130,7 @@
 `internal`, `unsupported_version`. Флаг `retryable` указывает клиенту, имеет ли
 смысл повторить.
 
-## Реализация сервера (v1)
+## Реализация сервера (v2)
 
 - `rezka-ipc::Server::bind(path)` создаёт Unix-сокет и выставляет права `0600`.
 - Устаревший сокет удаляется **только** если это действительно сокет; если на
@@ -102,17 +139,24 @@
   (защита от переполнения памяти).
 - `hello` и `ping` обрабатываются сервером; остальные команды делегируются
   `Handler`.
-- Демон (`rezka-daemon`) реализует `list` и `doctor`; capabilities:
-  `ping`, `list`, `doctor` (расширяется по мере команд).
+- `Handler` асинхронный (`async-trait`) — `add` ходит в сеть; см.
+  [ADR-0014](../adr/0014-async-ipc-handler.md).
+- Демон (`rezka-daemon`) реализует `add`, `get`, `list`, `doctor`; capabilities:
+  `ping`, `list`, `get`, `add`, `doctor`.
+- `add`: resolve страницы → выбор озвучки → разбор диапазона/качества → probe
+  одной серии через AJAX → задача `pending` + событие `JobCreated` в event log.
+  `job.id` — UUID v4; источник (`Source`) выводится из хоста страницы.
+- `get`: задача по `id` или `not_found`; `list` — компактные карточки.
 - `run_with_shutdown` прекращает accept, даёт соединениям до 5 с и удаляет
   сокет.
 
 ## Критерии приёмки
 
+- [x] Contract-тесты параметров `add`/`get` и кодов ошибок.
 - [ ] Contract-тесты: golden request/response для каждой команды.
 - [ ] `subscribe` доставляет события без потери порядка.
-- [ ] Сокет недоступен для других пользователей (тест прав).
-- [ ] Неизвестная команда → `bad_request`, соединение не падает.
+- [x] Сокет недоступен для других пользователей (тест прав).
+- [x] Неизвестная команда → `bad_request`, соединение не падает.
 
 ## Открытые вопросы
 

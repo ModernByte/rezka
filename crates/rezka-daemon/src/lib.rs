@@ -2,13 +2,19 @@
 //!
 //! Жизненный цикл демона Rezka: конфиг → хранилище → recovery → IPC-сервер,
 //! с graceful shutdown по SIGTERM/SIGINT.
+//!
+//! Команды IPC (`add`, `get`, `list`, `doctor`) реализованы в [`DaemonHandler`].
+
+mod handler;
 
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 use rezka_core::{Config, ConfigError, Store, StoreError};
-use rezka_ipc::{ErrorBody, ErrorCode, Handler, Request, Response, Server, ServerError};
-use serde_json::json;
+use rezka_ipc::{Server, ServerError};
+use rezka_resolver::{DEFAULT_MIRRORS, MirrorResolver, ResolveError, Resolver};
+
+pub use handler::DaemonHandler;
 
 /// Ошибки демона.
 #[derive(Debug, thiserror::Error)]
@@ -22,6 +28,9 @@ pub enum DaemonError {
     /// Ошибка IPC-сервера.
     #[error("сервер: {0}")]
     Server(#[from] ServerError),
+    /// Ошибка настройки резолвера.
+    #[error("resolver: {0}")]
+    Resolver(#[from] ResolveError),
     /// Ошибка ввода-вывода.
     #[error("ошибка ввода-вывода: {0}")]
     Io(#[from] std::io::Error),
@@ -41,87 +50,14 @@ pub struct DaemonOptions {
     pub socket_path: PathBuf,
 }
 
-/// Обработчик IPC-команд демона.
-pub struct DaemonHandler {
-    store: Arc<Mutex<Store>>,
-}
-
-impl DaemonHandler {
-    /// Создаёт обработчик вокруг хранилища.
-    pub fn new(store: Store) -> Self {
-        Self {
-            store: Arc::new(Mutex::new(store)),
-        }
-    }
-
-    fn list(&self, request: Request) -> Response {
-        let store = match self.store.lock() {
-            Ok(store) => store,
-            Err(_) => return internal_error(request.id),
-        };
-        match store.load_jobs() {
-            Ok(jobs) => {
-                let items: Vec<_> = jobs
-                    .iter()
-                    .map(|job| {
-                        json!({
-                            "id": job.id.as_str(),
-                            "title": job.title.title,
-                            "status": job.status.as_str(),
-                            "priority": job.priority.as_i32(),
-                            "progress": job.progress_fraction(),
-                        })
-                    })
-                    .collect();
-                Response::ok(request.id, json!({ "jobs": items }))
-            }
-            Err(err) => {
-                tracing::error!(error = %err, "не удалось загрузить задачи");
-                internal_error(request.id)
-            }
-        }
-    }
-
-    fn doctor(&self, request: Request) -> Response {
-        let jobs = match self.store.lock() {
-            Ok(store) => store.load_jobs().map(|jobs| jobs.len()).unwrap_or(0),
-            Err(_) => return internal_error(request.id),
-        };
-        Response::ok(
-            request.id,
-            json!({
-                "version": env!("CARGO_PKG_VERSION"),
-                "os": std::env::consts::OS,
-                "arch": std::env::consts::ARCH,
-                "jobs": jobs,
-            }),
-        )
-    }
-}
-
-impl Handler for DaemonHandler {
-    fn handle(&self, request: Request) -> Response {
-        let cmd = request.cmd.clone();
-        match cmd.as_str() {
-            "list" => self.list(request),
-            "doctor" => self.doctor(request),
-            _ => Response::err(
-                request.id,
-                ErrorBody::new(
-                    ErrorCode::BadRequest,
-                    format!("неизвестная команда: {cmd}"),
-                    false,
-                ),
-            ),
-        }
-    }
-}
-
-fn internal_error(id: String) -> Response {
-    Response::err(
-        id,
-        ErrorBody::new(ErrorCode::Internal, "внутренняя ошибка демона", true),
-    )
+/// Создаёт resolver с failover по зеркалам из конфига (или встроенным).
+pub fn build_resolver(config: &Config) -> Result<Arc<dyn Resolver>, ResolveError> {
+    let mirrors: Vec<&str> = if config.resolver.mirrors.is_empty() {
+        DEFAULT_MIRRORS.to_vec()
+    } else {
+        config.resolver.mirrors.iter().map(String::as_str).collect()
+    };
+    Ok(Arc::new(MirrorResolver::new(&mirrors)?))
 }
 
 /// Запускает демон до получения сигнала остановки.
@@ -139,12 +75,15 @@ pub async fn run(options: DaemonOptions) -> Result<(), DaemonError> {
     })
     .await??;
 
-    let handler = Arc::new(DaemonHandler::new(store));
+    let resolver = build_resolver(&config)?;
+    let handler = Arc::new(DaemonHandler::new(store, resolver));
     let server = Server::bind(&options.socket_path)
         .await?
         .with_capabilities(vec![
             "ping".to_string(),
             "list".to_string(),
+            "get".to_string(),
+            "add".to_string(),
             "doctor".to_string(),
         ]);
 
@@ -187,36 +126,27 @@ async fn shutdown_signal() {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use serde_json::Value;
 
-    fn handler() -> DaemonHandler {
-        DaemonHandler::new(Store::open_in_memory().unwrap())
-    }
-
-    fn call(handler: &DaemonHandler, cmd: &str) -> (bool, Value) {
-        let response = handler.handle(Request::new("1", cmd, Value::Null));
-        (response.ok, response.result.unwrap_or(Value::Null))
+    #[test]
+    fn default_resolver_uses_builtin_mirrors() {
+        let config = Config::default();
+        assert!(build_resolver(&config).is_ok());
     }
 
     #[test]
-    fn list_is_empty_initially() {
-        let (ok, result) = call(&handler(), "list");
-        assert!(ok);
-        assert_eq!(result["jobs"].as_array().unwrap().len(), 0);
+    fn custom_mirrors_are_used() {
+        let mut config = Config::default();
+        config.resolver.mirrors = vec!["https://example.org".into()];
+        assert!(build_resolver(&config).is_ok());
     }
 
     #[test]
-    fn doctor_reports_environment() {
-        let (ok, result) = call(&handler(), "doctor");
-        assert!(ok);
-        assert_eq!(result["os"].as_str(), Some(std::env::consts::OS));
-        assert_eq!(result["jobs"].as_u64(), Some(0));
-    }
-
-    #[test]
-    fn unknown_command_errors() {
-        let response = handler().handle(Request::new("1", "nope", Value::Null));
-        assert!(!response.ok);
-        assert_eq!(response.error.unwrap().code, "bad_request");
+    fn invalid_mirror_is_rejected() {
+        let mut config = Config::default();
+        config.resolver.mirrors = vec!["not-a-url".into()];
+        assert!(matches!(
+            build_resolver(&config),
+            Err(ResolveError::Permanent(_))
+        ));
     }
 }

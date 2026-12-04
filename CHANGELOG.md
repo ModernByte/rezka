@@ -3,6 +3,37 @@
 Формат основан на [Keep a Changelog](https://keepachangelog.com/ru/1.1.0/).
 Версионирование — [SemVer](https://semver.org/lang/ru/).
 
+## [0.19.0] - 2026-12-04
+
+### Added
+
+- `rezka add <url>` — resolve страницы тайтла и постановка задачи в очередь через
+  демон. Поддерживаются `--voice`, `--quality`, `--from`/`--to` (сериалы),
+  `--subtitles`, `--priority low|normal|high`, `--json`.
+- `rezka status <id>` — карточка задачи (название, тип, статус, озвучка,
+  качество, диапазон, прогресс, ошибка) и `--json`.
+- IPC v2: команда `get`, параметры `add` теперь `from`/`to` вместо `episodes`;
+  `PROTOCOL_VERSION = 2`; capabilities `ping`, `list`, `get`, `add`, `doctor`.
+- `rezka-daemon`: `DaemonHandler` с resolver'ом — подбор озвучки по id/названию/
+  подстроке, probe одной серии, создание `DownloadJob` (`pending`) и событие
+  `JobCreated`; задачи сохраняются в SQLite и переживают рестарт.
+- `rezka-core`: `FromStr` для `Quality`, `EpisodeRef` и `EpisodeRange::parse`
+  (`S01E01`, `1x05`, `--to end|S02E05`), общие для CLI и демона.
+- `rezka-resolver`: `DEFAULT_MIRRORS` — встроенный failover, если конфиг пуст.
+- ADR-0014: асинхронный `Handler` IPC (`async-trait`) — `add` ходит в сеть.
+- Тесты: unit/contract для парсинга, выбора озвучки, `add`/`get`, кодов ошибок
+  (всего 193).
+
+### Changed
+
+- `rezka-ipc::Handler` стал асинхронным; сервер `await`-ит обработчик, не
+  блокируя другие соединения.
+- CLI: общий слой вызовов демона, коды возврата `bad_request → 2`,
+  `not_found → 4`, демон недоступен → `3`, прочее → `1`.
+- `STATUS.md`, README, CONTRIBUTING, development, roadmap, backlog и SPEC
+  001/003/004/008 приведены к новому состоянию.
+- `rezka ls` в человекочитаемом выводе показывает качество задачи.
+
 ## [0.18.0] - 2026-12-03
 
 ### Added

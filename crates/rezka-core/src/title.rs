@@ -1,6 +1,7 @@
 //! Тайтлы, озвучки, сезоны/серии и диапазон серий.
 
 use serde::{Deserialize, Serialize};
+use std::str::FromStr;
 
 use crate::ids::{TitleId, VoiceId};
 use crate::value::{Source, TitleKind};
@@ -103,6 +104,53 @@ impl EpisodeRef {
     }
 }
 
+/// Ошибки разбора ссылки на серию.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum EpisodeParseError {
+    /// Строка не похожа на `S01E01` / `1x01` либо содержит нецифры.
+    #[error("ожидался формат S01E01 (получено: {0:?})")]
+    Invalid(String),
+}
+
+impl FromStr for EpisodeRef {
+    type Err = EpisodeParseError;
+
+    /// Разбирает `S01E01` (регистр не важен), а также `1x01`.
+    fn from_str(raw: &str) -> Result<Self, Self::Err> {
+        let text = raw.trim();
+        let lower = text.to_ascii_lowercase();
+        let (season, episode) =
+            split_episode(&lower).ok_or_else(|| EpisodeParseError::Invalid(text.to_string()))?;
+        Ok(Self {
+            season: parse_episode_number(season)?,
+            episode: parse_episode_number(episode)?,
+        })
+    }
+}
+
+fn split_episode(lower: &str) -> Option<(&str, &str)> {
+    for separator in ['e', 'x'] {
+        if let Some(index) = lower.find(separator) {
+            let season = &lower[..index];
+            let episode = &lower[index + separator.len_utf8()..];
+            if !season.is_empty() && !episode.is_empty() {
+                return Some((season, episode));
+            }
+        }
+    }
+    None
+}
+
+fn parse_episode_number(raw: &str) -> Result<u32, EpisodeParseError> {
+    let digits = raw.strip_prefix('s').unwrap_or(raw);
+    if digits.is_empty() || !digits.chars().all(|c| c.is_ascii_digit()) {
+        return Err(EpisodeParseError::Invalid(raw.to_string()));
+    }
+    digits
+        .parse::<u32>()
+        .map_err(|_| EpisodeParseError::Invalid(raw.to_string()))
+}
+
 /// Конец диапазона серий.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -121,6 +169,23 @@ pub enum RangeError {
     /// Конец диапазона раньше начала.
     #[error("конец диапазона раньше начала")]
     EndBeforeStart,
+}
+
+/// Ошибки разбора диапазона из пользовательского ввода.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum RangeParseError {
+    /// Указан конец диапазона без начала.
+    #[error("не указано начало диапазона (`--from`)")]
+    MissingStart,
+    /// Не удалось разобрать начало.
+    #[error("некорректное начало диапазона: {0}")]
+    From(EpisodeParseError),
+    /// Не удалось разобрать конец.
+    #[error("некорректный конец диапазона: {0}")]
+    To(EpisodeParseError),
+    /// Конец раньше начала.
+    #[error(transparent)]
+    Order(#[from] RangeError),
 }
 
 /// Диапазон серий «с … до …».
@@ -149,6 +214,31 @@ impl EpisodeRange {
         } else {
             Err(RangeError::EndBeforeStart)
         }
+    }
+
+    /// Разбирает диапазон из пары пользовательских строк.
+    ///
+    /// - `from` — `S01E01` (обязателен, если задан `to`);
+    /// - `to` — `end` (конец сериала), `S02E05` или `None` (тоже конец сериала).
+    ///
+    /// Обе строки `None` → диапазона нет (все серии).
+    pub fn parse(from: Option<&str>, to: Option<&str>) -> Result<Option<Self>, RangeParseError> {
+        let Some(from_raw) = from else {
+            return if to.is_some() {
+                Err(RangeParseError::MissingStart)
+            } else {
+                Ok(None)
+            };
+        };
+        let start = from_raw
+            .parse::<EpisodeRef>()
+            .map_err(RangeParseError::From)?;
+        let end = match to {
+            None => RangeEnd::EndOfSeries,
+            Some(raw) if raw.trim().eq_ignore_ascii_case("end") => RangeEnd::EndOfSeries,
+            Some(raw) => RangeEnd::Exact(raw.parse::<EpisodeRef>().map_err(RangeParseError::To)?),
+        };
+        Ok(Some(Self::new(start, end)?))
     }
 }
 
@@ -239,5 +329,88 @@ mod tests {
         };
         assert_eq!(title.default_voice().unwrap().id.as_str(), "only");
         assert!(!title.is_series());
+    }
+
+    #[test]
+    fn episode_ref_parses_common_forms() {
+        assert_eq!(
+            "S01E01".parse::<EpisodeRef>().unwrap(),
+            EpisodeRef::new(1, 1)
+        );
+        assert_eq!(
+            "s2e13".parse::<EpisodeRef>().unwrap(),
+            EpisodeRef::new(2, 13)
+        );
+        assert_eq!("1x05".parse::<EpisodeRef>().unwrap(), EpisodeRef::new(1, 5));
+        assert_eq!(
+            " S10E99 ".parse::<EpisodeRef>().unwrap(),
+            EpisodeRef::new(10, 99)
+        );
+    }
+
+    #[test]
+    fn episode_ref_rejects_garbage() {
+        for raw in ["", "S01", "E01", "S01E", "1x", "S01Exx", "abc"] {
+            assert!(
+                raw.parse::<EpisodeRef>().is_err(),
+                "должно быть ошибкой: {raw:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn range_parse_none_means_all_episodes() {
+        assert_eq!(EpisodeRange::parse(None, None), Ok(None));
+    }
+
+    #[test]
+    fn range_parse_to_end_of_series() {
+        let range = EpisodeRange::parse(Some("S01E03"), Some("end"))
+            .unwrap()
+            .unwrap();
+        assert_eq!(range.from, EpisodeRef::new(1, 3));
+        assert_eq!(range.to, RangeEnd::EndOfSeries);
+    }
+
+    #[test]
+    fn range_parse_without_to_means_end() {
+        let range = EpisodeRange::parse(Some("S02E01"), None).unwrap().unwrap();
+        assert_eq!(range.to, RangeEnd::EndOfSeries);
+    }
+
+    #[test]
+    fn range_parse_exact_end() {
+        let range = EpisodeRange::parse(Some("S01E01"), Some("S02E05"))
+            .unwrap()
+            .unwrap();
+        assert_eq!(range.to, RangeEnd::Exact(EpisodeRef::new(2, 5)));
+    }
+
+    #[test]
+    fn range_parse_rejects_end_without_start() {
+        assert_eq!(
+            EpisodeRange::parse(None, Some("end")),
+            Err(RangeParseError::MissingStart)
+        );
+    }
+
+    #[test]
+    fn range_parse_rejects_end_before_start() {
+        assert_eq!(
+            EpisodeRange::parse(Some("S02E01"), Some("S01E01")),
+            Err(RangeParseError::Order(RangeError::EndBeforeStart))
+        );
+    }
+
+    #[test]
+    fn range_parse_rejects_bad_input() {
+        assert!(matches!(
+            EpisodeRange::parse(Some("nope"), None),
+            Err(RangeParseError::From(_))
+        ));
+        assert!(matches!(
+            EpisodeRange::parse(Some("S01E01"), Some("nope")),
+            Err(RangeParseError::To(_))
+        ));
     }
 }

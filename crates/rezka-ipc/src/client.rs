@@ -102,7 +102,7 @@ mod tests {
     async fn hello_and_ping_roundtrip() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("rezka.sock");
-        let handler = Arc::new(|req: Request| Response::ok(req.id, json!({})));
+        let handler = Arc::new(|req: Request| async move { Response::ok(req.id, json!({})) });
         let server = Server::bind(&path).await.unwrap();
         let (tx, rx) = oneshot::channel::<()>();
         let task = tokio::spawn(async move {

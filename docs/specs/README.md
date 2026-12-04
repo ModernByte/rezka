@@ -14,7 +14,7 @@
 |------|------------|-----------|--------|
 | [001](001-domain-model.md) | Доменная модель и состояния | P0 | draft |
 | [002](002-state-store-and-recovery.md) | Хранилище состояния и recovery | P0 | draft |
-| [003](003-ipc-protocol.md) | IPC-протокол | P0 | draft |
+| [003](003-ipc-protocol.md) | IPC-протокол | P0 | accepted (v2) |
 | [004](004-resolver.md) | Resolver (парсинг и ссылки) | P0 | draft |
 | [005](005-download-engine.md) | Движок скачивания | P0 | draft |
 | [006](006-naming-and-filesystem.md) | Именование и файловая система | P1 | draft |

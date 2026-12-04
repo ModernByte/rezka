@@ -22,5 +22,7 @@ mod types;
 
 pub use error::ResolveError;
 pub use parser::{StreamEntry, parse_streams, parse_title_page};
-pub use resolver::{DEFAULT_BASE_URL, MirrorResolver, Resolver, RezkaHttpResolver};
+pub use resolver::{
+    DEFAULT_BASE_URL, DEFAULT_MIRRORS, MirrorResolver, Resolver, RezkaHttpResolver,
+};
 pub use types::{ResolveOpts, ResolvedFile, ResolvedTitle, ResolvedVoice, Selection};

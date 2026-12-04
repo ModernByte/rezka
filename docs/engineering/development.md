@@ -6,9 +6,10 @@
 ## Текущее состояние
 
 - Phase 0: домен, состояние, IPC, демон, конфиг — готовы.
-- Phase 1: поиск, resolver и pure-Rust downloader — готовы как библиотеки.
-- CLI: работают `daemon`, `ping`, `ls`, `config`, `doctor`; `add`, `search`,
-  `pause`/`resume`/`cancel`/`retry` — заглушки.
+- Phase 1: поиск, resolver и pure-Rust downloader — готовы как библиотеки;
+  демон умеет `add`/`get`, CLI — `add`/`status`.
+- CLI: работают `daemon`, `ping`, `ls`, `status`, `add`, `config`, `doctor`;
+  `search`, `pause`/`resume`/`cancel`/`retry` — заглушки.
 - TUI — заглушка, появится в Phase 2.
 - Phase 2.5: дистрибуция (PKGBUILD, подпись, собственный pacman-репозиторий) —
   запланирована, см. [distribution](../plans/distribution.md).
@@ -49,6 +50,8 @@ cargo build --release
 ./target/release/rezka daemon          # демон, foreground
 ./target/release/rezka ping            # во втором терминале
 ./target/release/rezka ls
+./target/release/rezka add <url>       # resolve + задача в очереди
+./target/release/rezka status <id>
 ./target/release/rezka doctor
 ```
 
@@ -56,7 +59,6 @@ cargo build --release
 
 ```bash
 rezka                       # TUI (основной интерфейс)
-rezka add <url>             # постановка задачи
 rezka search "<запрос>"     # поиск
 ```
 
