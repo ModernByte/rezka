@@ -8,8 +8,8 @@ use std::process::ExitCode;
 use clap::Parser;
 use rezka_core::{Config, ConfigError};
 use rezka_daemon::DaemonOptions;
-use rezka_ipc::{Client, Request};
-use serde_json::Value;
+use rezka_ipc::{AddParams, Client, Request};
+use serde_json::{Value, json};
 
 use cli::{Cli, Command, ConfigCmd, exit_code};
 
@@ -35,9 +35,29 @@ async fn main() -> ExitCode {
         }
         Command::Ping => client_ping(&socket).await,
         Command::Ls { status, json } => client_list(&socket, status.as_deref(), json).await,
+        Command::Status { id, json } => client_status(&socket, &id, json).await,
+        Command::Add {
+            url,
+            voice,
+            quality,
+            from,
+            to,
+            subtitles,
+            priority,
+            json,
+        } => {
+            let params = AddParams {
+                url,
+                voice,
+                quality,
+                from,
+                to,
+                priority: priority.into(),
+                subtitles,
+            };
+            client_add(&socket, params, json).await
+        }
         Command::Doctor { repair } => run_doctor(&socket, &config_path, repair),
-        Command::Status { .. } => not_implemented("status"),
-        Command::Add { .. } => not_implemented("add"),
         Command::Search { .. } => not_implemented("search"),
         Command::Pause { .. } => not_implemented("pause"),
         Command::Resume { .. } => not_implemented("resume"),
@@ -64,20 +84,53 @@ fn init_tracing() {
     let _ = tracing_subscriber::fmt().with_env_filter(filter).try_init();
 }
 
-async fn client_ping(socket: &Path) -> ExitCode {
-    let mut client = match Client::connect(socket).await {
-        Ok(client) => client,
-        Err(err) => {
-            eprintln!("rezka: демон недоступен ({}): {err}", socket.display());
-            return ExitCode::from(exit_code::DAEMON_UNAVAILABLE);
-        }
-    };
-
+/// Подключается к демону и выполняет рукопожатие.
+async fn connect_client(socket: &Path) -> Result<Client, ExitCode> {
+    let mut client = Client::connect(socket).await.map_err(|err| {
+        eprintln!("rezka: демон недоступен ({}): {err}", socket.display());
+        ExitCode::from(exit_code::DAEMON_UNAVAILABLE)
+    })?;
     if let Err(err) = client.hello("rezka-cli").await {
         eprintln!("rezka: {err}");
-        return ExitCode::from(exit_code::ERROR);
+        return Err(ExitCode::from(exit_code::ERROR));
     }
+    Ok(client)
+}
 
+/// Отправляет команду и возвращает результат, либо готовый код выхода.
+async fn call_json(client: &mut Client, cmd: &str, params: Value) -> Result<Value, ExitCode> {
+    let response = client
+        .call(Request::new(cmd, cmd, params))
+        .await
+        .map_err(|err| {
+            eprintln!("rezka: {err}");
+            ExitCode::from(exit_code::ERROR)
+        })?;
+    if response.ok {
+        return Ok(response.result.unwrap_or(Value::Null));
+    }
+    let Some(error) = response.error else {
+        eprintln!("rezka: неизвестная ошибка");
+        return Err(ExitCode::from(exit_code::ERROR));
+    };
+    eprintln!("rezka: {}: {}", error.code, error.message);
+    Err(ExitCode::from(exit_for_error(&error.code)))
+}
+
+/// Код возврата CLI по машинному коду ошибки демона (SPEC 008).
+fn exit_for_error(code: &str) -> u8 {
+    match code {
+        "bad_request" => exit_code::USAGE,
+        "not_found" => exit_code::NOT_FOUND,
+        _ => exit_code::ERROR,
+    }
+}
+
+async fn client_ping(socket: &Path) -> ExitCode {
+    let mut client = match connect_client(socket).await {
+        Ok(client) => client,
+        Err(code) => return code,
+    };
     match client.ping().await {
         Ok(()) => {
             println!("pong");
@@ -91,37 +144,15 @@ async fn client_ping(socket: &Path) -> ExitCode {
 }
 
 async fn client_list(socket: &Path, status: Option<&str>, json: bool) -> ExitCode {
-    let mut client = match Client::connect(socket).await {
+    let mut client = match connect_client(socket).await {
         Ok(client) => client,
-        Err(err) => {
-            eprintln!("rezka: демон недоступен ({}): {err}", socket.display());
-            return ExitCode::from(exit_code::DAEMON_UNAVAILABLE);
-        }
+        Err(code) => return code,
+    };
+    let result = match call_json(&mut client, "list", Value::Null).await {
+        Ok(result) => result,
+        Err(code) => return code,
     };
 
-    if let Err(err) = client.hello("rezka-cli").await {
-        eprintln!("rezka: {err}");
-        return ExitCode::from(exit_code::ERROR);
-    }
-
-    let response = match client.call(Request::new("ls", "list", Value::Null)).await {
-        Ok(response) => response,
-        Err(err) => {
-            eprintln!("rezka: {err}");
-            return ExitCode::from(exit_code::ERROR);
-        }
-    };
-
-    if !response.ok {
-        let message = response
-            .error
-            .map(|err| format!("{}: {}", err.code, err.message))
-            .unwrap_or_else(|| "неизвестная ошибка".to_string());
-        eprintln!("rezka: {message}");
-        return ExitCode::from(exit_code::ERROR);
-    }
-
-    let result = response.result.unwrap_or(Value::Null);
     let jobs: Vec<Value> = result["jobs"]
         .as_array()
         .cloned()
@@ -131,27 +162,180 @@ async fn client_list(socket: &Path, status: Option<&str>, json: bool) -> ExitCod
         .collect();
 
     if json {
-        match serde_json::to_string_pretty(&Value::Array(jobs)) {
-            Ok(text) => println!("{text}"),
-            Err(err) => {
-                eprintln!("rezka: {err}");
-                return ExitCode::from(exit_code::ERROR);
-            }
-        }
-    } else if jobs.is_empty() {
+        return print_json(&Value::Array(jobs));
+    }
+    if jobs.is_empty() {
         println!("нет задач");
-    } else {
-        for job in &jobs {
-            println!(
-                "{:<24} {:<12} {}",
-                job["id"].as_str().unwrap_or("?"),
-                job["status"].as_str().unwrap_or("?"),
-                job["title"].as_str().unwrap_or("")
-            );
+        return ExitCode::from(exit_code::OK);
+    }
+    for job in &jobs {
+        println!(
+            "{:<36}  {:<12}  {:>10}  {}",
+            job["id"].as_str().unwrap_or("?"),
+            job["status"].as_str().unwrap_or("?"),
+            job["quality"].as_str().unwrap_or("?"),
+            job["title"].as_str().unwrap_or("")
+        );
+    }
+    ExitCode::from(exit_code::OK)
+}
+
+async fn client_add(socket: &Path, params: AddParams, json: bool) -> ExitCode {
+    let mut client = match connect_client(socket).await {
+        Ok(client) => client,
+        Err(code) => return code,
+    };
+    let params = match serde_json::to_value(params) {
+        Ok(params) => params,
+        Err(err) => {
+            eprintln!("rezka: {err}");
+            return ExitCode::from(exit_code::ERROR);
         }
+    };
+    let result = match call_json(&mut client, "add", params).await {
+        Ok(result) => result,
+        Err(code) => return code,
+    };
+    let job = result.get("job").cloned().unwrap_or(Value::Null);
+    if json {
+        return print_json(&job);
     }
 
+    println!("добавлено: {}", job["id"].as_str().unwrap_or("?"));
+    println!("название: {}", title_with_year(&job));
+    if let Some(voice) = format_voice(&job["voice"]) {
+        println!("озвучка:  {voice}");
+    }
+    println!("качество: {}", job["quality"].as_str().unwrap_or("?"));
+    if let Some(range) = format_range(&job["episode_range"]) {
+        println!("диапазон: {range}");
+    }
     ExitCode::from(exit_code::OK)
+}
+
+async fn client_status(socket: &Path, id: &str, json: bool) -> ExitCode {
+    let mut client = match connect_client(socket).await {
+        Ok(client) => client,
+        Err(code) => return code,
+    };
+    let result = match call_json(&mut client, "get", json!({ "id": id })).await {
+        Ok(result) => result,
+        Err(code) => return code,
+    };
+    let job = result.get("job").cloned().unwrap_or(Value::Null);
+    if json {
+        return print_json(&job);
+    }
+    print_job(&job);
+    ExitCode::from(exit_code::OK)
+}
+
+fn print_json(value: &Value) -> ExitCode {
+    match serde_json::to_string_pretty(value) {
+        Ok(text) => {
+            println!("{text}");
+            ExitCode::from(exit_code::OK)
+        }
+        Err(err) => {
+            eprintln!("rezka: {err}");
+            ExitCode::from(exit_code::ERROR)
+        }
+    }
+}
+
+fn print_job(job: &Value) {
+    println!("id:       {}", job["id"].as_str().unwrap_or("?"));
+    println!("название: {}", title_with_year(job));
+    println!("тип:      {}", kind_label(job["kind"].as_str()));
+    println!("статус:   {}", job["status"].as_str().unwrap_or("?"));
+    if let Some(voice) = format_voice(&job["voice"]) {
+        println!("озвучка:  {voice}");
+    }
+    println!("качество: {}", job["quality"].as_str().unwrap_or("?"));
+    if let Some(range) = format_range(&job["episode_range"]) {
+        println!("диапазон: {range}");
+    }
+    if job["subtitles"].as_bool() == Some(true) {
+        println!("субтитры: да");
+    }
+    println!("прогресс: {}", format_progress(&job["progress"]));
+    if let Some(error) = job["error"].as_object() {
+        println!(
+            "ошибка:   {} — {}",
+            error["code"].as_str().unwrap_or("?"),
+            error["message"].as_str().unwrap_or("?")
+        );
+    }
+    println!("создано:  {}", job["created_at"].as_str().unwrap_or("?"));
+}
+
+fn title_with_year(job: &Value) -> String {
+    let title = job["title"].as_str().unwrap_or("?");
+    match job["year"].as_u64() {
+        Some(year) => format!("{title} ({year})"),
+        None => title.to_string(),
+    }
+}
+
+fn kind_label(kind: Option<&str>) -> &'static str {
+    match kind {
+        Some("movie") => "фильм",
+        Some("series") => "сериал",
+        _ => "неизвестно",
+    }
+}
+
+fn format_voice(voice: &Value) -> Option<String> {
+    let name = voice["name"].as_str()?;
+    let id = voice["id"].as_str().unwrap_or("?");
+    Some(format!("{name} ({id})"))
+}
+
+fn format_range(value: &Value) -> Option<String> {
+    let start = episode_label(value.get("from")?)?;
+    let end = match value.get("to")? {
+        Value::String(s) if s == "end_of_series" => "конец сериала".to_string(),
+        Value::Object(end) if end.contains_key("exact") => episode_label(end.get("exact")?)?,
+        Value::Object(end) if end.contains_key("end_of_season") => {
+            format!("конец сезона {}", end["end_of_season"])
+        }
+        _ => "?".to_string(),
+    };
+    Some(format!("{start} — {end}"))
+}
+
+fn episode_label(value: &Value) -> Option<String> {
+    let season = value["season"].as_u64()?;
+    let episode = value["episode"].as_u64()?;
+    Some(format!("S{season:02}E{episode:02}"))
+}
+
+fn format_progress(progress: &Value) -> String {
+    let downloaded = progress["downloaded_bytes"].as_u64().unwrap_or(0);
+    match progress["total_bytes"].as_u64() {
+        Some(total) if total > 0 => format!(
+            "{} / {} ({:.0}%)",
+            format_bytes(downloaded),
+            format_bytes(total),
+            downloaded as f64 / total as f64 * 100.0
+        ),
+        _ => format_bytes(downloaded),
+    }
+}
+
+fn format_bytes(bytes: u64) -> String {
+    const UNITS: [&str; 4] = ["B", "KiB", "MiB", "GiB"];
+    let mut value = bytes as f64;
+    let mut unit = 0;
+    while value >= 1024.0 && unit + 1 < UNITS.len() {
+        value /= 1024.0;
+        unit += 1;
+    }
+    if unit == 0 {
+        format!("{bytes} B")
+    } else {
+        format!("{value:.1} {}", UNITS[unit])
+    }
 }
 
 /// `rezka doctor` — базовая локальная диагностика (расширяется в Phase 1+).

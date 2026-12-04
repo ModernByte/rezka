@@ -76,8 +76,8 @@ pub trait Resolver: Send + Sync {
 7. Строка потоков Player.js: `[360p]url or mirror,[480p]url,…`; метка может
    содержать HTML (`[<span class="pjs-prem-quality">1080p Ultra…</span>]`),
    теги вырезаются; из зеркал через ` or ` берётся первый URL.
-8. Выбор качества: точное совпадение с `Selection::quality`, иначе лучшее по
-   `Quality::rank()`; отсутствие → `NoMatch` со списком доступных.
+8. Выбор качества: `Some(q)` — точное совпадение, иначе `NoMatch` со списком
+   доступных; `None` — лучшее по `Quality::rank()`.
 9. Диапазон серий: `EpisodeRange` (`Exact` / `EndOfSeason` / `EndOfSeries`),
    серии сортируются по `(season, episode)`; пустой результат → `NoMatch`.
 10. `probe_sizes`: для каждого файла `HEAD`; размер из `Content-Length`.
@@ -121,6 +121,13 @@ headless_fallback = false   # запрещён: обход защит не ре�
   выбора качества/диапазона, 5 тестов failover на локальных HTTP-серверах
   (503 → второе зеркало, Anubis → второе зеркало, 404 без failover).
   Внешняя сеть в тестах не используется.
+
+## Реализация (v0.19)
+
+- `rezka-resolver::DEFAULT_MIRRORS` — встроенный список зеркал, если
+  `config.resolver.mirrors` пуст (демон строит `MirrorResolver` из него).
+- Демон использует resolver в команде `add` (SPEC 003): `resolve` страницы,
+  выбор озвучки, probe одной серии и создание задачи.
 
 ## Критерии приёмки
 

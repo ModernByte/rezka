@@ -11,6 +11,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
+use async_trait::async_trait;
 use futures_util::{SinkExt, StreamExt};
 use serde_json::json;
 use tokio::net::{UnixListener, UnixStream};
@@ -42,17 +43,23 @@ pub enum ServerError {
 }
 
 /// Обработчик команд, которые не обрабатываются сервером напрямую.
+///
+/// Асинхронный, потому что команды вроде `add` ходят в сеть (resolve) и в
+/// хранилище. См. ADR-0014.
+#[async_trait]
 pub trait Handler: Send + Sync + 'static {
     /// Обрабатывает запрос и возвращает ответ.
-    fn handle(&self, request: Request) -> Response;
+    async fn handle(&self, request: Request) -> Response;
 }
 
-impl<F> Handler for F
+#[async_trait]
+impl<F, Fut> Handler for F
 where
-    F: Fn(Request) -> Response + Send + Sync + 'static,
+    F: Fn(Request) -> Fut + Send + Sync + 'static,
+    Fut: Future<Output = Response> + Send,
 {
-    fn handle(&self, request: Request) -> Response {
-        self(request)
+    async fn handle(&self, request: Request) -> Response {
+        self(request).await
     }
 }
 
@@ -172,7 +179,7 @@ async fn serve_connection<H: Handler>(
         }
 
         let response = match serde_json::from_str::<Request>(&line) {
-            Ok(request) => dispatch(request, handler.as_ref(), &capabilities),
+            Ok(request) => dispatch(request, handler.as_ref(), &capabilities).await,
             Err(err) => Response::err(
                 "",
                 ErrorBody::new(
@@ -192,14 +199,14 @@ async fn serve_connection<H: Handler>(
     Ok(())
 }
 
-fn dispatch<H: Handler>(request: Request, handler: &H, capabilities: &[String]) -> Response {
+async fn dispatch<H: Handler>(request: Request, handler: &H, capabilities: &[String]) -> Response {
     if request.cmd == "hello" {
         return handle_hello(request, capabilities);
     }
     if request.cmd == "ping" {
         return Response::ok(request.id, json!({ "pong": true }));
     }
-    handler.handle(request)
+    handler.handle(request).await
 }
 
 fn handle_hello(request: Request, capabilities: &[String]) -> Response {
@@ -266,7 +273,7 @@ mod tests {
     #[tokio::test]
     async fn ping_over_socket_and_cleanup() {
         let (_dir, path) = socket_path();
-        let handler = Arc::new(|req: Request| Response::ok(req.id, json!({})));
+        let handler = Arc::new(|req: Request| async move { Response::ok(req.id, json!({})) });
         let server = Server::bind(&path).await.unwrap();
         let (tx, rx) = oneshot::channel::<()>();
         let task = tokio::spawn(async move {
@@ -290,7 +297,7 @@ mod tests {
     #[tokio::test]
     async fn hello_reports_protocol_and_capabilities() {
         let (_dir, path) = socket_path();
-        let handler = Arc::new(|req: Request| Response::ok(req.id, json!({})));
+        let handler = Arc::new(|req: Request| async move { Response::ok(req.id, json!({})) });
         let server = Server::bind(&path)
             .await
             .unwrap()
@@ -307,7 +314,7 @@ mod tests {
         let mut framed = connect(&path).await;
         let (response, result) = ask(
             &mut framed,
-            r#"{"id":"h","cmd":"hello","params":{"protocol_version":1,"client":"test"}}"#,
+            r#"{"id":"h","cmd":"hello","params":{"protocol_version":2,"client":"test"}}"#,
         )
         .await;
         assert!(response.ok);
@@ -322,7 +329,7 @@ mod tests {
     #[tokio::test]
     async fn hello_rejects_unsupported_version() {
         let (_dir, path) = socket_path();
-        let handler = Arc::new(|req: Request| Response::ok(req.id, json!({})));
+        let handler = Arc::new(|req: Request| async move { Response::ok(req.id, json!({})) });
         let server = Server::bind(&path).await.unwrap();
         let (tx, rx) = oneshot::channel::<()>();
         let task = tokio::spawn(async move {
@@ -352,7 +359,10 @@ mod tests {
     #[tokio::test]
     async fn unknown_command_is_delegated_to_handler() {
         let (_dir, path) = socket_path();
-        let handler = Arc::new(|req: Request| Response::ok(req.id, json!({ "handled": req.cmd })));
+        let handler =
+            Arc::new(
+                |req: Request| async move { Response::ok(req.id, json!({ "handled": req.cmd })) },
+            );
         let server = Server::bind(&path).await.unwrap();
         let (tx, rx) = oneshot::channel::<()>();
         let task = tokio::spawn(async move {
@@ -375,7 +385,7 @@ mod tests {
     #[tokio::test]
     async fn invalid_json_returns_bad_request() {
         let (_dir, path) = socket_path();
-        let handler = Arc::new(|req: Request| Response::ok(req.id, json!({})));
+        let handler = Arc::new(|req: Request| async move { Response::ok(req.id, json!({})) });
         let server = Server::bind(&path).await.unwrap();
         let (tx, rx) = oneshot::channel::<()>();
         let task = tokio::spawn(async move {

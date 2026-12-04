@@ -36,5 +36,8 @@ pub use status::{ArtifactStatus, ArtifactTransitionError, JobStatus, JobTransiti
 pub use store::{
     CURRENT_SCHEMA_VERSION, RecoveryPolicy, RecoveryReport, Store, StoreError, StoredEvent,
 };
-pub use title::{Episode, EpisodeRange, EpisodeRef, RangeEnd, RangeError, Season, Title, Voice};
+pub use title::{
+    Episode, EpisodeParseError, EpisodeRange, EpisodeRef, RangeEnd, RangeError, RangeParseError,
+    Season, Title, Voice,
+};
 pub use value::{Category, Priority, Quality, Source, TitleKind};

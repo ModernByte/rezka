@@ -6,7 +6,10 @@ use serde_json::Value;
 use rezka_core::Priority;
 
 /// Версия протокола. Поднимается при несовместимых изменениях.
-pub const PROTOCOL_VERSION: u32 = 1;
+///
+/// v2: `add` принимает `from`/`to` вместо строки `episodes`; добавлена команда
+/// `get`; обработчик команд стал асинхронным (resolve внутри демона).
+pub const PROTOCOL_VERSION: u32 = 2;
 
 /// Входящий запрос от клиента.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -163,21 +166,31 @@ pub struct HelloResult {
 pub struct AddParams {
     /// URL тайтла.
     pub url: String,
-    /// Озвучка.
+    /// Озвучка: идентификатор или название.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub voice: Option<String>,
-    /// Качество.
+    /// Качество (`1080`, `1080p`, `1080 Ultra`, custom).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub quality: Option<String>,
-    /// Диапазон серий.
+    /// Начало диапазона серий (`S01E01`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub episodes: Option<String>,
+    pub from: Option<String>,
+    /// Конец диапазона (`end` или `S02E05`); без `from` не используется.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub to: Option<String>,
     /// Приоритет.
     #[serde(default)]
     pub priority: Priority,
     /// Скачивать ли субтитры.
     #[serde(default)]
     pub subtitles: bool,
+}
+
+/// Параметры команды `get` (детали задачи).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GetParams {
+    /// Идентификатор задачи.
+    pub id: String,
 }
 
 #[cfg(test)]
@@ -235,6 +248,32 @@ mod tests {
         assert_eq!(params.priority, Priority::Normal);
         assert!(!params.subtitles);
         assert!(params.voice.is_none());
+        assert!(params.from.is_none());
+        assert!(params.to.is_none());
+    }
+
+    #[test]
+    fn add_params_range_roundtrip() {
+        let params = AddParams {
+            url: "https://rezka.ag/series/x".into(),
+            voice: Some("LostFilm".into()),
+            quality: Some("1080".into()),
+            from: Some("S01E01".into()),
+            to: Some("end".into()),
+            priority: Priority::High,
+            subtitles: true,
+        };
+        let json = serde_json::to_string(&params).unwrap();
+        assert!(json.contains(r#""from":"S01E01""#));
+        assert!(!json.contains("episodes"));
+        let back: AddParams = serde_json::from_str(&json).unwrap();
+        assert_eq!(params, back);
+    }
+
+    #[test]
+    fn get_params_parse() {
+        let params: GetParams = serde_json::from_str(r#"{"id":"job-1"}"#).unwrap();
+        assert_eq!(params.id, "job-1");
     }
 
     #[test]

@@ -2,7 +2,8 @@
 
 use std::path::{Path, PathBuf};
 
-use clap::{Parser, Subcommand};
+use clap::{Parser, Subcommand, ValueEnum};
+use rezka_core::Priority;
 
 /// Коды возврата CLI (SPEC 008).
 ///
@@ -13,7 +14,7 @@ pub mod exit_code {
     pub const OK: u8 = 0;
     /// Общая ошибка.
     pub const ERROR: u8 = 1;
-    /// Неверные аргументы (обычно обрабатывает clap).
+    /// Неверные аргументы (clap или демон отверг параметры).
     pub const USAGE: u8 = 2;
     /// Демон недоступен.
     pub const DAEMON_UNAVAILABLE: u8 = 3;
@@ -96,6 +97,12 @@ pub enum Command {
         /// Скачивать субтитры.
         #[arg(long)]
         subtitles: bool,
+        /// Приоритет задачи.
+        #[arg(long, value_enum, default_value = "normal")]
+        priority: PriorityArg,
+        /// Машиночитаемый вывод.
+        #[arg(long)]
+        json: bool,
     },
     /// Поиск тайтлов.
     Search {
@@ -151,6 +158,27 @@ pub enum Command {
     },
     /// Запустить TUI (по умолчанию).
     Tui,
+}
+
+/// Приоритет задачи в CLI.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum PriorityArg {
+    /// Низкий.
+    Low,
+    /// Обычный.
+    Normal,
+    /// Высокий.
+    High,
+}
+
+impl From<PriorityArg> for Priority {
+    fn from(value: PriorityArg) -> Self {
+        match value {
+            PriorityArg::Low => Priority::Low,
+            PriorityArg::Normal => Priority::Normal,
+            PriorityArg::High => Priority::High,
+        }
+    }
 }
 
 /// Подкоманды `rezka config`.
@@ -248,10 +276,51 @@ mod tests {
         ])
         .unwrap();
         match cli.command {
-            Some(Command::Add { url, from, to, .. }) => {
+            Some(Command::Add {
+                url,
+                from,
+                to,
+                priority,
+                json,
+                ..
+            }) => {
                 assert_eq!(url, "https://rezka.ag/x");
                 assert_eq!(from.as_deref(), Some("S01E01"));
                 assert_eq!(to.as_deref(), Some("end"));
+                assert_eq!(priority, PriorityArg::Normal);
+                assert!(!json);
+            }
+            other => panic!("unexpected: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn parse_add_priority_and_json() {
+        let cli = Cli::try_parse_from([
+            "rezka",
+            "add",
+            "https://rezka.ag/x",
+            "--priority",
+            "high",
+            "--json",
+        ])
+        .unwrap();
+        match cli.command {
+            Some(Command::Add { priority, json, .. }) => {
+                assert_eq!(Priority::from(priority), Priority::High);
+                assert!(json);
+            }
+            other => panic!("unexpected: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn parse_status() {
+        let cli = Cli::try_parse_from(["rezka", "status", "job-1", "--json"]).unwrap();
+        match cli.command {
+            Some(Command::Status { id, json }) => {
+                assert_eq!(id, "job-1");
+                assert!(json);
             }
             other => panic!("unexpected: {other:?}"),
         }

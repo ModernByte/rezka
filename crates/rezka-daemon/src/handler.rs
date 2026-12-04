@@ -1,0 +1,832 @@
+//! Обработчик IPC-команд демона: очередь, задачи и resolve (SPEC 003/004/008).
+
+use std::sync::{Arc, Mutex};
+
+use async_trait::async_trait;
+use rezka_core::{
+    DomainEvent, DownloadJob, EpisodeRange, JobId, RangeEnd, Source, Store, TitleKind, VoiceId,
+};
+use rezka_ipc::{AddParams, ErrorBody, ErrorCode, GetParams, Handler, Request, Response};
+use rezka_resolver::{
+    ResolveError, ResolveOpts, ResolvedTitle, ResolvedVoice, Resolver, Selection,
+};
+use serde_json::{Value, json};
+use url::Url;
+
+/// Обработчик команд демона.
+pub struct DaemonHandler {
+    store: Arc<Mutex<Store>>,
+    resolver: Arc<dyn Resolver>,
+}
+
+impl DaemonHandler {
+    /// Создаёт обработчик вокруг хранилища и резолвера.
+    pub fn new(store: Store, resolver: Arc<dyn Resolver>) -> Self {
+        Self {
+            store: Arc::new(Mutex::new(store)),
+            resolver,
+        }
+    }
+
+    fn list(&self, request: Request) -> Response {
+        let store = match self.store.lock() {
+            Ok(store) => store,
+            Err(_) => return internal_error(request.id),
+        };
+        match store.load_jobs() {
+            Ok(jobs) => {
+                let items: Vec<_> = jobs.iter().map(job_summary).collect();
+                Response::ok(request.id, json!({ "jobs": items }))
+            }
+            Err(err) => {
+                tracing::error!(error = %err, "не удалось загрузить задачи");
+                internal_error(request.id)
+            }
+        }
+    }
+
+    fn get(&self, request: Request) -> Response {
+        let params: GetParams = match serde_json::from_value(request.params) {
+            Ok(params) => params,
+            Err(err) => {
+                return bad_request(request.id, format!("некорректные параметры get: {err}"));
+            }
+        };
+        let id = params.id;
+        let store = match self.store.lock() {
+            Ok(store) => store,
+            Err(_) => return internal_error(request.id),
+        };
+        match store.get_job(&JobId::new(id.clone())) {
+            Ok(Some(job)) => Response::ok(request.id, json!({ "job": job_detail(&job) })),
+            Ok(None) => not_found(request.id, format!("задача не найдена: {id}")),
+            Err(err) => {
+                tracing::error!(error = %err, job = %id, "не удалось прочитать задачу");
+                internal_error(request.id)
+            }
+        }
+    }
+
+    /// `add`: resolve страницы, проверка выбора и создание задачи в очереди.
+    async fn add(&self, request: Request) -> Response {
+        let params: AddParams = match serde_json::from_value(request.params) {
+            Ok(params) => params,
+            Err(err) => {
+                return bad_request(request.id, format!("некорректные параметры add: {err}"));
+            }
+        };
+
+        let resolved = match self
+            .resolver
+            .resolve(&params.url, &ResolveOpts::default())
+            .await
+        {
+            Ok(title) => title,
+            Err(err) => return resolve_error(request.id, err),
+        };
+
+        let voice = match select_voice(&resolved, params.voice.as_deref()) {
+            Ok(voice) => voice,
+            Err(err) => return err.into_response(request.id),
+        };
+
+        let range = match EpisodeRange::parse(params.from.as_deref(), params.to.as_deref()) {
+            Ok(range) => range,
+            Err(err) => return bad_request(request.id, err.to_string()),
+        };
+        if range.is_some() && resolved.kind != TitleKind::Series {
+            return bad_request(
+                request.id,
+                "диапазон серий (--from/--to) применим только к сериалам".to_string(),
+            );
+        }
+
+        let probe_range = match probe_range(&resolved, range) {
+            Ok(range) => range,
+            Err(err) => return resolve_error(request.id, err),
+        };
+        let quality = params.quality.as_deref().map(rezka_core::Quality::parse);
+        let selection = Selection {
+            voice_id: Some(voice.id.clone()),
+            quality,
+            range: probe_range,
+        };
+        let files = match self
+            .resolver
+            .resolve_files(&resolved, &selection, &ResolveOpts::default())
+            .await
+        {
+            Ok(files) => files,
+            Err(err) => return resolve_error(request.id, err),
+        };
+        let Some(file) = files.first() else {
+            return resolve_error(
+                request.id,
+                ResolveError::NoMatch("сайт не вернул ни одного файла".into()),
+            );
+        };
+
+        let mut job = DownloadJob::new(
+            JobId::new(uuid::Uuid::new_v4().to_string()),
+            resolved.to_title(source_for(&resolved.url)),
+            voice.id.clone(),
+            file.quality.clone(),
+        );
+        job.episode_range = range;
+        job.download_subtitles = params.subtitles;
+        job.priority = params.priority;
+
+        let event = DomainEvent::JobCreated {
+            job_id: job.id.clone(),
+            title: job.title.title.clone(),
+        };
+        let saved = match self.store.lock() {
+            Ok(store) => store.persist(&job, std::slice::from_ref(&event)),
+            Err(_) => return internal_error(request.id),
+        };
+        if let Err(err) = saved {
+            tracing::error!(error = %err, job = %job.id, "не удалось сохранить задачу");
+            return internal_error(request.id);
+        }
+
+        tracing::info!(job = %job.id, title = %job.title.title, "задача добавлена");
+        Response::ok(request.id, json!({ "job": job_detail(&job) }))
+    }
+
+    fn doctor(&self, request: Request) -> Response {
+        let jobs = match self.store.lock() {
+            Ok(store) => store.load_jobs().map(|jobs| jobs.len()).unwrap_or(0),
+            Err(_) => return internal_error(request.id),
+        };
+        Response::ok(
+            request.id,
+            json!({
+                "version": env!("CARGO_PKG_VERSION"),
+                "os": std::env::consts::OS,
+                "arch": std::env::consts::ARCH,
+                "jobs": jobs,
+            }),
+        )
+    }
+}
+
+#[async_trait]
+impl Handler for DaemonHandler {
+    async fn handle(&self, request: Request) -> Response {
+        let cmd = request.cmd.clone();
+        match cmd.as_str() {
+            "list" => self.list(request),
+            "get" => self.get(request),
+            "add" => self.add(request).await,
+            "doctor" => self.doctor(request),
+            _ => Response::err(
+                request.id,
+                ErrorBody::new(
+                    ErrorCode::BadRequest,
+                    format!("неизвестная команда: {cmd}"),
+                    false,
+                ),
+            ),
+        }
+    }
+}
+
+/// Ошибка выбора озвучки.
+#[derive(Debug, PartialEq, Eq)]
+enum VoiceError {
+    /// Озвучка не найдена.
+    NotFound(String),
+    /// Под запрос подходит несколько озвучек.
+    Ambiguous(Vec<String>),
+}
+
+impl VoiceError {
+    fn into_response(self, id: String) -> Response {
+        match self {
+            VoiceError::NotFound(message) => not_found(id, message),
+            VoiceError::Ambiguous(names) => bad_request(
+                id,
+                format!(
+                    "озвучка неоднозначна, уточните название: {}",
+                    names.join(", ")
+                ),
+            ),
+        }
+    }
+}
+
+/// Находит озвучку по id, точному названию или подстроке (без регистра).
+fn select_voice<'a>(
+    title: &'a ResolvedTitle,
+    query: Option<&str>,
+) -> Result<&'a ResolvedVoice, VoiceError> {
+    let Some(query) = query.map(str::trim).filter(|query| !query.is_empty()) else {
+        return title
+            .default_voice()
+            .ok_or_else(|| VoiceError::NotFound("у тайтла нет доступных озвучек".to_string()));
+    };
+
+    if let Some(voice) = title.voice(&VoiceId::new(query)) {
+        return Ok(voice);
+    }
+
+    let needle = query.to_lowercase();
+    let matches: Vec<&ResolvedVoice> = title
+        .voices
+        .iter()
+        .filter(|voice| voice.name.to_lowercase().contains(&needle))
+        .collect();
+    match matches.as_slice() {
+        [voice] => Ok(voice),
+        [] => Err(VoiceError::NotFound(format!(
+            "озвучка «{query}» не найдена; доступны: {}",
+            available_voices(title)
+        ))),
+        _ => Err(VoiceError::Ambiguous(
+            matches.iter().map(|voice| voice.name.clone()).collect(),
+        )),
+    }
+}
+
+fn available_voices(title: &ResolvedTitle) -> String {
+    if title.voices.is_empty() {
+        return "нет".to_string();
+    }
+    title
+        .voices
+        .iter()
+        .map(|voice| format!("{} ({})", voice.name, voice.id))
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+/// Сужает выбор до одной серии, чтобы проверить качество и наличие потока.
+fn probe_range(
+    title: &ResolvedTitle,
+    range: Option<EpisodeRange>,
+) -> Result<Option<EpisodeRange>, ResolveError> {
+    if title.kind != TitleKind::Series {
+        return Ok(None);
+    }
+    let episode = match range {
+        Some(range) => range.from,
+        None => first_episode(title)
+            .ok_or_else(|| ResolveError::NoMatch("у сериала нет доступных серий".into()))?,
+    };
+    Ok(Some(
+        EpisodeRange::new(episode, RangeEnd::Exact(episode)).map_err(|_| ResolveError::Internal)?,
+    ))
+}
+
+fn first_episode(title: &ResolvedTitle) -> Option<rezka_core::EpisodeRef> {
+    title
+        .seasons
+        .iter()
+        .flat_map(|season| {
+            season
+                .episodes
+                .iter()
+                .map(move |episode| rezka_core::EpisodeRef::new(season.number, episode.number))
+        })
+        .min()
+}
+
+fn source_for(url: &str) -> Source {
+    match Url::parse(url).ok().and_then(|url| {
+        url.host_str()
+            .map(|host| host.trim_start_matches("www.").to_string())
+    }) {
+        Some(host) if host != "rezka.ag" => Source::Mirror(host),
+        _ => Source::Rezka,
+    }
+}
+
+fn job_summary(job: &DownloadJob) -> Value {
+    json!({
+        "id": job.id.as_str(),
+        "title": job.title.title,
+        "status": job.status.as_str(),
+        "priority": job.priority.as_i32(),
+        "progress": job.progress_fraction(),
+        "quality": job.selected_quality.label(),
+    })
+}
+
+fn job_detail(job: &DownloadJob) -> Value {
+    json!({
+        "id": job.id.as_str(),
+        "title": job.title.title,
+        "original_title": job.title.original_title,
+        "year": job.title.year,
+        "kind": match job.title.kind {
+            TitleKind::Movie => "movie",
+            TitleKind::Series => "series",
+        },
+        "status": job.status.as_str(),
+        "priority": job.priority.as_i32(),
+        "voice": {
+            "id": job.selected_voice.as_str(),
+            "name": job.title.voice(&job.selected_voice).map(|voice| voice.name.as_str()),
+        },
+        "quality": job.selected_quality.label(),
+        "episode_range": job.episode_range.as_ref().map(episode_range_json),
+        "subtitles": job.download_subtitles,
+        "progress": {
+            "downloaded_bytes": job.progress.downloaded_bytes,
+            "total_bytes": job.progress.total_bytes,
+            "fraction": job.progress_fraction(),
+        },
+        "error": job.error.as_ref().map(|error| json!({
+            "code": error.code,
+            "message": error.message,
+            "category": error.category,
+            "retryable": error.retryable,
+        })),
+        "created_at": job.created_at.to_rfc3339(),
+        "updated_at": job.updated_at.to_rfc3339(),
+        "artifacts": job.artifacts.len(),
+    })
+}
+
+fn episode_range_json(range: &EpisodeRange) -> Value {
+    json!({
+        "from": {
+            "season": range.from.season,
+            "episode": range.from.episode,
+        },
+        "to": match range.to {
+            RangeEnd::Exact(end) => json!({ "exact": { "season": end.season, "episode": end.episode } }),
+            RangeEnd::EndOfSeason(season) => json!({ "end_of_season": season }),
+            RangeEnd::EndOfSeries => json!("end_of_series"),
+        },
+    })
+}
+
+fn resolve_error(id: String, err: ResolveError) -> Response {
+    let (code, retryable) = match &err {
+        ResolveError::NoMatch(_) => (ErrorCode::NotFound, false),
+        ResolveError::Permanent(_) | ResolveError::Parse(_) => (ErrorCode::ResolverFailed, false),
+        ResolveError::Transient(_) | ResolveError::Challenge(_) => {
+            (ErrorCode::ResolverFailed, true)
+        }
+        ResolveError::Internal => (ErrorCode::Internal, true),
+    };
+    Response::err(id, ErrorBody::new(code, err.to_string(), retryable))
+}
+
+fn bad_request(id: String, message: String) -> Response {
+    Response::err(id, ErrorBody::new(ErrorCode::BadRequest, message, false))
+}
+
+fn not_found(id: String, message: String) -> Response {
+    Response::err(id, ErrorBody::new(ErrorCode::NotFound, message, false))
+}
+
+fn internal_error(id: String) -> Response {
+    Response::err(
+        id,
+        ErrorBody::new(ErrorCode::Internal, "внутренняя ошибка демона", true),
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rezka_core::{Episode, EpisodeRef, Priority, Quality, Season};
+    use rezka_resolver::ResolvedFile;
+    use serde_json::json;
+    use std::sync::Mutex as StdMutex;
+
+    struct FakeResolver {
+        title: Option<ResolvedTitle>,
+        available: Vec<Quality>,
+        last_url: StdMutex<Option<String>>,
+        last_selection: StdMutex<Option<Selection>>,
+    }
+
+    impl FakeResolver {
+        fn new(title: ResolvedTitle) -> Self {
+            Self {
+                title: Some(title),
+                available: vec![Quality::Q360, Quality::Q720, Quality::Q1080],
+                last_url: StdMutex::new(None),
+                last_selection: StdMutex::new(None),
+            }
+        }
+
+        fn offline() -> Self {
+            Self {
+                title: None,
+                available: Vec::new(),
+                last_url: StdMutex::new(None),
+                last_selection: StdMutex::new(None),
+            }
+        }
+
+        fn selection(&self) -> Option<Selection> {
+            self.last_selection.lock().unwrap().clone()
+        }
+    }
+
+    #[async_trait]
+    impl Resolver for FakeResolver {
+        async fn resolve(
+            &self,
+            url: &str,
+            _opts: &ResolveOpts,
+        ) -> Result<ResolvedTitle, ResolveError> {
+            *self.last_url.lock().unwrap() = Some(url.to_string());
+            self.title
+                .clone()
+                .ok_or_else(|| ResolveError::Transient("offline".into()))
+        }
+
+        async fn resolve_files(
+            &self,
+            _title: &ResolvedTitle,
+            selection: &Selection,
+            _opts: &ResolveOpts,
+        ) -> Result<Vec<ResolvedFile>, ResolveError> {
+            *self.last_selection.lock().unwrap() = Some(selection.clone());
+            let quality = match &selection.quality {
+                Some(wanted) if self.available.contains(wanted) => wanted.clone(),
+                Some(wanted) => {
+                    return Err(ResolveError::NoMatch(format!(
+                        "качество {} не найдено",
+                        wanted.label()
+                    )));
+                }
+                None => self
+                    .available
+                    .iter()
+                    .max_by_key(|quality| quality.rank())
+                    .cloned()
+                    .unwrap_or(Quality::Q1080),
+            };
+            Ok(vec![ResolvedFile {
+                url: "https://static.example/video.mp4".into(),
+                quality,
+                voice_id: selection
+                    .voice_id
+                    .clone()
+                    .unwrap_or_else(|| VoiceId::new("unknown")),
+                episode: selection.range.map(|range| range.from),
+                size_bytes: Some(1234),
+            }])
+        }
+    }
+
+    fn handler_with(title: ResolvedTitle) -> (DaemonHandler, Arc<FakeResolver>) {
+        let resolver = Arc::new(FakeResolver::new(title));
+        let store = Store::open_in_memory().unwrap();
+        (DaemonHandler::new(store, resolver.clone()), resolver)
+    }
+
+    fn handler_offline() -> DaemonHandler {
+        let resolver = Arc::new(FakeResolver::offline());
+        let store = Store::open_in_memory().unwrap();
+        DaemonHandler::new(store, resolver)
+    }
+
+    fn voice(id: &str, name: &str, is_default: bool) -> ResolvedVoice {
+        ResolvedVoice {
+            id: VoiceId::new(id),
+            name: name.into(),
+            director: false,
+            camrip: false,
+            ads: false,
+            is_default,
+        }
+    }
+
+    fn movie_title() -> ResolvedTitle {
+        ResolvedTitle {
+            url: "https://rezka.ag/films/fiction/981-matrica-1999.html".into(),
+            item_id: "981".into(),
+            kind: TitleKind::Movie,
+            title: "Матрица".into(),
+            original_title: Some("The Matrix".into()),
+            year: Some(1999),
+            poster_url: None,
+            description: None,
+            voices: vec![voice("3", "LostFilm", true), voice("9", "Дубляж", false)],
+            seasons: Vec::new(),
+        }
+    }
+
+    fn series_title() -> ResolvedTitle {
+        ResolvedTitle {
+            url: "https://rezka.ag/series/drama/28486-luis-migel.html".into(),
+            item_id: "28486".into(),
+            kind: TitleKind::Series,
+            title: "Луис Мигель".into(),
+            original_title: None,
+            year: Some(2018),
+            poster_url: None,
+            description: None,
+            voices: vec![voice("3", "LostFilm", true)],
+            seasons: vec![
+                Season {
+                    number: 1,
+                    episodes: (1..=3)
+                        .map(|number| Episode {
+                            season: 1,
+                            number,
+                            title: None,
+                        })
+                        .collect(),
+                },
+                Season {
+                    number: 2,
+                    episodes: (1..=2)
+                        .map(|number| Episode {
+                            season: 2,
+                            number,
+                            title: None,
+                        })
+                        .collect(),
+                },
+            ],
+        }
+    }
+
+    async fn call(handler: &DaemonHandler, cmd: &str, params: Value) -> Response {
+        handler.handle(Request::new("r1", cmd, params)).await
+    }
+
+    fn ok_job(response: Response) -> Value {
+        assert!(response.ok, "ошибка: {:?}", response.error);
+        response.result.unwrap()["job"].clone()
+    }
+
+    #[tokio::test]
+    async fn add_movie_creates_pending_job_with_defaults() {
+        let (handler, resolver) = handler_with(movie_title());
+        let job = ok_job(
+            call(
+                &handler,
+                "add",
+                json!({ "url": "https://rezka.ag/films/x" }),
+            )
+            .await,
+        );
+
+        assert_eq!(job["kind"], "movie");
+        assert_eq!(job["status"], "pending");
+        assert_eq!(job["quality"], "1080p");
+        assert_eq!(job["voice"]["name"], "LostFilm");
+        assert_eq!(job["episode_range"], Value::Null);
+        let id = job["id"].as_str().unwrap();
+        assert!(
+            uuid::Uuid::parse_str(id).is_ok(),
+            "id должен быть UUID: {id}"
+        );
+        assert_eq!(
+            resolver.last_url.lock().unwrap().as_deref(),
+            Some("https://rezka.ag/films/x")
+        );
+        assert!(resolver.selection().unwrap().range.is_none());
+    }
+
+    #[tokio::test]
+    async fn add_is_visible_through_get_and_list() {
+        let (handler, _resolver) = handler_with(movie_title());
+        let job = ok_job(
+            call(
+                &handler,
+                "add",
+                json!({ "url": "https://rezka.ag/films/x" }),
+            )
+            .await,
+        );
+        let id = job["id"].as_str().unwrap();
+
+        let fetched = ok_job(call(&handler, "get", json!({ "id": id })).await);
+        assert_eq!(fetched, job);
+
+        let response = call(&handler, "list", Value::Null).await;
+        assert!(response.ok);
+        let jobs = response.result.unwrap()["jobs"]
+            .as_array()
+            .cloned()
+            .unwrap();
+        assert_eq!(jobs.len(), 1);
+        assert_eq!(jobs[0]["id"], id);
+        assert_eq!(jobs[0]["title"], "Матрица");
+    }
+
+    #[tokio::test]
+    async fn add_series_probes_first_episode_by_default() {
+        let (handler, resolver) = handler_with(series_title());
+        let job = ok_job(
+            call(
+                &handler,
+                "add",
+                json!({ "url": "https://rezka.ag/series/x" }),
+            )
+            .await,
+        );
+
+        assert_eq!(job["kind"], "series");
+        assert_eq!(job["episode_range"], Value::Null);
+        assert_eq!(job["quality"], "1080p");
+        let selection = resolver.selection().unwrap();
+        assert_eq!(
+            selection.range.unwrap().from,
+            EpisodeRef::new(1, 1),
+            "probe должен идти по первой серии"
+        );
+    }
+
+    #[tokio::test]
+    async fn add_series_with_range_voice_and_quality() {
+        let (handler, resolver) = handler_with(series_title());
+        let job = ok_job(
+            call(
+                &handler,
+                "add",
+                json!({
+                    "url": "https://rezka.ag/series/x",
+                    "voice": "LostFilm",
+                    "quality": "720",
+                    "from": "S01E02",
+                    "to": "S02E01",
+                    "priority": "high",
+                    "subtitles": true,
+                }),
+            )
+            .await,
+        );
+
+        assert_eq!(job["quality"], "720p");
+        assert_eq!(job["voice"]["id"], "3");
+        assert_eq!(job["episode_range"]["from"]["episode"], 2);
+        assert_eq!(job["episode_range"]["to"]["exact"]["season"], 2);
+        assert_eq!(job["priority"], Priority::High.as_i32());
+        assert_eq!(job["subtitles"], true);
+
+        let selection = resolver.selection().unwrap();
+        assert_eq!(selection.range.unwrap().from, EpisodeRef::new(1, 2));
+        assert_eq!(selection.quality, Some(Quality::Q720));
+    }
+
+    #[tokio::test]
+    async fn add_voice_by_id() {
+        let (handler, _resolver) = handler_with(movie_title());
+        let job = ok_job(
+            call(
+                &handler,
+                "add",
+                json!({ "url": "https://rezka.ag/films/x", "voice": "9" }),
+            )
+            .await,
+        );
+        assert_eq!(job["voice"]["name"], "Дубляж");
+    }
+
+    #[tokio::test]
+    async fn add_unknown_voice_is_not_found() {
+        let (handler, _resolver) = handler_with(movie_title());
+        let response = call(
+            &handler,
+            "add",
+            json!({ "url": "https://rezka.ag/films/x", "voice": "Кубик в кубе" }),
+        )
+        .await;
+        assert!(!response.ok);
+        let error = response.error.unwrap();
+        assert_eq!(error.code, "not_found");
+        assert!(error.message.contains("LostFilm"));
+    }
+
+    #[tokio::test]
+    async fn add_ambiguous_voice_is_bad_request() {
+        let mut title = movie_title();
+        title.voices = vec![voice("1", "Дубляж", true), voice("2", "Дубляж RHS", false)];
+        let (handler, _resolver) = handler_with(title);
+        let response = call(
+            &handler,
+            "add",
+            json!({ "url": "https://rezka.ag/films/x", "voice": "дубляж" }),
+        )
+        .await;
+        assert!(!response.ok);
+        let error = response.error.unwrap();
+        assert_eq!(error.code, "bad_request");
+        assert!(error.message.contains("неоднозначна"));
+    }
+
+    #[tokio::test]
+    async fn add_missing_quality_is_not_found() {
+        let (handler, _resolver) = handler_with(movie_title());
+        let response = call(
+            &handler,
+            "add",
+            json!({ "url": "https://rezka.ag/films/x", "quality": "2160" }),
+        )
+        .await;
+        assert!(!response.ok);
+        assert_eq!(response.error.unwrap().code, "not_found");
+    }
+
+    #[tokio::test]
+    async fn add_rejects_range_for_movie() {
+        let (handler, _resolver) = handler_with(movie_title());
+        let response = call(
+            &handler,
+            "add",
+            json!({ "url": "https://rezka.ag/films/x", "from": "S01E01" }),
+        )
+        .await;
+        assert!(!response.ok);
+        let error = response.error.unwrap();
+        assert_eq!(error.code, "bad_request");
+        assert!(error.message.contains("только к сериалам"));
+    }
+
+    #[tokio::test]
+    async fn add_rejects_invalid_range() {
+        let (handler, _resolver) = handler_with(series_title());
+        let response = call(
+            &handler,
+            "add",
+            json!({ "url": "https://rezka.ag/series/x", "from": "S01" }),
+        )
+        .await;
+        assert!(!response.ok);
+        assert_eq!(response.error.unwrap().code, "bad_request");
+    }
+
+    #[tokio::test]
+    async fn add_propagates_resolver_failure() {
+        let handler = handler_offline();
+        let response = call(
+            &handler,
+            "add",
+            json!({ "url": "https://rezka.ag/films/x" }),
+        )
+        .await;
+        assert!(!response.ok);
+        let error = response.error.unwrap();
+        assert_eq!(error.code, "resolver_failed");
+        assert!(error.retryable);
+    }
+
+    #[tokio::test]
+    async fn get_unknown_job_is_not_found() {
+        let (handler, _resolver) = handler_with(movie_title());
+        let response = call(&handler, "get", json!({ "id": "missing" })).await;
+        assert!(!response.ok);
+        assert_eq!(response.error.unwrap().code, "not_found");
+    }
+
+    #[tokio::test]
+    async fn unknown_command_is_bad_request() {
+        let (handler, _resolver) = handler_with(movie_title());
+        let response = call(&handler, "nope", Value::Null).await;
+        assert!(!response.ok);
+        assert_eq!(response.error.unwrap().code, "bad_request");
+    }
+
+    #[tokio::test]
+    async fn add_and_get_reject_malformed_params() {
+        let (handler, _resolver) = handler_with(movie_title());
+        let response = call(&handler, "add", json!({})).await;
+        assert!(!response.ok);
+        assert_eq!(response.error.unwrap().code, "bad_request");
+
+        let response = call(&handler, "get", Value::Null).await;
+        assert!(!response.ok);
+        assert_eq!(response.error.unwrap().code, "bad_request");
+    }
+
+    #[test]
+    fn source_is_derived_from_url_host() {
+        assert_eq!(source_for("https://rezka.ag/films/x"), Source::Rezka);
+        assert_eq!(source_for("https://www.rezka.ag/films/x"), Source::Rezka);
+        assert_eq!(
+            source_for("https://hdrezka.me/films/x"),
+            Source::Mirror("hdrezka.me".into())
+        );
+        assert_eq!(source_for("garbage"), Source::Rezka);
+    }
+
+    #[test]
+    fn range_json_uses_stable_schema() {
+        let range = EpisodeRange::new(EpisodeRef::new(1, 2), RangeEnd::EndOfSeries).unwrap();
+        let value = episode_range_json(&range);
+        assert_eq!(value["from"]["season"], 1);
+        assert_eq!(value["from"]["episode"], 2);
+        assert_eq!(value["to"], "end_of_series");
+    }
+
+    #[test]
+    fn select_voice_prefers_id_and_default() {
+        let title = movie_title();
+        assert_eq!(
+            select_voice(&title, Some("9")).unwrap().name,
+            "Дубляж".to_string()
+        );
+        assert_eq!(select_voice(&title, None).unwrap().name, "LostFilm");
+    }
+}

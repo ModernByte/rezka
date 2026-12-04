@@ -51,8 +51,8 @@ RUSTSEC-2025-0057) — они зафиксированы в CI.
 | `rezka-resolver` | озвучки, сезоны/серии, прямые ссылки, failover по зеркалам | готово |
 | `rezka-downloader` | pure-Rust загрузчик: resume, retry, лимиты | готово (aria2 — далее) |
 | `rezka-ipc` | протокол и Unix-socket сервер | готово |
-| `rezka-daemon` | жизненный цикл демона, обработчики IPC | готово |
-| `rezka-cli` | бинарь `rezka`: daemon + CLI | частично (`add`/`search` — заглушки) |
+| `rezka-daemon` | жизненный цикл демона, обработчики IPC (`add`/`get`/`list`/`doctor`) | готово |
+| `rezka-cli` | бинарь `rezka`: daemon + CLI | `add`/`status`/`ls`/`config`/`doctor` (search — заглушка) |
 | `rezka-tui` | терминальный интерфейс (ratatui) | заглушка, Phase 2 |
 
 Подробнее — [docs/engineering/development.md](docs/engineering/development.md)

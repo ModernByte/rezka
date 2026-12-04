@@ -23,12 +23,13 @@
 - [x] Snapshot/compaction + recovery — FR-081/082, [SPEC 002](../specs/002-state-store-and-recovery.md)
 - [x] Базовый IPC (Unix socket + JSON) — FR-070/071, [SPEC 003](../specs/003-ipc-protocol.md)
 - [x] Демон: жизненный цикл + graceful shutdown (SIGTERM/SIGINT)
-- [x] CLI: `daemon`, `ping`, `ls`, `config`, `doctor`; `add`/`search` — заглушки — FR-050
+- [x] CLI: `daemon`, `ping`, `ls`, `status`, `add`, `config`, `doctor`; `search` — заглушка — FR-050
 - [x] Конфиг `config.toml` (toml, XDG, валидация) — FR-090, [SPEC 012](../specs/012-config.md)
 - [x] systemd user unit
 
 **Exit criteria:** daemon поднимается, `ping` отвечает, job переживает рестарт.
-Сейчас: daemon/ping/list готовы, создание job — следующий PR (`rezka add`).
+Сейчас: daemon/ping/list/add/status готовы; постановка задачи — `rezka add`
+(задача в `pending`, фоновый загрузчик — следующий шаг).
 
 ---
 
@@ -39,7 +40,8 @@
 - [x] Provider/Resolver: **API-first + HTML-парсинг** — FR-010/011/124, [ADR-0009](../adr/0009-api-first-data-access.md), [SPEC 004](../specs/004-resolver.md)
 - [x] Получение озвучек, качеств, **размера файла** (`probe_sizes`, HEAD) — FR-005/011
 - [ ] **Probe реального качества** + предупреждение — FR-006/012/018
-- [ ] Диапазон эпизодов (`from` / `to` / end of series) — FR-002
+- [x] Диапазон серий (`from` / `to` / end of series) — FR-002 (CLI; TUI — Phase 2)
+- [x] CLI `add`/`status`: resolve, выбор озвучки/качества/диапазона, задача в очереди — FR-001/002/050/051
 - [x] Pure-Rust downloader с resume — [SPEC 005](../specs/005-download-engine.md)
 - [ ] Concurrency limits: global — да, per-series — нет — FR-022/023
 - [ ] Retry + start_timeout + max_attempts — FR-024/025/026

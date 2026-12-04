@@ -40,3 +40,4 @@
 | [0011](0011-sqlite-rusqlite-blocking.md) | SQLite через rusqlite + blocking executor | accepted |
 | [0012](0012-shared-http-transport.md) | Общий HTTP-транспорт в крейте `rezka-net` | accepted |
 | [0013](0013-distribution-channels.md) | Каналы дистрибуции: свой pacman-репозиторий, AUR, Chaotic/CachyOS | accepted |
+| [0014](0014-async-ipc-handler.md) | Асинхронный обработчик IPC-команд | accepted |

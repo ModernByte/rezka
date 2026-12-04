@@ -2,6 +2,7 @@
 
 use serde::{Deserialize, Serialize};
 use std::fmt;
+use std::str::FromStr;
 
 /// Тип тайтла.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -115,11 +116,38 @@ impl Quality {
             Quality::Custom(s) => s.clone(),
         }
     }
+
+    /// Разбирает пользовательский ввод (`1080`, `1080p`, `1080 Ultra`, …).
+    ///
+    /// Неизвестное значение сохраняется как [`Quality::Custom`]: домен допускает
+    /// произвольные метки качества, а доступность проверяет resolver.
+    pub fn parse(raw: &str) -> Self {
+        let trimmed = raw.trim();
+        let normalized = trimmed.to_ascii_lowercase();
+        match normalized.as_str() {
+            "360" | "360p" => Quality::Q360,
+            "480" | "480p" => Quality::Q480,
+            "720" | "720p" => Quality::Q720,
+            "1080" | "1080p" => Quality::Q1080,
+            "1080 ultra" | "1080p ultra" | "1080p uhd" => Quality::Q1080Ultra,
+            "2160" | "2160p" | "4k" => Quality::Q2160,
+            _ => Quality::Custom(trimmed.to_string()),
+        }
+    }
 }
 
 impl fmt::Display for Quality {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(&self.label())
+    }
+}
+
+impl FromStr for Quality {
+    type Err = std::convert::Infallible;
+
+    /// Разбирает пользовательский ввод; см. [`Quality::parse`].
+    fn from_str(raw: &str) -> Result<Self, Self::Err> {
+        Ok(Quality::parse(raw))
     }
 }
 
@@ -156,5 +184,26 @@ mod tests {
         assert_eq!(Quality::Q1080.to_string(), "1080p");
         assert_eq!(Quality::Q1080Ultra.to_string(), "1080p Ultra");
         assert_eq!(Quality::Custom("1440p".into()).label(), "1440p");
+    }
+
+    #[test]
+    fn quality_from_str_known_values() {
+        assert_eq!("360".parse::<Quality>().unwrap(), Quality::Q360);
+        assert_eq!("720p".parse::<Quality>().unwrap(), Quality::Q720);
+        assert_eq!(" 1080 ".parse::<Quality>().unwrap(), Quality::Q1080);
+        assert_eq!("1080P".parse::<Quality>().unwrap(), Quality::Q1080);
+        assert_eq!(
+            "1080 Ultra".parse::<Quality>().unwrap(),
+            Quality::Q1080Ultra
+        );
+        assert_eq!("4k".parse::<Quality>().unwrap(), Quality::Q2160);
+    }
+
+    #[test]
+    fn quality_from_str_unknown_is_custom() {
+        assert_eq!(
+            "1440p".parse::<Quality>().unwrap(),
+            Quality::Custom("1440p".into())
+        );
     }
 }

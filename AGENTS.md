@@ -176,6 +176,8 @@ rezka daemon
 rezka ping
 rezka ls
 rezka ls --json
+rezka add <url> [--voice V] [--quality Q] [--from S01E01] [--to end|S02E05]
+rezka status <id> [--json]
 rezka doctor
 rezka config get download.max_attempts
 ```
