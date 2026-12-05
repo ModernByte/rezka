@@ -4,8 +4,8 @@
 > Детали — в [roadmap](docs/plans/roadmap.md) и [backlog](docs/plans/backlog.md).
 
 - **Текущая фаза:** Phase 1 — Resolve + Download MVP (ядро)
-- **Текущая версия:** `0.22.0`
-- **Последний PR:** управление задачами (`pause`/`resume`/`cancel`/`retry`)
+- **Текущая версия:** `0.23.0`
+- **Последний PR:** лимиты загрузки и `start_timeout`
 - **Обновлено:** 2026-12-05
 
 ---
@@ -58,13 +58,15 @@
       `skipped_files`, `resolved` в задаче, IPC v4 — 221 тест.
 - [x] **Управление задачами**: `pause`/`resume`/`cancel`/`retry` в IPC и CLI
       (`--all`), `JobControl` с прерыванием активного файла — 230 тестов.
+- [x] **Лимиты загрузки**: параллельные серии до
+      `max_concurrent_episodes_per_series`, глобальный `LimitedDownloader`,
+      `start_timeout` для заголовков ответа — 232 теста.
 
 ## Следующее (ближайшие PR)
 
 - [ ] **Субтитры и политики для них** (FR-031/032): `ignore`/`skip` и
       `skip`/`retry`/`fail`; загрузка субтитров.
-- [ ] **Лимиты**: per-series/per-host, `start_timeout`, отдельный лимит
-      resolve (FR-023/026/027/028).
+- [ ] **Per-host лимит** и отдельный лимит resolve (FR-027/028).
 - [ ] **Phase 2.5** — `PKGBUILD`, подпись, собственный pacman-репозиторий.
 
 ## Follow-ups

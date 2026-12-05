@@ -44,8 +44,8 @@
 - [x] CLI `add`/`status`: resolve, выбор озвучки/качества/диапазона, задача в очереди — FR-001/002/050/051
 - [x] Pure-Rust downloader с resume — [SPEC 005](../specs/005-download-engine.md)
 - [x] Фоновый загрузчик в демоне: очередь, прогресс, recovery — [ADR-0015](../adr/0015-daemon-download-runner.md)
-- [x] Concurrency global: `max_concurrent_downloads` — FR-022 (per-series — нет)
-- [ ] Retry + `start_timeout`: retry/max_attempts есть, `start_timeout` — нет — FR-024/025/026
+- [x] Concurrency: `max_concurrent_downloads` (global) + `max_concurrent_episodes_per_series` — FR-022/023
+- [x] Retry + `start_timeout` (заголовки ответа) — FR-024/025/026
 - [x] FailurePolicy для качества и серий (downgrade/skip/retry/fail) — FR-030/033; субтитры — FR-031/032 [SPEC 007](../specs/007-failure-policies.md)
 - [x] Шаблоны имён + папки + replace spaces — FR-040..043, [SPEC 006](../specs/006-naming-and-filesystem.md)
 - [x] Прогресс и статус файлов в `get`/`status` — FR-102; push-события (`subscribe`) — FR-101 [SPEC 003](../specs/003-ipc-protocol.md)

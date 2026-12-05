@@ -1,6 +1,6 @@
 # SPEC 005: Движок скачивания
 
-- **Статус:** accepted (pure-Rust backend — v0.17.0; фоновый runner — v0.20.0; failure-политики — v0.21.0; aria2 — следующий шаг)
+- **Статус:** accepted (pure-Rust backend — v0.17.0; runner — v0.20.0; failure-политики — v0.21.0; лимиты/start_timeout — v0.23.0; aria2 — следующий шаг)
 - **Дата:** 2026-12-03
 - **Требования:** FR-020, FR-030, FR-031, FR-032, FR-033
 - **Связанные:** ADR-0005, [`../engineering/performance.md`](../engineering/performance.md), [`../engineering/reliability.md`](../engineering/reliability.md)
@@ -99,6 +99,8 @@ backend = "rust"              # rust | aria2
 
 - [x] Прерывание скачивания → продолжение с offset при поддержке Range.
 - [x] `max_concurrent_downloads` не превышается (`LimitedDownloader`, тест).
+- [x] `max_concurrent_episodes_per_series` ограничивает параллельные файлы задачи.
+- [x] `start_timeout_secs` обрывает ожидание ответа сервера (`Transient`).
 - [x] Сервер без Range → перезапуск с явным предупреждением (`restarted`).
 - [x] Ошибка диска → `DownloadError::Disk` (job переводится в `Blocked`).
 - [ ] Оба backend'а проходят один и тот же набор conformance-тестов (ждём aria2).
@@ -108,14 +110,19 @@ backend = "rust"              # rust | aria2
 - `PureRustDownloader` (`PureRustOptions`): `reqwest` через `rezka-net`
   (`get_stream` с Range/If-Range), `.part` + sidecar метаданных, retry с
   экспоненциальной паузой, `sync_all` + atomic rename.
-- `LimitedDownloader<D>`: глобальный лимит через `tokio::sync::Semaphore`.
+- `LimitedDownloader<D>`: глобальный лимит через `tokio::sync::Semaphore`;
+  демон оборачивает в него backend (`max_concurrent_downloads`).
+- `PureRustOptions::start_timeout`: ожидание заголовков ответа ограничено
+  `start_timeout_secs`; таймаут классифицируется как `Transient`.
 - `DownloadError`: `Transient` / `Permanent` / `Challenge` / `Disk` / `Internal`.
 - Прогресс: `ProgressSink`, не чаще ~200 мс и на финальном значении.
 - Тесты: 12 интеграционных на локальном HTTP-сервере (Range+If-Range, 200
   вместо 206, отсутствие метаданных, retry, 404, challenge, HTML вместо файла,
   диск, лимит параллелизма) + 2 unit.
-- Aria2 backend не реализован; per-series/per-host лимиты — в планировщике
-  (следующий PR).
+- Aria2 backend не реализован; per-host лимиты — следующий шаг.
+- Внутри задачи файлы качаются параллельно до
+  `max_concurrent_episodes_per_series` (`buffer_unordered`), глобальный предел
+  задаёт `LimitedDownloader`.
 
 ## Запуск в демоне (v0.20)
 
@@ -124,7 +131,9 @@ backend = "rust"              # rust | aria2
 - `DownloadRunner` читает `Pending`/`Ready` из `Store` при старте, по `Notify`
   после `add` и раз в секунду; порядок — `priority` ↓, `created_at` ↑.
 - Лимит одновременных задач — `download.max_concurrent_downloads`; внутри
-  задачи файлы качаются последовательно.
+  задачи файлы качаются параллельно до
+  `download.max_concurrent_episodes_per_series`, глобальный предел файлов —
+  `LimitedDownloader`.
 - `JobExecutor` резолвит файлы в момент выполнения **по одной серии**, создаёт
   артефакты по SPEC 006 и ведёт их по конечному автомату SPEC 001.
 - Политика `[failure]` копируется в задачу при `add`; `on_missing_quality` и

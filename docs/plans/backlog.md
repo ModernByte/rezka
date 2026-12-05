@@ -58,10 +58,10 @@
 | FR-018 | Реальное качество (probe) | [004](../specs/004-resolver.md) | Todo |
 | FR-021 | Приоритет видео / субтитры | [007](../specs/007-failure-policies.md) | Todo |
 | FR-022 | Макс. одновременных загрузок | [005](../specs/005-download-engine.md) | Done |
-| FR-023 | Макс. одновременных серий на сериал | [005](../specs/005-download-engine.md) | Todo |
+| FR-023 | Макс. одновременных серий на сериал | [005](../specs/005-download-engine.md) | Done |
 | FR-024 | Макс. попыток | [005](../specs/005-download-engine.md) | Done |
 | FR-025 | Задержка между попытками | [005](../specs/005-download-engine.md) | Done |
-| FR-026 | Таймаут до старта | [005](../specs/005-download-engine.md) | Todo |
+| FR-026 | Таймаут до старта | [005](../specs/005-download-engine.md) | Done |
 | FR-030 | Нет качества → downgrade/skip/fail | [007](../specs/007-failure-policies.md) | Done |
 | FR-031 | Нет субтитров → ignore/skip | [007](../specs/007-failure-policies.md) | Todo |
 | FR-032 | Ошибка субтитров → skip/retry/fail | [007](../specs/007-failure-policies.md) | Todo |
