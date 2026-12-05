@@ -85,7 +85,7 @@ struct FileArtifact {
 ```
 JobStatus:
   Pending → Resolving → Ready → Downloading ⇄ Paused
-                               ↘ Completed
+                               ↘ Completed  (все серии пропущены политикой)
                                ↘ Failed
                                ↘ Cancelled
   Interrupted (после краша) → Ready | Paused | Failed   (по политике recovery)
@@ -94,6 +94,8 @@ ArtifactStatus:
   Pending → ResolvingUrl → Queued → Downloading → Verifying → Completed
                                          ↘ Failed
                                          ↘ Interrupted
+  ResolvingUrl | Queued | Downloading | Failed | Interrupted → Skipped
+                                (по FailurePolicy, терминальный)
 ```
 
 ## Инварианты

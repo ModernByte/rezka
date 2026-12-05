@@ -4,7 +4,8 @@ use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
 use rezka_core::{
-    DomainEvent, DownloadJob, EpisodeRange, JobId, RangeEnd, Source, Store, TitleKind, VoiceId,
+    DomainEvent, DownloadJob, EpisodeRange, FailurePolicy, JobId, RangeEnd, Source, Store,
+    TitleKind, VoiceId,
 };
 use rezka_ipc::{AddParams, ErrorBody, ErrorCode, GetParams, Handler, Request, Response};
 use rezka_resolver::{
@@ -19,6 +20,7 @@ pub struct DaemonHandler {
     store: Arc<Mutex<Store>>,
     resolver: Arc<dyn Resolver>,
     notify: Arc<Notify>,
+    failure_policy: FailurePolicy,
 }
 
 impl DaemonHandler {
@@ -40,10 +42,24 @@ impl DaemonHandler {
         resolver: Arc<dyn Resolver>,
         notify: Arc<Notify>,
     ) -> Self {
+        Self::with_policy(store, resolver, notify, FailurePolicy::default())
+    }
+
+    /// Создаёт обработчик с политикой сбоев из конфига.
+    ///
+    /// Политика копируется в каждую новую задачу, чтобы её поведение не
+    /// зависело от конфига в момент выполнения.
+    pub fn with_policy(
+        store: Arc<Mutex<Store>>,
+        resolver: Arc<dyn Resolver>,
+        notify: Arc<Notify>,
+        failure_policy: FailurePolicy,
+    ) -> Self {
         Self {
             store,
             resolver,
             notify,
+            failure_policy,
         }
     }
 
@@ -154,6 +170,7 @@ impl DaemonHandler {
         job.episode_range = range;
         job.download_subtitles = params.subtitles;
         job.priority = params.priority;
+        job.failure_policy = self.failure_policy;
 
         let event = DomainEvent::JobCreated {
             job_id: job.id.clone(),
@@ -355,6 +372,7 @@ fn job_detail(job: &DownloadJob) -> Value {
             "downloaded_bytes": job.progress.downloaded_bytes,
             "total_bytes": job.progress.total_bytes,
             "fraction": job.progress_fraction(),
+            "skipped_files": job.progress.skipped_files,
         },
         "error": job.error.as_ref().map(|error| json!({
             "code": error.code,

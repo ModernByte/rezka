@@ -272,6 +272,11 @@ fn print_job(job: &Value) {
             );
         }
     }
+    if let Some(skipped) = job["progress"]["skipped_files"].as_u64()
+        && skipped > 0
+    {
+        println!("пропущено: {skipped}");
+    }
     if let Some(error) = job["error"].as_object() {
         println!(
             "ошибка:   {} — {}",

@@ -62,10 +62,10 @@
 | FR-024 | Макс. попыток | [005](../specs/005-download-engine.md) | Done |
 | FR-025 | Задержка между попытками | [005](../specs/005-download-engine.md) | Done |
 | FR-026 | Таймаут до старта | [005](../specs/005-download-engine.md) | Todo |
-| FR-030 | Нет качества → downgrade/skip/fail | [007](../specs/007-failure-policies.md) | Todo |
+| FR-030 | Нет качества → downgrade/skip/fail | [007](../specs/007-failure-policies.md) | Done |
 | FR-031 | Нет субтитров → ignore/skip | [007](../specs/007-failure-policies.md) | Todo |
 | FR-032 | Ошибка субтитров → skip/retry/fail | [007](../specs/007-failure-policies.md) | Todo |
-| FR-033 | Ошибка серии → skip/retry/fail | [007](../specs/007-failure-policies.md) | Todo |
+| FR-033 | Ошибка серии → skip/retry/fail | [007](../specs/007-failure-policies.md) | Done |
 | FR-040 | Папка расширения в загрузках | [006](../specs/006-naming-and-filesystem.md) | Done |
 | FR-041 | Отдельная папка на сериал | [006](../specs/006-naming-and-filesystem.md) | Done |
 | FR-042 | Замена пробелов на `_` | [006](../specs/006-naming-and-filesystem.md) | Done |

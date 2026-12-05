@@ -4,8 +4,8 @@
 > Детали — в [roadmap](docs/plans/roadmap.md) и [backlog](docs/plans/backlog.md).
 
 - **Текущая фаза:** Phase 1 — Resolve + Download MVP (ядро)
-- **Текущая версия:** `0.20.0`
-- **Последний PR:** фоновый загрузчик в демоне + именование файлов, IPC v3
+- **Текущая версия:** `0.21.0`
+- **Последний PR:** failure-политики в runner'е, IPC v4
 - **Обновлено:** 2026-12-05
 
 ---
@@ -53,11 +53,16 @@
       (ADR-0015), очередь `pending`/`ready`, прогресс `ArtifactProgress`,
       события `ArtifactCompleted`/`ArtifactFailed`, recovery с продолжением
       `.part`, IPC v3 (`files`), `rezka-core::naming` (ADR-0016) — 214 тестов.
+- [x] **Failure-политики** (SPEC 007): downgrade/skip/fail для качества,
+      skip/retry/fail для серии, `ArtifactStatus::Skipped`,
+      `skipped_files`, `resolved` в задаче, IPC v4 — 221 тест.
 
 ## Следующее (ближайшие PR)
 
-- [ ] **Failure policies** (SPEC 007): downgrade/skip/fail для качества,
-      серии и субтитров; per-series/per-host лимиты и `start_timeout`.
+- [ ] **Субтитры и политики для них** (FR-031/032): `ignore`/`skip` и
+      `skip`/`retry`/`fail`; загрузка субтитров.
+- [ ] **Лимиты**: per-series/per-host, `start_timeout`, отдельный лимит
+      resolve (FR-023/026/027/028).
 - [ ] **Управление задачами**: `pause`/`resume`/`cancel`/`retry` в IPC и CLI.
 - [ ] **Phase 2.5** — `PKGBUILD`, подпись, собственный pacman-репозиторий.
 

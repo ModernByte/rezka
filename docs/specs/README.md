@@ -18,7 +18,7 @@
 | [004](004-resolver.md) | Resolver (парсинг и ссылки) | P0 | draft |
 | [005](005-download-engine.md) | Движок скачивания | P0 | accepted (v0.20) |
 | [006](006-naming-and-filesystem.md) | Именование и файловая система | P1 | accepted (v0.20) |
-| [007](007-failure-policies.md) | Политики при сбоях | P1 | draft |
+| [007](007-failure-policies.md) | Политики при сбоях | P1 | accepted |
 | [008](008-cli.md) | CLI | P1 | draft |
 | [010](010-search-and-metadata.md) | Поиск и метаданные HDrezka | P1 | draft |
 | [011](011-tui.md) | TUI (основной интерфейс) | P1 | draft |

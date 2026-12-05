@@ -3,6 +3,41 @@
 Формат основан на [Keep a Changelog](https://keepachangelog.com/ru/1.1.0/).
 Версионирование — [SemVer](https://semver.org/lang/ru/).
 
+## [0.21.0] - 2026-12-05
+
+### Added
+
+- **FailurePolicy в runner'е** (SPEC 007): resolve теперь идёт по одной серии,
+  поэтому политика применяется точечно.
+  - `on_missing_quality = downgrade` — повторный resolve без качества, выбор
+    лучшего варианта не выше заданного + событие `QualityDowngraded`;
+  - `on_missing_quality = skip` — серия пропускается, событие
+    `EpisodeSkipped`, задача продолжается;
+  - `on_missing_quality = fail` — задача → `Failed`;
+  - `on_episode_fail = skip` (по умолчанию) — упавшая серия помечается
+    `Skipped`, остальные качаются дальше;
+  - `on_episode_fail = retry` — серия повторно resolve'ится (свежий URL) и
+    скачивается ещё раз;
+  - `on_episode_fail = fail` — задача → `Failed`.
+- `ArtifactStatus::Skipped` (терминальный) и `DownloadJob.skipped_at_resolve`;
+  `JobProgress.skipped_files` не входит в `fraction()`.
+- `DownloadJob.resolved` — признак, что список файлов уже разрешён, чтобы
+  recovery не ходил в сеть повторно.
+- `[failure]` из конфига копируется в задачу при `add` и сохраняется в
+  `DownloadJob.failure_policy` (per-job переопределение).
+- `rezka status` печатает число пропущенных файлов.
+- IPC v4: аддитивные `progress.skipped_files` и статус `skipped`;
+  `PROTOCOL_VERSION = 4`.
+
+### Changed
+
+- Ошибки категории `Disk` завершают задачу независимо от `on_episode_fail`.
+- `skip` для фильма эквивалентен `fail` (пропускать единственный файл
+  бессмысленно).
+- Тесты: 95 в `rezka-core`, 35 в `rezka-daemon`; всего 221.
+- SPEC 007 → `accepted`; субтитры (`on_missing_subtitles`/`on_subtitle_fail`)
+  остаются на FR-031/032.
+
 ## [0.20.0] - 2026-12-05
 
 ### Added

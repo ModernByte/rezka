@@ -1,6 +1,6 @@
 # SPEC 003: IPC-протокол
 
-- **Статус:** accepted (v0.20.0, protocol v3)
+- **Статус:** accepted (v0.21.0, protocol v4)
 - **Дата:** 2026-12-03
 - **Требования:** FR-070, FR-071, FR-072
 - **Связанные:** ADR-0002, ADR-0014, [`../architecture/ipc-protocol.md`](../architecture/ipc-protocol.md)
@@ -123,7 +123,7 @@
 Первое сообщение соединения:
 
 ```json
-{ "cmd": "hello", "params": { "protocol_version": 3, "client": "noctalia-plugin/0.1" } }
+{ "cmd": "hello", "params": { "protocol_version": 4, "client": "noctalia-plugin/0.1" } }
 ```
 
 Сервер отвечает поддерживаемой версией и списком capabilities. Несовместимость
@@ -132,7 +132,8 @@
 
 История: v1 — каркас (`ping`/`list`); v2 — `get`, `add.from`/`add.to` вместо
 `episodes` (ADR-0014); v3 — аддитивное поле `files` в ответе `add`/`get`
-(статусы и прогресс по каждому файлу, FR-102).
+(статусы и прогресс по каждому файлу, FR-102); v4 — аддитивные
+`progress.skipped_files` и статус файла `skipped` (SPEC 007).
 
 ## Ошибки
 
@@ -140,7 +141,7 @@
 `internal`, `unsupported_version`. Флаг `retryable` указывает клиенту, имеет ли
 смысл повторить.
 
-## Реализация сервера (v3)
+## Реализация сервера (v4)
 
 - `rezka-ipc::Server::bind(path)` создаёт Unix-сокет и выставляет права `0600`.
 - Устаревший сокет удаляется **только** если это действительно сокет; если на

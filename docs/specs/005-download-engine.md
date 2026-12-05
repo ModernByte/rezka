@@ -1,6 +1,6 @@
 # SPEC 005: Движок скачивания
 
-- **Статус:** accepted (pure-Rust backend — v0.17.0; фоновый runner — v0.20.0; aria2 — следующий шаг)
+- **Статус:** accepted (pure-Rust backend — v0.17.0; фоновый runner — v0.20.0; failure-политики — v0.21.0; aria2 — следующий шаг)
 - **Дата:** 2026-12-03
 - **Требования:** FR-020, FR-030, FR-031, FR-032, FR-033
 - **Связанные:** ADR-0005, [`../engineering/performance.md`](../engineering/performance.md), [`../engineering/reliability.md`](../engineering/reliability.md)
@@ -125,8 +125,10 @@ backend = "rust"              # rust | aria2
   после `add` и раз в секунду; порядок — `priority` ↓, `created_at` ↑.
 - Лимит одновременных задач — `download.max_concurrent_downloads`; внутри
   задачи файлы качаются последовательно.
-- `JobExecutor` резолвит полный список файлов в момент выполнения, создаёт
+- `JobExecutor` резолвит файлы в момент выполнения **по одной серии**, создаёт
   артефакты по SPEC 006 и ведёт их по конечному автомату SPEC 001.
+- Политика `[failure]` копируется в задачу при `add`; `on_missing_quality` и
+  `on_episode_fail` применяются в runner'е (SPEC 007).
 - Прогресс сохраняется не чаще раза в секунду вместе с `ArtifactProgress`;
   завершение/ошибка файла дают `ArtifactCompleted`/`ArtifactFailed`.
 - `max_attempts` и `retry_delay_secs` передаются в `PureRustDownloader`;

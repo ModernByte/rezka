@@ -46,7 +46,7 @@
 - [x] Фоновый загрузчик в демоне: очередь, прогресс, recovery — [ADR-0015](../adr/0015-daemon-download-runner.md)
 - [x] Concurrency global: `max_concurrent_downloads` — FR-022 (per-series — нет)
 - [ ] Retry + `start_timeout`: retry/max_attempts есть, `start_timeout` — нет — FR-024/025/026
-- [ ] Базовые FailurePolicy (downgrade / skip / ignore) — FR-030..033, [SPEC 007](../specs/007-failure-policies.md)
+- [x] FailurePolicy для качества и серий (downgrade/skip/retry/fail) — FR-030/033; субтитры — FR-031/032 [SPEC 007](../specs/007-failure-policies.md)
 - [x] Шаблоны имён + папки + replace spaces — FR-040..043, [SPEC 006](../specs/006-naming-and-filesystem.md)
 - [x] Прогресс и статус файлов в `get`/`status` — FR-102; push-события (`subscribe`) — FR-101 [SPEC 003](../specs/003-ipc-protocol.md)
 
