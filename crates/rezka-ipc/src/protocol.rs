@@ -106,6 +106,8 @@ pub enum ErrorCode {
     ResolverFailed,
     /// Конфликт состояния.
     Conflict,
+    /// Ошибка поиска (сеть, разметка или бэкенд).
+    SearchFailed,
     /// Внутренняя ошибка.
     Internal,
     /// Несовместимая версия протокола.
@@ -120,6 +122,7 @@ impl ErrorCode {
             ErrorCode::NotFound => "not_found",
             ErrorCode::ResolverFailed => "resolver_failed",
             ErrorCode::Conflict => "conflict",
+            ErrorCode::SearchFailed => "search_failed",
             ErrorCode::Internal => "internal",
             ErrorCode::UnsupportedVersion => "unsupported_version",
         }
@@ -193,6 +196,22 @@ pub struct AddParams {
 pub struct GetParams {
     /// Идентификатор задачи.
     pub id: String,
+}
+
+/// Параметры поиска (`search`).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SearchParams {
+    /// Поисковый запрос.
+    pub query: String,
+    /// Фильтр по категории (`film`, `series`, `cartoon`, `anime`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub category: Option<String>,
+    /// Фильтр по году.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub year: Option<u16>,
+    /// Номер страницы (с нуля).
+    #[serde(default)]
+    pub page: u32,
 }
 
 /// Параметры команд управления (`pause`/`resume`/`cancel`/`retry`).
@@ -289,6 +308,16 @@ mod tests {
     fn get_params_parse() {
         let params: GetParams = serde_json::from_str(r#"{"id":"job-1"}"#).unwrap();
         assert_eq!(params.id, "job-1");
+    }
+
+    #[test]
+    fn search_params_parse() {
+        let params: SearchParams =
+            serde_json::from_str(r#"{"query":"matrix","category":"film","year":1999}"#).unwrap();
+        assert_eq!(params.query, "matrix");
+        assert_eq!(params.category.as_deref(), Some("film"));
+        assert_eq!(params.year, Some(1999));
+        assert_eq!(params.page, 0);
     }
 
     #[test]

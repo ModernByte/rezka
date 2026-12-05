@@ -13,6 +13,7 @@ rezka-core = { path = "../rezka-core" }
 rezka-downloader = { path = "../rezka-downloader" }
 rezka-ipc = { path = "../rezka-ipc" }
 rezka-resolver = { path = "../rezka-resolver" }
+rezka-search = { path = "../rezka-search" }
 async-trait = { workspace = true }
 serde_json = { workspace = true }
 thiserror = { workspace = true }

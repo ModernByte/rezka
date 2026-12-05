@@ -1,6 +1,6 @@
 # SPEC 003: IPC-протокол
 
-- **Статус:** accepted (v0.22.0, protocol v4)
+- **Статус:** accepted (v0.24.0, protocol v4)
 - **Дата:** 2026-12-03
 - **Требования:** FR-070, FR-071, FR-072
 - **Связанные:** ADR-0002, ADR-0014, [`../architecture/ipc-protocol.md`](../architecture/ipc-protocol.md)
@@ -67,10 +67,34 @@
 | `subscribe` | подписка на поток событий |
 | `doctor` | диагностика |
 
-> **Реализация v0.22:** работают `hello`, `ping`, `add`, `list`, `get`,
-> `pause`, `resume`, `cancel`, `retry`, `doctor`; загрузчик в демоне обновляет
-> статусы и прогресс, `get` отдаёт `files`. Остальные команды — контракт на
-> будущее.
+> **Реализация v0.24:** работают `hello`, `ping`, `add`, `search`, `list`,
+> `get`, `pause`, `resume`, `cancel`, `retry`, `doctor`; загрузчик в демоне
+> обновляет статусы и прогресс, `get` отдаёт `files`. Остальные команды —
+> контракт на будущее.
+
+### Поиск (`search`)
+
+```json
+{ "id": "1", "cmd": "search", "params": {
+    "query": "матрица", "category": "film", "year": 1999, "page": 0 } }
+```
+
+| Поле | Тип | Обязательно | Значение |
+|------|-----|-------------|----------|
+| `query` | string | да | непустой текст запроса (обрезается) |
+| `category` | string | нет | `film`, `series`, `cartoon`, `anime` |
+| `year` | number | нет | фильтр по году |
+| `page` | number | нет | страница с нуля (по умолчанию 0) |
+
+Ответ: `{ "query": "...", "results": [SearchResult], "has_more": bool }`.
+`SearchResult` — `url`, `title`, `original_title`, `year`, `category`,
+`rating`, `poster_url`, `description` (SPEC 010). Фильтры применяются
+демоном, поэтому работают и для офлайн-провайдера.
+
+- Пустой `query` или неизвестная категория → `bad_request`.
+- Ошибка провайдера → `search_failed`; `retryable = true` только для
+  временных сбоев (`Transient`).
+- Кэш поиска — в демоне (`CachedSearchProvider`, TTL 60 с, 64 записи).
 
 ### Управление задачами (`pause`/`resume`/`cancel`/`retry`)
 
@@ -162,9 +186,9 @@
 
 ## Ошибки
 
-Стабильные `code`: `bad_request`, `not_found`, `resolver_failed`, `conflict`,
-`internal`, `unsupported_version`. Флаг `retryable` указывает клиенту, имеет ли
-смысл повторить.
+Стабильные `code`: `bad_request`, `not_found`, `resolver_failed`,
+`search_failed`, `conflict`, `internal`, `unsupported_version`. Флаг
+`retryable` указывает клиенту, имеет ли смысл повторить.
 
 ## Реализация сервера (v4)
 

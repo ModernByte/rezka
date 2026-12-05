@@ -3,6 +3,33 @@
 Формат основан на [Keep a Changelog](https://keepachangelog.com/ru/1.1.0/).
 Версионирование — [SemVer](https://semver.org/lang/ru/).
 
+## [0.24.0] - 2026-12-05
+
+### Added
+
+- **Поиск тайтлов**: IPC-команда `search` и CLI `rezka search "<query>"`.
+  - параметры: `query`, `category` (`film`/`series`/`cartoon`/`anime`),
+    `year`, `page`;
+  - ответ: `{ "query", "results": [{ url, title, original_title, year,
+    category, rating, poster_url, description }], "has_more" }`;
+  - ошибки: пустой запрос/неизвестная категория → `bad_request`, сбой
+    провайдера → `search_failed` (`retryable` только для `Transient`).
+- Демон собирает `HttpSearchProvider` для первого зеркала и оборачивает его в
+  `CachedSearchProvider` (TTL 60 с, 64 записи); некорректное зеркало не валит
+  демон — поиск становится пустым.
+- CLI: `--category`, `--year`, `--page`, `--json`; список результатов с
+  названием, категорией, годом, рейтингом, URL и описанием.
+- Capabilities демона: `search`.
+- Фильтры категории/года применяются в обработчике, поэтому работают и с
+  офлайн-провайдером.
+
+### Changed
+
+- `ErrorCode::SearchFailed` (`search_failed`) в IPC.
+- SPEC 003/008/010, roadmap, backlog (FR-120/121/125/126/127 → Done,
+  FR-124 → Doing), `STATUS.md`.
+- Тесты: всего 237.
+
 ## [0.23.0] - 2026-12-05
 
 ### Added

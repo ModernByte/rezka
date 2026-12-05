@@ -58,7 +58,13 @@ async fn main() -> ExitCode {
             client_add(&socket, params, json).await
         }
         Command::Doctor { repair } => run_doctor(&socket, &config_path, repair),
-        Command::Search { .. } => not_implemented("search"),
+        Command::Search {
+            query,
+            category,
+            year,
+            page,
+            json,
+        } => client_search(&socket, &query, category, year, page, json).await,
         Command::Pause { id, all } => client_control(&socket, "pause", id, all).await,
         Command::Resume { id, all } => client_control(&socket, "resume", id, all).await,
         Command::Cancel { id, all } => client_control(&socket, "cancel", id, all).await,
@@ -201,6 +207,94 @@ async fn client_control(socket: &Path, cmd: &str, id: Option<String>, all: bool)
         println!("{cmd}: затронуто {affected}");
     }
     ExitCode::from(exit_code::OK)
+}
+
+async fn client_search(
+    socket: &Path,
+    query: &str,
+    category: Option<String>,
+    year: Option<u16>,
+    page: u32,
+    json: bool,
+) -> ExitCode {
+    let mut client = match connect_client(socket).await {
+        Ok(client) => client,
+        Err(code) => return code,
+    };
+    let params = json!({ "query": query, "category": category, "year": year, "page": page });
+    let result = match call_json(&mut client, "search", params).await {
+        Ok(result) => result,
+        Err(code) => return code,
+    };
+    if json {
+        return print_json(&result);
+    }
+    let results = result["results"].as_array().cloned().unwrap_or_default();
+    if results.is_empty() {
+        println!("ничего не найдено по запросу «{query}»");
+        return ExitCode::from(exit_code::OK);
+    }
+    for (index, item) in results.iter().enumerate() {
+        println!("{}. {}", index + 1, search_title(item));
+        println!(
+            "   {} · {} · {}",
+            search_category(item["category"].as_str()),
+            search_year(item),
+            search_rating(item)
+        );
+        println!("   {}", item["url"].as_str().unwrap_or("?"));
+        if let Some(description) = item["description"].as_str()
+            && !description.is_empty()
+        {
+            println!("   {}", truncate(description, 120));
+        }
+    }
+    if result["has_more"].as_bool() == Some(true) {
+        println!("есть ещё результаты (--json покажет has_more)");
+    }
+    ExitCode::from(exit_code::OK)
+}
+
+fn search_title(item: &Value) -> String {
+    let title = item["title"].as_str().unwrap_or("?");
+    match item["original_title"].as_str() {
+        Some(original) if !original.is_empty() && original != title => {
+            format!("{title} / {original}")
+        }
+        _ => title.to_string(),
+    }
+}
+
+fn search_year(item: &Value) -> String {
+    item["year"]
+        .as_u64()
+        .map(|year| year.to_string())
+        .unwrap_or_else(|| "год: ?".to_string())
+}
+
+fn search_rating(item: &Value) -> String {
+    item["rating"]
+        .as_f64()
+        .map(|rating| format!("{rating:.1}"))
+        .unwrap_or_else(|| "рейтинг: ?".to_string())
+}
+
+fn search_category(category: Option<&str>) -> &'static str {
+    match category {
+        Some("film") => "фильм",
+        Some("series") => "сериал",
+        Some("cartoon") => "мультфильм",
+        Some("anime") => "аниме",
+        _ => "неизвестно",
+    }
+}
+
+fn truncate(text: &str, limit: usize) -> String {
+    let mut result: String = text.chars().take(limit).collect();
+    if text.chars().count() > limit {
+        result.push('…');
+    }
+    result
 }
 
 async fn client_add(socket: &Path, params: AddParams, json: bool) -> ExitCode {
@@ -459,9 +553,4 @@ fn run_config(cmd: ConfigCmd, config_path: &Path) -> ExitCode {
 fn config_error(err: ConfigError) -> ExitCode {
     eprintln!("rezka: {err}");
     ExitCode::from(exit_code::CONFIG)
-}
-
-fn not_implemented(what: &str) -> ExitCode {
-    eprintln!("rezka: `{what}` ещё не реализовано (Phase 0). См. STATUS.md.");
-    ExitCode::from(exit_code::ERROR)
 }

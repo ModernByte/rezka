@@ -4,15 +4,17 @@ use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
 use rezka_core::{
-    DomainEvent, DownloadJob, EpisodeRange, FailurePolicy, JobId, JobStatus, RangeEnd, Source,
-    Store, TitleKind, VoiceId,
+    Category, DomainEvent, DownloadJob, EpisodeRange, FailurePolicy, JobId, JobStatus, RangeEnd,
+    SearchQuery, Source, Store, TitleKind, VoiceId,
 };
 use rezka_ipc::{
     AddParams, ErrorBody, ErrorCode, GetParams, Handler, JobCmdParams, Request, Response,
+    SearchParams,
 };
 use rezka_resolver::{
     ResolveError, ResolveOpts, ResolvedTitle, ResolvedVoice, Resolver, Selection,
 };
+use rezka_search::{SearchError, SearchProvider, StaticSearchProvider};
 use serde_json::{Value, json};
 use tokio::sync::Notify;
 use url::Url;
@@ -50,6 +52,7 @@ pub struct DaemonHandler {
     notify: Arc<Notify>,
     failure_policy: FailurePolicy,
     control: JobControl,
+    search: Arc<dyn SearchProvider>,
 }
 
 impl DaemonHandler {
@@ -101,7 +104,14 @@ impl DaemonHandler {
             notify,
             failure_policy,
             control,
+            search: Arc::new(StaticSearchProvider::new()),
         }
+    }
+
+    /// Подключает провайдера поиска (в демоне — HTTP + кэш).
+    pub fn with_search(mut self, search: Arc<dyn SearchProvider>) -> Self {
+        self.search = search;
+        self
     }
 
     fn list(&self, request: Request) -> Response {
@@ -249,6 +259,57 @@ impl DaemonHandler {
 }
 
 impl DaemonHandler {
+    /// `search`: ищет тайтлы через провайдера и возвращает нормализованную страницу.
+    async fn search(&self, request: Request) -> Response {
+        let params: SearchParams = match serde_json::from_value(request.params.clone()) {
+            Ok(params) => params,
+            Err(err) => {
+                return bad_request(request.id, format!("некорректные параметры: {err}"));
+            }
+        };
+        let text = params.query.trim();
+        if text.is_empty() {
+            return bad_request(request.id, "пустой поисковый запрос".to_string());
+        }
+        let category = match params.category.as_deref().map(str::trim) {
+            None | Some("") => None,
+            Some(value) => match parse_category(value) {
+                Some(category) => Some(category),
+                None => {
+                    return bad_request(request.id, format!("неизвестная категория: {value}"));
+                }
+            },
+        };
+        let mut query = SearchQuery::new(text);
+        query.category = category;
+        query.year = params.year;
+        query.page = params.page;
+
+        match self.search.search(&query).await {
+            Ok(mut page) => {
+                // Провайдер может не применять фильтры сам (например, офлайн-
+                // провайдер); повторная фильтрация идемпотентна.
+                rezka_search::apply_filters(&mut page, &query);
+                Response::ok(
+                    request.id,
+                    json!({
+                        "query": text,
+                        "results": page.results,
+                        "has_more": page.has_more,
+                    }),
+                )
+            }
+            Err(err) => {
+                let retryable = matches!(err, SearchError::Transient(_));
+                tracing::warn!(error = %err, query = text, "поиск не удался");
+                Response::err(
+                    request.id,
+                    ErrorBody::new(ErrorCode::SearchFailed, err.to_string(), retryable),
+                )
+            }
+        }
+    }
+
     /// `pause`/`resume`/`cancel`/`retry`: меняет статус задачи и будит runner.
     fn control(&self, request: Request, action: JobAction) -> Response {
         let params: JobCmdParams = match serde_json::from_value(request.params.clone()) {
@@ -397,6 +458,7 @@ impl Handler for DaemonHandler {
             "list" => self.list(request),
             "get" => self.get(request),
             "add" => self.add(request).await,
+            "search" => self.search(request).await,
             "pause" => self.control(request, JobAction::Pause),
             "resume" => self.control(request, JobAction::Resume),
             "cancel" => self.control(request, JobAction::Cancel),
@@ -435,6 +497,17 @@ impl VoiceError {
                 ),
             ),
         }
+    }
+}
+
+/// Разбирает категорию из CLI/IPC (`film`, `series`, `cartoon`, `anime`).
+fn parse_category(value: &str) -> Option<Category> {
+    match value.to_lowercase().as_str() {
+        "film" | "movie" | "фильм" => Some(Category::Film),
+        "series" | "serial" | "сериал" => Some(Category::Series),
+        "cartoon" | "мультфильм" => Some(Category::Cartoon),
+        "anime" | "аниме" => Some(Category::Anime),
+        _ => None,
     }
 }
 
@@ -1184,5 +1257,104 @@ mod tests {
         assert_eq!(result["affected"], 1);
         assert_eq!(job_status(&handler, &second).await, "ready");
         assert_eq!(job_status(&handler, &first).await, "pending");
+    }
+    fn search_handler() -> DaemonHandler {
+        let page = rezka_core::SearchPage {
+            results: vec![
+                rezka_core::SearchResult {
+                    url: "https://rezka.ag/films/matrix".into(),
+                    title: "Матрица".into(),
+                    original_title: Some("The Matrix".into()),
+                    year: Some(1999),
+                    category: Some(Category::Film),
+                    rating: Some(8.7),
+                    poster_url: None,
+                    description: Some("Хакер узнаёт правду о мире".into()),
+                },
+                rezka_core::SearchResult {
+                    url: "https://rezka.ag/series/matrix".into(),
+                    title: "Матрица: сериал".into(),
+                    original_title: None,
+                    year: Some(2024),
+                    category: Some(Category::Series),
+                    rating: None,
+                    poster_url: None,
+                    description: None,
+                },
+            ],
+            has_more: true,
+        };
+        let provider = rezka_search::StaticSearchProvider::new().with_page("матрица", page);
+        let (handler, _store) = shared_handler();
+        handler.with_search(Arc::new(provider))
+    }
+
+    #[tokio::test]
+    async fn search_returns_normalized_results() {
+        let handler = search_handler();
+        let result = ok_result(call(&handler, "search", json!({ "query": " матрица " })).await);
+        assert_eq!(result["query"], "матрица");
+        assert_eq!(result["has_more"], true);
+        let results = result["results"].as_array().unwrap();
+        assert_eq!(results.len(), 2);
+        assert_eq!(results[0]["title"], "Матрица");
+        assert_eq!(results[0]["category"], "film");
+        assert_eq!(results[1]["category"], "series");
+    }
+
+    #[tokio::test]
+    async fn search_filters_by_category_and_year() {
+        let handler = search_handler();
+        let result = ok_result(
+            call(
+                &handler,
+                "search",
+                json!({ "query": "матрица", "category": "series", "year": 2024 }),
+            )
+            .await,
+        );
+        let results = result["results"].as_array().unwrap();
+        assert_eq!(results.len(), 1);
+        assert_eq!(results[0]["title"], "Матрица: сериал");
+    }
+
+    #[tokio::test]
+    async fn search_rejects_empty_query_and_unknown_category() {
+        let handler = search_handler();
+        let response = call(&handler, "search", json!({ "query": "   " })).await;
+        assert!(!response.ok);
+        assert_eq!(response.error.unwrap().code, "bad_request");
+
+        let response = call(
+            &handler,
+            "search",
+            json!({ "query": "матрица", "category": "documentary" }),
+        )
+        .await;
+        assert!(!response.ok);
+        assert_eq!(response.error.unwrap().code, "bad_request");
+    }
+
+    struct FailingSearch;
+
+    #[async_trait]
+    impl SearchProvider for FailingSearch {
+        async fn search(
+            &self,
+            _query: &SearchQuery,
+        ) -> Result<rezka_core::SearchPage, SearchError> {
+            Err(SearchError::Transient("сеть недоступна".into()))
+        }
+    }
+
+    #[tokio::test]
+    async fn search_backend_error_is_retryable() {
+        let (handler, _store) = shared_handler();
+        let handler = handler.with_search(Arc::new(FailingSearch));
+        let response = call(&handler, "search", json!({ "query": "матрица" })).await;
+        assert!(!response.ok);
+        let error = response.error.unwrap();
+        assert_eq!(error.code, "search_failed");
+        assert!(error.retryable);
     }
 }
