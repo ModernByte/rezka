@@ -1,6 +1,6 @@
 # SPEC 003: IPC-протокол
 
-- **Статус:** accepted (v0.21.0, protocol v4)
+- **Статус:** accepted (v0.22.0, protocol v4)
 - **Дата:** 2026-12-03
 - **Требования:** FR-070, FR-071, FR-072
 - **Связанные:** ADR-0002, ADR-0014, [`../architecture/ipc-protocol.md`](../architecture/ipc-protocol.md)
@@ -67,9 +67,34 @@
 | `subscribe` | подписка на поток событий |
 | `doctor` | диагностика |
 
-> **Реализация v0.20:** работают `hello`, `ping`, `add`, `list`, `get`,
-> `doctor`; загрузчик в демоне обновляет статусы и прогресс, `get` отдаёт
-> `files`. Остальные команды — контракт на будущее.
+> **Реализация v0.22:** работают `hello`, `ping`, `add`, `list`, `get`,
+> `pause`, `resume`, `cancel`, `retry`, `doctor`; загрузчик в демоне обновляет
+> статусы и прогресс, `get` отдаёт `files`. Остальные команды — контракт на
+> будущее.
+
+### Управление задачами (`pause`/`resume`/`cancel`/`retry`)
+
+Параметры: ровно одно из полей `id` или `all = true`.
+
+```json
+{ "id": "job-1", "cmd": "pause", "params": { "id": "..." } }
+{ "id": "job-2", "cmd": "cancel", "params": { "all": true } }
+```
+
+Ответ: `{ "affected": 1, "ids": ["..."] }`.
+
+| Команда | Допустимые исходные статусы | Результат |
+|---------|-----------------------------|-----------|
+| `pause` | `pending`, `resolving`, `ready`, `downloading` | `paused` |
+| `resume` | `paused` | `ready` (runner подхватит) |
+| `cancel` | `pending`, `resolving`, `ready`, `downloading`, `paused`, `interrupted` | `cancelled` |
+| `retry` | `failed` | `ready`, ошибка сброшена, `failed`-файлы → `pending` |
+
+- Для `id` в неподходящем статусе — `conflict`; `--all` молча пропускает
+  неподходящие задачи.
+- `pause`/`cancel` сигналят активной задаче: текущий файл прерывается, `.part`
+  остаётся; `cancel` переводит незавершённые артефакты в `interrupted`.
+- `resume`/`retry` будят runner через тот же `Notify`, что и `add`.
 
 ### Пример `add`
 

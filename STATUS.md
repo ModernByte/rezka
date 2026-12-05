@@ -4,8 +4,8 @@
 > Детали — в [roadmap](docs/plans/roadmap.md) и [backlog](docs/plans/backlog.md).
 
 - **Текущая фаза:** Phase 1 — Resolve + Download MVP (ядро)
-- **Текущая версия:** `0.21.0`
-- **Последний PR:** failure-политики в runner'е, IPC v4
+- **Текущая версия:** `0.22.0`
+- **Последний PR:** управление задачами (`pause`/`resume`/`cancel`/`retry`)
 - **Обновлено:** 2026-12-05
 
 ---
@@ -56,6 +56,8 @@
 - [x] **Failure-политики** (SPEC 007): downgrade/skip/fail для качества,
       skip/retry/fail для серии, `ArtifactStatus::Skipped`,
       `skipped_files`, `resolved` в задаче, IPC v4 — 221 тест.
+- [x] **Управление задачами**: `pause`/`resume`/`cancel`/`retry` в IPC и CLI
+      (`--all`), `JobControl` с прерыванием активного файла — 230 тестов.
 
 ## Следующее (ближайшие PR)
 
@@ -63,7 +65,6 @@
       `skip`/`retry`/`fail`; загрузка субтитров.
 - [ ] **Лимиты**: per-series/per-host, `start_timeout`, отдельный лимит
       resolve (FR-023/026/027/028).
-- [ ] **Управление задачами**: `pause`/`resume`/`cancel`/`retry` в IPC и CLI.
 - [ ] **Phase 2.5** — `PKGBUILD`, подпись, собственный pacman-репозиторий.
 
 ## Follow-ups

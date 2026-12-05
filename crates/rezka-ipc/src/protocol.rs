@@ -195,6 +195,19 @@ pub struct GetParams {
     pub id: String,
 }
 
+/// Параметры команд управления (`pause`/`resume`/`cancel`/`retry`).
+///
+/// Нужно указать ровно одно из полей: `id` или `all = true`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct JobCmdParams {
+    /// Идентификатор задачи.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<String>,
+    /// Применить ко всем подходящим задачам.
+    #[serde(default)]
+    pub all: bool,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -276,6 +289,16 @@ mod tests {
     fn get_params_parse() {
         let params: GetParams = serde_json::from_str(r#"{"id":"job-1"}"#).unwrap();
         assert_eq!(params.id, "job-1");
+    }
+
+    #[test]
+    fn job_cmd_params_parse() {
+        let params: JobCmdParams = serde_json::from_str(r#"{"id":"job-1"}"#).unwrap();
+        assert_eq!(params.id.as_deref(), Some("job-1"));
+        assert!(!params.all);
+        let params: JobCmdParams = serde_json::from_str(r#"{"all":true}"#).unwrap();
+        assert_eq!(params.id, None);
+        assert!(params.all);
     }
 
     #[test]

@@ -7,7 +7,7 @@
 //!
 //! См. ADR-0015, SPEC 005 и SPEC 006.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
@@ -59,6 +59,56 @@ enum EpisodePlan {
     Skipped { reason: String },
 }
 
+/// Канал управления активными задачами.
+///
+/// Демон держит один экземпляр и передаёт его и планировщику, и IPC-обработчику.
+/// `pause`/`cancel` шлют сигнал в текущую задачу, чтобы она остановилась, не
+/// дожидаясь конца файла; сам статус задачи уже сохранён обработчиком.
+#[derive(Clone, Default)]
+pub struct JobControl {
+    senders: Arc<Mutex<HashMap<JobId, watch::Sender<bool>>>>,
+}
+
+impl JobControl {
+    /// Создаёт пустой реестр активных задач.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    fn register(&self, id: &JobId) -> watch::Receiver<bool> {
+        let (tx, rx) = watch::channel(false);
+        match self.senders.lock() {
+            Ok(mut senders) => {
+                senders.insert(id.clone(), tx);
+            }
+            Err(_) => tracing::warn!(job = %id, "реестр управления отравлен"),
+        }
+        rx
+    }
+
+    fn release(&self, id: &JobId) {
+        if let Ok(mut senders) = self.senders.lock() {
+            senders.remove(id);
+        }
+    }
+
+    /// Просит активную задачу остановиться.
+    ///
+    /// Возвращает `true`, если задача сейчас выполняется.
+    pub fn signal(&self, id: &JobId) -> bool {
+        match self.senders.lock() {
+            Ok(senders) => match senders.get(id) {
+                Some(sender) => {
+                    sender.send_replace(true);
+                    true
+                }
+                None => false,
+            },
+            Err(_) => false,
+        }
+    }
+}
+
 /// Исполняет одну задачу: resolve → артефакты → скачивание.
 pub struct JobExecutor {
     store: Arc<Mutex<Store>>,
@@ -88,17 +138,60 @@ impl JobExecutor {
     /// При ошибке задача переводится в [`JobStatus::Failed`], а ошибка
     /// возвращается для лога планировщика.
     pub async fn execute(&self, job: DownloadJob) -> Result<(), JobError> {
+        self.execute_inner(job, None).await
+    }
+
+    /// Выполняет задачу с возможностью остановки по сигналу `pause`/`cancel`.
+    pub async fn execute_controlled(
+        &self,
+        job: DownloadJob,
+        cancel: watch::Receiver<bool>,
+    ) -> Result<(), JobError> {
+        self.execute_inner(job, Some(cancel)).await
+    }
+
+    async fn execute_inner(
+        &self,
+        job: DownloadJob,
+        cancel: Option<watch::Receiver<bool>>,
+    ) -> Result<(), JobError> {
         let id = job.id.clone();
         let job = Arc::new(Mutex::new(job));
-        let result = self.run(&job).await;
-        if let Err(error) = &result {
-            tracing::warn!(job = %id, code = %error.code, "загрузка не удалась");
-            self.fail(&job, error.clone());
+        let result = match cancel {
+            Some(mut cancel) => {
+                tokio::select! {
+                    biased;
+                    _ = wait_cancel(&mut cancel) => None,
+                    result = self.run(&job) => Some(result),
+                }
+            }
+            None => Some(self.run(&job).await),
+        };
+        let Some(result) = result else {
+            self.after_control(&job);
+            return Ok(());
+        };
+        if self.controlled(&job)? {
+            if let Err(error) = &result {
+                tracing::info!(job = %id, code = %error.code, "задача остановлена извне");
+            }
+            self.after_control(&job);
+            return Ok(());
         }
-        result
+        match result {
+            Ok(()) => self.transition(&job, JobStatus::Completed),
+            Err(error) => {
+                tracing::warn!(job = %id, code = %error.code, "загрузка не удалась");
+                self.fail(&job, error.clone());
+                Err(error)
+            }
+        }
     }
 
     async fn run(&self, job: &Arc<Mutex<DownloadJob>>) -> Result<(), JobError> {
+        if self.controlled(job)? {
+            return Ok(());
+        }
         if lock_job(job)?.status == JobStatus::Pending {
             self.transition(job, JobStatus::Resolving)?;
         }
@@ -112,15 +205,54 @@ impl JobExecutor {
         if lock_job(job)?.status == JobStatus::Resolving {
             self.transition(job, JobStatus::Ready)?;
         }
-        if lock_job(job)?.artifacts.is_empty() {
-            // Все серии пропущены политикой — качать нечего.
-            self.transition(job, JobStatus::Completed)?;
+        if self.controlled(job)? || lock_job(job)?.artifacts.is_empty() {
             return Ok(());
         }
         self.transition(job, JobStatus::Downloading)?;
         self.download_all(job).await?;
-        self.transition(job, JobStatus::Completed)?;
         Ok(())
+    }
+
+    /// Статус задачи в хранилище (источник истины для `pause`/`cancel`).
+    fn stored_status(&self, job: &Arc<Mutex<DownloadJob>>) -> Result<Option<JobStatus>, JobError> {
+        let id = lock_job(job)?.id.clone();
+        let store = self.store.lock().map_err(|_| store_lock_error())?;
+        Ok(store.get_job(&id).map_err(map_store)?.map(|job| job.status))
+    }
+
+    /// Остановлена ли задача извне (`Paused`/`Cancelled`).
+    fn controlled(&self, job: &Arc<Mutex<DownloadJob>>) -> Result<bool, JobError> {
+        Ok(matches!(
+            self.stored_status(job)?,
+            Some(JobStatus::Paused | JobStatus::Cancelled)
+        ))
+    }
+
+    /// Фиксирует прерывание артефактов при отмене задачи.
+    fn after_control(&self, job: &Arc<Mutex<DownloadJob>>) {
+        if !matches!(self.stored_status(job), Ok(Some(JobStatus::Cancelled))) {
+            return;
+        }
+        let snapshot = match job.lock() {
+            Ok(mut job) => {
+                for artifact in &mut job.artifacts {
+                    if matches!(
+                        artifact.status,
+                        ArtifactStatus::ResolvingUrl
+                            | ArtifactStatus::Queued
+                            | ArtifactStatus::Downloading
+                    ) {
+                        let _ = artifact.transition(ArtifactStatus::Interrupted);
+                    }
+                }
+                job.touch();
+                job.clone()
+            }
+            Err(_) => return,
+        };
+        if let Err(err) = self.save(&snapshot) {
+            tracing::warn!(job = %snapshot.id, error = %err.message, "не удалось сохранить отмену");
+        }
     }
 
     /// Разрешает ссылки и создаёт артефакты (по одному на файл).
@@ -362,6 +494,9 @@ impl JobExecutor {
             (job.title.kind, job.failure_policy)
         };
         for index in 0..total {
+            if self.controlled(job)? {
+                return Ok(());
+            }
             let status = lock_job(job)?
                 .artifacts
                 .get(index)
@@ -743,13 +878,33 @@ impl JobExecutor {
     }
 
     fn save(&self, job: &DownloadJob) -> Result<(), JobError> {
+        let mut job = job.clone();
+        self.apply_control(&mut job);
         let store = self.store.lock().map_err(|_| store_lock_error())?;
-        store.save_job(job).map_err(map_store)
+        store.save_job(&job).map_err(map_store)
     }
 
     fn persist(&self, job: &DownloadJob, events: &[DomainEvent]) -> Result<(), JobError> {
+        let mut job = job.clone();
+        self.apply_control(&mut job);
         let store = self.store.lock().map_err(|_| store_lock_error())?;
-        store.persist(job, events).map_err(map_store)
+        store.persist(&job, events).map_err(map_store)
+    }
+
+    /// Не даёт исполнителю перезаписать `Paused`/`Cancelled`, выставленные
+    /// обработчиком IPC, пока задача ещё выполняется.
+    fn apply_control(&self, job: &mut DownloadJob) {
+        if matches!(job.status, JobStatus::Paused | JobStatus::Cancelled) {
+            return;
+        }
+        let Ok(store) = self.store.lock() else {
+            return;
+        };
+        if let Ok(Some(current)) = store.get_job(&job.id)
+            && matches!(current.status, JobStatus::Paused | JobStatus::Cancelled)
+        {
+            job.status = current.status;
+        }
     }
 }
 
@@ -758,6 +913,7 @@ pub struct DownloadRunner {
     executor: Arc<JobExecutor>,
     store: Arc<Mutex<Store>>,
     notify: Arc<Notify>,
+    control: JobControl,
     max_concurrent: usize,
     poll_interval: Duration,
 }
@@ -770,6 +926,7 @@ impl DownloadRunner {
         downloader: Arc<dyn Downloader>,
         config: RunnerConfig,
         notify: Arc<Notify>,
+        control: JobControl,
     ) -> Self {
         let executor = Arc::new(JobExecutor::new(
             store.clone(),
@@ -781,6 +938,7 @@ impl DownloadRunner {
             executor,
             store,
             notify,
+            control,
             max_concurrent: config.max_concurrent_jobs,
             poll_interval: config.poll_interval,
         }
@@ -843,9 +1001,12 @@ impl DownloadRunner {
         for job in jobs {
             active.insert(job.id.clone());
             let executor = self.executor.clone();
+            let control = self.control.clone();
+            let cancel = self.control.register(&job.id);
             tasks.spawn(async move {
                 let id = job.id.clone();
-                let result = executor.execute(job).await;
+                let result = executor.execute_controlled(job, cancel).await;
+                control.release(&id);
                 (id, result)
             });
         }
@@ -916,6 +1077,12 @@ impl ProgressSink for JobProgressSink {
         let Ok(store) = self.store.lock() else {
             return;
         };
+        let mut snapshot = snapshot;
+        if let Ok(Some(current)) = store.get_job(&snapshot.id)
+            && matches!(current.status, JobStatus::Paused | JobStatus::Cancelled)
+        {
+            snapshot.status = current.status;
+        }
         let result = match event {
             Some(event) => store.persist(&snapshot, &[event]),
             None => store.save_job(&snapshot),
@@ -989,6 +1156,18 @@ fn no_match_error(message: impl Into<String>) -> JobError {
 fn lock_job(job: &Arc<Mutex<DownloadJob>>) -> Result<MutexGuard<'_, DownloadJob>, JobError> {
     job.lock()
         .map_err(|_| internal_error("блокировка задачи отравлена"))
+}
+
+async fn wait_cancel(cancel: &mut watch::Receiver<bool>) {
+    if *cancel.borrow() {
+        return;
+    }
+    while cancel.changed().await.is_ok() {
+        if *cancel.borrow() {
+            return;
+        }
+    }
+    std::future::pending::<()>().await;
 }
 
 pub(crate) async fn wait_shutdown(mut shutdown: watch::Receiver<bool>) {
@@ -1524,6 +1703,7 @@ mod tests {
             Arc::new(FakeDownloader::ok()),
             config(&dir),
             notify.clone(),
+            JobControl::new(),
         );
         let (tx, rx) = watch::channel(false);
         let handle = tokio::spawn(runner.run(rx));
@@ -1610,6 +1790,7 @@ mod tests {
             Arc::new(FakeDownloader::ok()),
             config(&dir),
             notify,
+            JobControl::new(),
         );
         let (tx, rx) = watch::channel(false);
         let handle = tokio::spawn(runner.run(rx));
@@ -2014,5 +2195,78 @@ mod tests {
                 .unwrap()
                 .contains("good")
         );
+    }
+
+    struct SlowDownloader;
+
+    #[async_trait]
+    impl Downloader for SlowDownloader {
+        async fn download(
+            &self,
+            request: &DownloadRequest,
+            progress: &dyn ProgressSink,
+        ) -> Result<DownloadOutcome, rezka_downloader::DownloadError> {
+            progress.report(1, Some(100));
+            let _ = request;
+            tokio::time::sleep(Duration::from_secs(30)).await;
+            Ok(DownloadOutcome {
+                bytes: 100,
+                resumed_from: 0,
+                restarted: false,
+                etag: None,
+            })
+        }
+    }
+
+    #[tokio::test]
+    async fn pause_stops_active_download_and_keeps_status() {
+        use rezka_ipc::{Handler, Request};
+
+        let dir = TempDir::new().unwrap();
+        let store = store();
+        let job = job(&movie_title());
+        store.lock().unwrap().save_job(&job).unwrap();
+
+        let control = JobControl::new();
+        let notify = Arc::new(Notify::new());
+        let handler = Arc::new(super::super::handler::DaemonHandler::with_control(
+            store.clone(),
+            Arc::new(MovieResolver::new()),
+            notify.clone(),
+            rezka_core::FailurePolicy::default(),
+            control.clone(),
+        ));
+        let runner = DownloadRunner::new(
+            store.clone(),
+            Arc::new(MovieResolver::new()),
+            Arc::new(SlowDownloader),
+            config(&dir),
+            notify,
+            control,
+        );
+
+        let (tx, rx) = watch::channel(false);
+        let handle = tokio::spawn(runner.run(rx));
+
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while stored(&store, &job).status != JobStatus::Downloading {
+            assert!(Instant::now() < deadline, "задача не начала скачивание");
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+
+        let response = handler
+            .handle(Request::new(
+                "r1",
+                "pause",
+                serde_json::json!({ "id": job.id.as_str() }),
+            ))
+            .await;
+        assert!(response.ok, "ошибка pause: {:?}", response.error);
+
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        assert_eq!(stored(&store, &job).status, JobStatus::Paused);
+
+        let _ = tx.send(true);
+        handle.await.unwrap();
     }
 }
