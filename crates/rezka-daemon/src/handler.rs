@@ -4,10 +4,12 @@ use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
 use rezka_core::{
-    DomainEvent, DownloadJob, EpisodeRange, FailurePolicy, JobId, RangeEnd, Source, Store,
-    TitleKind, VoiceId,
+    DomainEvent, DownloadJob, EpisodeRange, FailurePolicy, JobId, JobStatus, RangeEnd, Source,
+    Store, TitleKind, VoiceId,
 };
-use rezka_ipc::{AddParams, ErrorBody, ErrorCode, GetParams, Handler, Request, Response};
+use rezka_ipc::{
+    AddParams, ErrorBody, ErrorCode, GetParams, Handler, JobCmdParams, Request, Response,
+};
 use rezka_resolver::{
     ResolveError, ResolveOpts, ResolvedTitle, ResolvedVoice, Resolver, Selection,
 };
@@ -15,12 +17,39 @@ use serde_json::{Value, json};
 use tokio::sync::Notify;
 use url::Url;
 
+use crate::download::JobControl;
+
+/// Действие над задачей.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum JobAction {
+    /// Приостановить.
+    Pause,
+    /// Возобновить.
+    Resume,
+    /// Отменить.
+    Cancel,
+    /// Повторить неудачную.
+    Retry,
+}
+
+impl JobAction {
+    fn name(self) -> &'static str {
+        match self {
+            JobAction::Pause => "pause",
+            JobAction::Resume => "resume",
+            JobAction::Cancel => "cancel",
+            JobAction::Retry => "retry",
+        }
+    }
+}
+
 /// Обработчик команд демона.
 pub struct DaemonHandler {
     store: Arc<Mutex<Store>>,
     resolver: Arc<dyn Resolver>,
     notify: Arc<Notify>,
     failure_policy: FailurePolicy,
+    control: JobControl,
 }
 
 impl DaemonHandler {
@@ -55,11 +84,23 @@ impl DaemonHandler {
         notify: Arc<Notify>,
         failure_policy: FailurePolicy,
     ) -> Self {
+        Self::with_control(store, resolver, notify, failure_policy, JobControl::new())
+    }
+
+    /// Создаёт обработчик с общим каналом управления активными задачами.
+    pub fn with_control(
+        store: Arc<Mutex<Store>>,
+        resolver: Arc<dyn Resolver>,
+        notify: Arc<Notify>,
+        failure_policy: FailurePolicy,
+        control: JobControl,
+    ) -> Self {
         Self {
             store,
             resolver,
             notify,
             failure_policy,
+            control,
         }
     }
 
@@ -207,6 +248,147 @@ impl DaemonHandler {
     }
 }
 
+impl DaemonHandler {
+    /// `pause`/`resume`/`cancel`/`retry`: меняет статус задачи и будит runner.
+    fn control(&self, request: Request, action: JobAction) -> Response {
+        let params: JobCmdParams = match serde_json::from_value(request.params.clone()) {
+            Ok(params) => params,
+            Err(err) => {
+                return bad_request(request.id, format!("некорректные параметры: {err}"));
+            }
+        };
+        let (id, all) = match (params.id, params.all) {
+            (Some(id), false) => (Some(JobId::new(id)), false),
+            (None, true) => (None, true),
+            _ => {
+                return bad_request(
+                    request.id,
+                    "укажите ровно одно: id задачи или all = true".to_string(),
+                );
+            }
+        };
+
+        let mut jobs = if all {
+            let store = match self.store.lock() {
+                Ok(store) => store,
+                Err(_) => return internal_error(request.id),
+            };
+            match store.load_jobs() {
+                Ok(jobs) => jobs,
+                Err(err) => {
+                    tracing::error!(error = %err, "не удалось загрузить задачи");
+                    return internal_error(request.id);
+                }
+            }
+        } else {
+            let id = id.expect("id задан для одиночной команды");
+            let store = match self.store.lock() {
+                Ok(store) => store,
+                Err(_) => return internal_error(request.id),
+            };
+            match store.get_job(&id) {
+                Ok(Some(job)) => vec![job],
+                Ok(None) => return not_found(request.id, format!("задача не найдена: {id}")),
+                Err(err) => {
+                    tracing::error!(error = %err, job = %id, "не удалось прочитать задачу");
+                    return internal_error(request.id);
+                }
+            }
+        };
+
+        jobs.retain(|job| Self::applies(action, job.status));
+        if !all && jobs.is_empty() {
+            return Response::err(
+                request.id,
+                ErrorBody::new(
+                    ErrorCode::Conflict,
+                    format!("действие {} неприменимо в текущем статусе", action.name()),
+                    false,
+                ),
+            );
+        }
+
+        let mut affected = Vec::with_capacity(jobs.len());
+        for mut job in jobs {
+            let from = job.status;
+            Self::apply(action, &mut job);
+            if job.status != from {
+                let event = DomainEvent::JobStatusChanged {
+                    job_id: job.id.clone(),
+                    from,
+                    to: job.status,
+                };
+                let result = match self.store.lock() {
+                    Ok(store) => store.persist(&job, &[event]),
+                    Err(_) => return internal_error(request.id),
+                };
+                if let Err(err) = result {
+                    tracing::error!(error = %err, job = %job.id, "не удалось сохранить статус");
+                    return internal_error(request.id);
+                }
+            }
+            match action {
+                JobAction::Pause | JobAction::Cancel => {
+                    self.control.signal(&job.id);
+                }
+                JobAction::Resume | JobAction::Retry => self.notify.notify_one(),
+            }
+            affected.push(job.id.as_str().to_string());
+        }
+
+        Response::ok(
+            request.id,
+            json!({ "affected": affected.len(), "ids": affected }),
+        )
+    }
+
+    fn applies(action: JobAction, status: JobStatus) -> bool {
+        match action {
+            JobAction::Pause => matches!(
+                status,
+                JobStatus::Pending
+                    | JobStatus::Resolving
+                    | JobStatus::Ready
+                    | JobStatus::Downloading
+            ),
+            JobAction::Resume => status == JobStatus::Paused,
+            JobAction::Cancel => matches!(
+                status,
+                JobStatus::Pending
+                    | JobStatus::Resolving
+                    | JobStatus::Ready
+                    | JobStatus::Downloading
+                    | JobStatus::Paused
+                    | JobStatus::Interrupted
+            ),
+            JobAction::Retry => status == JobStatus::Failed,
+        }
+    }
+
+    fn apply(action: JobAction, job: &mut DownloadJob) {
+        match action {
+            JobAction::Pause => job.status = JobStatus::Paused,
+            JobAction::Resume => job.status = JobStatus::Ready,
+            JobAction::Cancel => job.status = JobStatus::Cancelled,
+            JobAction::Retry => {
+                job.status = JobStatus::Ready;
+                job.error = None;
+                for artifact in &mut job.artifacts {
+                    if artifact.status == rezka_core::ArtifactStatus::Failed {
+                        let _ = artifact.transition(rezka_core::ArtifactStatus::Pending);
+                        artifact.downloaded_bytes = 0;
+                    }
+                }
+                if job.artifacts.is_empty() {
+                    job.resolved = false;
+                    job.skipped_at_resolve = 0;
+                }
+            }
+        }
+        job.touch();
+    }
+}
+
 #[async_trait]
 impl Handler for DaemonHandler {
     async fn handle(&self, request: Request) -> Response {
@@ -215,6 +397,10 @@ impl Handler for DaemonHandler {
             "list" => self.list(request),
             "get" => self.get(request),
             "add" => self.add(request).await,
+            "pause" => self.control(request, JobAction::Pause),
+            "resume" => self.control(request, JobAction::Resume),
+            "cancel" => self.control(request, JobAction::Cancel),
+            "retry" => self.control(request, JobAction::Retry),
             "doctor" => self.doctor(request),
             _ => Response::err(
                 request.id,
@@ -611,6 +797,11 @@ mod tests {
         response.result.unwrap()["job"].clone()
     }
 
+    fn ok_result(response: Response) -> Value {
+        assert!(response.ok, "ошибка: {:?}", response.error);
+        response.result.unwrap()
+    }
+
     #[tokio::test]
     async fn add_movie_creates_pending_job_with_defaults() {
         let (handler, resolver) = handler_with(movie_title());
@@ -880,5 +1071,118 @@ mod tests {
             "Дубляж".to_string()
         );
         assert_eq!(select_voice(&title, None).unwrap().name, "LostFilm");
+    }
+
+    fn shared_handler() -> (DaemonHandler, Arc<Mutex<Store>>) {
+        let resolver = Arc::new(FakeResolver::new(movie_title()));
+        let store = Arc::new(Mutex::new(Store::open_in_memory().unwrap()));
+        let handler = DaemonHandler::with_control(
+            store.clone(),
+            resolver,
+            Arc::new(Notify::new()),
+            FailurePolicy::default(),
+            JobControl::new(),
+        );
+        (handler, store)
+    }
+
+    async fn add_movie(handler: &DaemonHandler) -> String {
+        let job = ok_job(
+            call(
+                handler,
+                "add",
+                json!({ "url": "https://rezka.ag/films/x", "voice": "3" }),
+            )
+            .await,
+        );
+        job["id"].as_str().unwrap().to_string()
+    }
+
+    async fn job_status(handler: &DaemonHandler, id: &str) -> String {
+        let result = ok_result(call(handler, "get", json!({ "id": id })).await);
+        result["job"]["status"].as_str().unwrap().to_string()
+    }
+
+    #[tokio::test]
+    async fn pause_and_resume_change_status() {
+        let (handler, _store) = shared_handler();
+        let id = add_movie(&handler).await;
+
+        let result = ok_result(call(&handler, "pause", json!({ "id": id })).await);
+        assert_eq!(result["affected"], 1);
+        assert_eq!(job_status(&handler, &id).await, "paused");
+
+        let result = ok_result(call(&handler, "resume", json!({ "id": id })).await);
+        assert_eq!(result["affected"], 1);
+        assert_eq!(job_status(&handler, &id).await, "ready");
+    }
+
+    #[tokio::test]
+    async fn cancel_marks_job_cancelled() {
+        let (handler, _store) = shared_handler();
+        let id = add_movie(&handler).await;
+        let result = ok_result(call(&handler, "cancel", json!({ "id": id })).await);
+        assert_eq!(result["affected"], 1);
+        assert_eq!(job_status(&handler, &id).await, "cancelled");
+    }
+
+    #[tokio::test]
+    async fn retry_failed_job_resets_status() {
+        let (handler, store) = shared_handler();
+        let id = add_movie(&handler).await;
+        {
+            let store = store.lock().unwrap();
+            let mut job = store.get_job(&JobId::new(id.clone())).unwrap().unwrap();
+            job.status = JobStatus::Failed;
+            store.save_job(&job).unwrap();
+        }
+
+        let result = ok_result(call(&handler, "retry", json!({ "id": id })).await);
+        assert_eq!(result["affected"], 1);
+        assert_eq!(job_status(&handler, &id).await, "ready");
+    }
+
+    #[tokio::test]
+    async fn control_requires_id_or_all() {
+        let (handler, _store) = shared_handler();
+        let response = call(&handler, "pause", json!({})).await;
+        assert!(!response.ok);
+        assert_eq!(response.error.unwrap().code, "bad_request");
+    }
+
+    #[tokio::test]
+    async fn control_unknown_job_is_not_found() {
+        let (handler, _store) = shared_handler();
+        let response = call(&handler, "pause", json!({ "id": "missing" })).await;
+        assert!(!response.ok);
+        assert_eq!(response.error.unwrap().code, "not_found");
+    }
+
+    #[tokio::test]
+    async fn pause_cancelled_job_conflicts() {
+        let (handler, _store) = shared_handler();
+        let id = add_movie(&handler).await;
+        ok_result(call(&handler, "cancel", json!({ "id": id })).await);
+        let response = call(&handler, "pause", json!({ "id": id })).await;
+        assert!(!response.ok);
+        assert_eq!(response.error.unwrap().code, "conflict");
+    }
+
+    #[tokio::test]
+    async fn retry_all_only_touches_failed() {
+        let (handler, store) = shared_handler();
+        let first = add_movie(&handler).await;
+        let second = add_movie(&handler).await;
+        {
+            let store = store.lock().unwrap();
+            let mut job = store.get_job(&JobId::new(second.clone())).unwrap().unwrap();
+            job.status = JobStatus::Failed;
+            store.save_job(&job).unwrap();
+        }
+
+        let result = ok_result(call(&handler, "retry", json!({ "all": true })).await);
+        assert_eq!(result["affected"], 1);
+        assert_eq!(job_status(&handler, &second).await, "ready");
+        assert_eq!(job_status(&handler, &first).await, "pending");
     }
 }

@@ -3,7 +3,8 @@
 //! Жизненный цикл демона Rezka: конфиг → хранилище → recovery → IPC-сервер,
 //! с graceful shutdown по SIGTERM/SIGINT.
 //!
-//! Команды IPC (`add`, `get`, `list`, `doctor`) реализованы в [`DaemonHandler`].
+//! Команды IPC (`add`, `get`, `list`, `pause`/`resume`/`cancel`/`retry`,
+//! `doctor`) реализованы в [`DaemonHandler`].
 
 mod download;
 mod handler;
@@ -18,7 +19,7 @@ use rezka_ipc::{Server, ServerError};
 use rezka_resolver::{DEFAULT_MIRRORS, MirrorResolver, ResolveError, Resolver};
 use tokio::sync::{Notify, watch};
 
-pub use download::{DownloadRunner, JobExecutor, RunnerConfig};
+pub use download::{DownloadRunner, JobControl, JobExecutor, RunnerConfig};
 pub use handler::DaemonHandler;
 
 /// Ошибки демона.
@@ -93,13 +94,15 @@ pub async fn run(options: DaemonOptions) -> Result<(), DaemonError> {
     )?);
     let runner_config = RunnerConfig::from_config(&config)?;
     let notify = Arc::new(Notify::new());
-    let handler = Arc::new(DaemonHandler::with_policy(
+    let control = JobControl::new();
+    let handler = Arc::new(DaemonHandler::with_control(
         store.clone(),
         resolver.clone(),
         notify.clone(),
         config.failure,
+        control.clone(),
     ));
-    let runner = DownloadRunner::new(store, resolver, downloader, runner_config, notify);
+    let runner = DownloadRunner::new(store, resolver, downloader, runner_config, notify, control);
 
     let server = Server::bind(&options.socket_path)
         .await?
@@ -108,6 +111,10 @@ pub async fn run(options: DaemonOptions) -> Result<(), DaemonError> {
             "list".to_string(),
             "get".to_string(),
             "add".to_string(),
+            "pause".to_string(),
+            "resume".to_string(),
+            "cancel".to_string(),
+            "retry".to_string(),
             "doctor".to_string(),
         ]);
 

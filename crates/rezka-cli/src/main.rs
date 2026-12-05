@@ -59,10 +59,10 @@ async fn main() -> ExitCode {
         }
         Command::Doctor { repair } => run_doctor(&socket, &config_path, repair),
         Command::Search { .. } => not_implemented("search"),
-        Command::Pause { .. } => not_implemented("pause"),
-        Command::Resume { .. } => not_implemented("resume"),
-        Command::Cancel { .. } => not_implemented("cancel"),
-        Command::Retry { .. } => not_implemented("retry"),
+        Command::Pause { id, all } => client_control(&socket, "pause", id, all).await,
+        Command::Resume { id, all } => client_control(&socket, "resume", id, all).await,
+        Command::Cancel { id, all } => client_control(&socket, "cancel", id, all).await,
+        Command::Retry { id, all } => client_control(&socket, "retry", id, all).await,
         Command::Config { cmd } => run_config(cmd, &config_path),
     }
 }
@@ -176,6 +176,29 @@ async fn client_list(socket: &Path, status: Option<&str>, json: bool) -> ExitCod
             job["quality"].as_str().unwrap_or("?"),
             job["title"].as_str().unwrap_or("")
         );
+    }
+    ExitCode::from(exit_code::OK)
+}
+
+async fn client_control(socket: &Path, cmd: &str, id: Option<String>, all: bool) -> ExitCode {
+    if id.is_some() == all {
+        eprintln!("rezka: укажите <id> или --all");
+        return ExitCode::from(exit_code::USAGE);
+    }
+    let mut client = match connect_client(socket).await {
+        Ok(client) => client,
+        Err(code) => return code,
+    };
+    let params = json!({ "id": id, "all": all });
+    let result = match call_json(&mut client, cmd, params).await {
+        Ok(result) => result,
+        Err(code) => return code,
+    };
+    let affected = result["affected"].as_u64().unwrap_or(0);
+    if affected == 0 {
+        println!("нет подходящих задач");
+    } else {
+        println!("{cmd}: затронуто {affected}");
     }
     ExitCode::from(exit_code::OK)
 }

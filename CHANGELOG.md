@@ -3,6 +3,32 @@
 Формат основан на [Keep a Changelog](https://keepachangelog.com/ru/1.1.0/).
 Версионирование — [SemVer](https://semver.org/lang/ru/).
 
+## [0.22.0] - 2026-12-05
+
+### Added
+
+- **Управление задачами**: IPC-команды `pause`, `resume`, `cancel`, `retry`
+  (по `id` или `all = true`) и одноимённые команды CLI.
+  - `pause` — `pending`/`resolving`/`ready`/`downloading` → `paused`;
+  - `resume` — `paused` → `ready`, runner подхватывает по `Notify`;
+  - `cancel` — активные статусы → `cancelled`, незавершённые артефакты →
+    `interrupted`, `.part` сохраняется;
+  - `retry` — `failed` → `ready`, ошибка сбрасывается, `failed`-файлы →
+    `pending`; если файлов не было — повторный resolve.
+- `JobControl` — реестр активных задач: `pause`/`cancel` прерывают текущий
+  файл через `watch`-канал, не дожидаясь конца загрузки.
+- `DaemonHandler::with_control`; capabilities `pause`, `resume`, `cancel`,
+  `retry`.
+- Ответ команд управления: `{ "affected": N, "ids": [...] }`.
+
+### Changed
+
+- Исполнитель не перезаписывает `paused`/`cancelled`, выставленные через IPC:
+  статус из хранилища имеет приоритет над устаревшим снимком задачи.
+- Для `id` в неподходящем статусе — `conflict`; `all` пропускает неподходящие
+  задачи.
+- Тесты: всего 230.
+
 ## [0.21.0] - 2026-12-05
 
 ### Added
