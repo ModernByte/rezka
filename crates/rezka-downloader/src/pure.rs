@@ -23,6 +23,8 @@ pub struct PureRustOptions {
     pub max_attempts: u32,
     /// Базовая пауза перед повтором; дальше — экспоненциально.
     pub retry_delay: Duration,
+    /// Сколько ждать ответа сервера (заголовков) до старта загрузки.
+    pub start_timeout: Duration,
     /// Настройки HTTP-транспорта.
     pub http: HttpOptions,
 }
@@ -32,6 +34,7 @@ impl Default for PureRustOptions {
         Self {
             max_attempts: 3,
             retry_delay: Duration::from_secs(5),
+            start_timeout: Duration::from_secs(10),
             http: HttpOptions::default(),
         }
     }
@@ -81,6 +84,27 @@ impl PureRustDownloader {
         })
     }
 
+    /// Открывает поток, ограничивая ожидание ответа `start_timeout`.
+    async fn open_stream(
+        &self,
+        url: &Url,
+        range_from: Option<u64>,
+        if_range: Option<&str>,
+    ) -> Result<HttpStream, rezka_net::HttpError> {
+        match tokio::time::timeout(
+            self.options.start_timeout,
+            self.client.get_stream(url, range_from, if_range),
+        )
+        .await
+        {
+            Ok(result) => result,
+            Err(_) => Err(rezka_net::HttpError::Transient(format!(
+                "сервер не ответил за {} с",
+                self.options.start_timeout.as_secs_f32()
+            ))),
+        }
+    }
+
     async fn attempt(
         &self,
         url: &Url,
@@ -93,8 +117,7 @@ impl PureRustDownloader {
         let initial_resume = state.resume_from;
 
         let mut stream = match self
-            .client
-            .get_stream(url, range_from(state), state.validator.as_deref())
+            .open_stream(url, range_from(state), state.validator.as_deref())
             .await
         {
             Ok(stream) => stream,
@@ -103,7 +126,7 @@ impl PureRustDownloader {
                 reset_part(part).await?;
                 state.resume_from = 0;
                 state.restarted = true;
-                self.client.get_stream(url, None, None).await?
+                self.open_stream(url, None, None).await?
             }
             Err(err) => return Err(err.into()),
         };

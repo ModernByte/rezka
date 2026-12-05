@@ -11,6 +11,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
+use futures_util::StreamExt;
 use rezka_core::{
     ArtifactId, ArtifactKind, ArtifactStatus, Config, DomainEvent, DownloadJob, EpisodeFailAction,
     EpisodeRange, EpisodeRef, ErrorCategory, FailurePolicy, FileArtifact, JobError, JobId,
@@ -29,6 +30,8 @@ pub struct RunnerConfig {
     pub naming: NamingConfig,
     /// Максимум одновременно обрабатываемых задач.
     pub max_concurrent_jobs: usize,
+    /// Максимум одновременных файлов одной задачи (серий).
+    pub max_concurrent_artifacts: usize,
     /// Как часто сохранять промежуточный прогресс.
     pub progress_interval: Duration,
     /// Как часто проверять очередь без уведомления.
@@ -42,6 +45,8 @@ impl RunnerConfig {
         Ok(Self {
             naming: config.naming.clone(),
             max_concurrent_jobs: config.download.max_concurrent_downloads.max(1) as usize,
+            max_concurrent_artifacts: config.download.max_concurrent_episodes_per_series.max(1)
+                as usize,
             progress_interval: Duration::from_secs(1),
             poll_interval: Duration::from_secs(1),
         })
@@ -493,66 +498,94 @@ impl JobExecutor {
             let job = lock_job(job)?;
             (job.title.kind, job.failure_policy)
         };
-        for index in 0..total {
-            if self.controlled(job)? {
-                return Ok(());
-            }
-            let status = lock_job(job)?
-                .artifacts
-                .get(index)
-                .map(|artifact| artifact.status)
-                .ok_or_else(|| internal_error("артефакт исчез из задачи"))?;
-            match status {
-                ArtifactStatus::Completed | ArtifactStatus::Skipped => continue,
-                ArtifactStatus::Failed => {
-                    if kind == TitleKind::Series
-                        && policy.on_episode_fail == EpisodeFailAction::SkipEpisode
-                    {
-                        self.skip_artifact(job, index, None)?;
-                        continue;
-                    }
-                    return Err(job_error(
-                        "artifact_failed",
-                        format!("файл {} уже завершился ошибкой", index + 1),
-                        ErrorCategory::Permanent,
-                        false,
-                    ));
-                }
-                _ => {}
-            }
-            self.prepare_artifact(job, index)?;
+        let limit = self.config.max_concurrent_artifacts.max(1);
+        let mut stream = futures_util::stream::iter(0..total)
+            .map(|index| async move { self.download_one(job, index, kind, policy).await })
+            .buffer_unordered(limit);
 
-            match self.download_artifact(job, index).await {
-                Ok(outcome) => self.complete_artifact(job, index, outcome)?,
-                Err(error) if error.category == ErrorCategory::Disk => {
-                    self.fail_artifact(job, index, error.clone())?;
-                    return Err(error);
-                }
-                Err(error) => match policy.on_episode_fail {
-                    EpisodeFailAction::SkipEpisode if kind == TitleKind::Series => {
-                        self.skip_artifact(job, index, Some(error))?;
-                    }
-                    EpisodeFailAction::Retry => {
-                        if let Err(refresh_error) = self.refresh_artifact(job, index).await {
-                            self.fail_artifact(job, index, refresh_error.clone())?;
-                            return Err(refresh_error);
-                        }
-                        match self.download_artifact(job, index).await {
-                            Ok(outcome) => self.complete_artifact(job, index, outcome)?,
-                            Err(second) => {
-                                self.fail_artifact(job, index, second.clone())?;
-                                return Err(second);
-                            }
-                        }
-                    }
-                    _ => {
-                        self.fail_artifact(job, index, error.clone())?;
-                        return Err(error);
-                    }
-                },
+        let mut first_error = None;
+        while let Some(result) = stream.next().await {
+            if let Err(error) = result
+                && first_error.is_none()
+            {
+                first_error = Some(error);
             }
         }
-        Ok(())
+        match first_error {
+            Some(error) => Err(error),
+            None => Ok(()),
+        }
+    }
+
+    /// Скачивает один артефакт с учётом его текущего статуса и политики сбоев.
+    async fn download_one(
+        &self,
+        job: &Arc<Mutex<DownloadJob>>,
+        index: usize,
+        kind: TitleKind,
+        policy: FailurePolicy,
+    ) -> Result<(), JobError> {
+        if self.controlled(job)? {
+            return Ok(());
+        }
+        let status = lock_job(job)?
+            .artifacts
+            .get(index)
+            .map(|artifact| artifact.status)
+            .ok_or_else(|| internal_error("артефакт исчез из задачи"))?;
+        match status {
+            ArtifactStatus::Completed | ArtifactStatus::Skipped => return Ok(()),
+            ArtifactStatus::Failed => {
+                if kind == TitleKind::Series
+                    && policy.on_episode_fail == EpisodeFailAction::SkipEpisode
+                {
+                    self.skip_artifact(job, index, None)?;
+                    return Ok(());
+                }
+                return Err(job_error(
+                    "artifact_failed",
+                    format!("файл {} уже завершился ошибкой", index + 1),
+                    ErrorCategory::Permanent,
+                    false,
+                ));
+            }
+            _ => {}
+        }
+        if self.controlled(job)? {
+            return Ok(());
+        }
+        self.prepare_artifact(job, index)?;
+
+        match self.download_artifact(job, index).await {
+            Ok(outcome) => self.complete_artifact(job, index, outcome),
+            Err(error) if error.category == ErrorCategory::Disk => {
+                self.fail_artifact(job, index, error.clone())?;
+                Err(error)
+            }
+            Err(error) => match policy.on_episode_fail {
+                EpisodeFailAction::SkipEpisode if kind == TitleKind::Series => {
+                    self.skip_artifact(job, index, Some(error))?;
+                    Ok(())
+                }
+                EpisodeFailAction::Retry => {
+                    if let Err(refresh_error) = self.refresh_artifact(job, index).await {
+                        self.fail_artifact(job, index, refresh_error.clone())?;
+                        return Err(refresh_error);
+                    }
+                    match self.download_artifact(job, index).await {
+                        Ok(outcome) => self.complete_artifact(job, index, outcome),
+                        Err(second) => {
+                            self.fail_artifact(job, index, second.clone())?;
+                            Err(second)
+                        }
+                    }
+                }
+                _ => {
+                    self.fail_artifact(job, index, error.clone())?;
+                    Err(error)
+                }
+            },
+        }
     }
 
     /// Скачивает текущий артефакт, обновляя прогресс задачи.
@@ -1524,6 +1557,7 @@ mod tests {
                 ..NamingConfig::default()
             },
             max_concurrent_jobs: 2,
+            max_concurrent_artifacts: 2,
             progress_interval: Duration::from_millis(50),
             poll_interval: Duration::from_millis(20),
         }
@@ -2268,5 +2302,55 @@ mod tests {
 
         let _ = tx.send(true);
         handle.await.unwrap();
+    }
+
+    struct ConcurrencyDownloader {
+        current: Arc<AtomicUsize>,
+        max: Arc<AtomicUsize>,
+    }
+
+    #[async_trait]
+    impl Downloader for ConcurrencyDownloader {
+        async fn download(
+            &self,
+            request: &DownloadRequest,
+            progress: &dyn ProgressSink,
+        ) -> Result<DownloadOutcome, rezka_downloader::DownloadError> {
+            let now = self.current.fetch_add(1, Ordering::SeqCst) + 1;
+            self.max.fetch_max(now, Ordering::SeqCst);
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            self.current.fetch_sub(1, Ordering::SeqCst);
+            if let Some(parent) = request.target_path.parent() {
+                std::fs::create_dir_all(parent).unwrap();
+            }
+            std::fs::write(&request.target_path, b"0123456789").unwrap();
+            progress.report(10, Some(10));
+            Ok(DownloadOutcome {
+                bytes: 10,
+                resumed_from: 0,
+                restarted: false,
+                etag: Some("etag".into()),
+            })
+        }
+    }
+
+    #[tokio::test]
+    async fn series_downloads_episodes_in_parallel_up_to_limit() {
+        let dir = TempDir::new().unwrap();
+        let store = store();
+        let job = policy_series_job(two_episode_range(), FailurePolicy::default());
+        let max = Arc::new(AtomicUsize::new(0));
+        let downloader = Arc::new(ConcurrencyDownloader {
+            current: Arc::new(AtomicUsize::new(0)),
+            max: max.clone(),
+        });
+        let executor = executor(store.clone(), Arc::new(SeriesResolver), downloader, &dir);
+
+        executor.execute(job.clone()).await.unwrap();
+
+        let stored = stored(&store, &job);
+        assert_eq!(stored.status, JobStatus::Completed);
+        assert_eq!(stored.artifacts.len(), 2);
+        assert_eq!(max.load(Ordering::SeqCst), 2);
     }
 }

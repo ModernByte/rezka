@@ -3,6 +3,29 @@
 Формат основан на [Keep a Changelog](https://keepachangelog.com/ru/1.1.0/).
 Версионирование — [SemVer](https://semver.org/lang/ru/).
 
+## [0.23.0] - 2026-12-05
+
+### Added
+
+- **Параллельная загрузка серий внутри задачи**: файлы качаются через
+  `buffer_unordered` до `download.max_concurrent_episodes_per_series`
+  (FR-023). Политика сбоев применяется к каждой серии независимо.
+- **`start_timeout`** (FR-026): `PureRustOptions::start_timeout` ограничивает
+  ожидание заголовков ответа; истёкший таймаут — `Transient` и повторяется по
+  `max_attempts`.
+- Демон оборачивает backend в `LimitedDownloader`, поэтому
+  `max_concurrent_downloads` — это глобальный предел одновременных файлов,
+  даже когда несколько задач качают серии параллельно.
+
+### Changed
+
+- `RunnerConfig` получил `max_concurrent_artifacts`
+  (`max_concurrent_episodes_per_series`).
+- `download_all` разделён на планировщик и `download_one`; первая ошибка
+  возвращается после завершения уже запущенных файлов.
+- Тесты: всего 232 (включая интеграционный тест `start_timeout` и проверку
+  параллелизма серий).
+
 ## [0.22.0] - 2026-12-05
 
 ### Added

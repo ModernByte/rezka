@@ -14,7 +14,9 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use rezka_core::{Config, ConfigError, NamingError, Store, StoreError};
-use rezka_downloader::{DownloadError, Downloader, PureRustDownloader, PureRustOptions};
+use rezka_downloader::{
+    DownloadError, Downloader, LimitedDownloader, PureRustDownloader, PureRustOptions,
+};
 use rezka_ipc::{Server, ServerError};
 use rezka_resolver::{DEFAULT_MIRRORS, MirrorResolver, ResolveError, Resolver};
 use tokio::sync::{Notify, watch};
@@ -89,8 +91,9 @@ pub async fn run(options: DaemonOptions) -> Result<(), DaemonError> {
 
     let store = Arc::new(Mutex::new(store));
     let resolver = build_resolver(&config)?;
-    let downloader: Arc<dyn Downloader> = Arc::new(PureRustDownloader::with_options(
-        pure_rust_options(&config),
+    let downloader: Arc<dyn Downloader> = Arc::new(LimitedDownloader::new(
+        PureRustDownloader::with_options(pure_rust_options(&config))?,
+        config.download.max_concurrent_downloads.max(1) as usize,
     )?);
     let runner_config = RunnerConfig::from_config(&config)?;
     let notify = Arc::new(Notify::new());
@@ -144,6 +147,7 @@ fn pure_rust_options(config: &Config) -> PureRustOptions {
     PureRustOptions {
         max_attempts: config.download.max_attempts.max(1),
         retry_delay: Duration::from_secs(config.download.retry_delay_secs),
+        start_timeout: Duration::from_secs(config.download.start_timeout_secs.max(1)),
         ..PureRustOptions::default()
     }
 }

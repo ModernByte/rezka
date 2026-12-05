@@ -9,7 +9,7 @@ use async_trait::async_trait;
 use rezka_core::{ArtifactKind, Quality};
 use rezka_downloader::{
     DownloadError, DownloadOutcome, DownloadRequest, Downloader, LimitedDownloader, ProgressSink,
-    PureRustDownloader,
+    PureRustDownloader, PureRustOptions,
 };
 use rezka_net::HttpClient;
 use tempfile::TempDir;
@@ -415,4 +415,37 @@ async fn zero_concurrency_is_rejected() {
         LimitedDownloader::new(fake, 0),
         Err(DownloadError::Internal(_))
     ));
+}
+
+#[tokio::test]
+async fn start_timeout_reports_transient() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        if let Ok((socket, _)) = listener.accept().await {
+            // Держим соединение, но не отвечаем.
+            tokio::time::sleep(Duration::from_secs(5)).await;
+            drop(socket);
+        }
+    });
+
+    let tmp = TempDir::new().unwrap();
+    let options = PureRustOptions {
+        max_attempts: 1,
+        start_timeout: Duration::from_millis(100),
+        ..PureRustOptions::default()
+    };
+    let downloader = PureRustDownloader::with_options(options).unwrap();
+    let error = downloader
+        .download(
+            &request(
+                format!("http://{addr}/video.mp4"),
+                tmp.path().join("video.mp4"),
+            ),
+            &|_, _| {},
+        )
+        .await
+        .unwrap_err();
+
+    assert!(matches!(error, DownloadError::Transient(_)));
 }
