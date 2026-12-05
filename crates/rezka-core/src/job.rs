@@ -48,6 +48,9 @@ pub struct JobProgress {
     pub speed_bps: Option<u64>,
     /// Оценка времени до завершения, секунды.
     pub eta_seconds: Option<u64>,
+    /// Сколько файлов пропущено по политике сбоев (не входит в прогресс).
+    #[serde(default)]
+    pub skipped_files: u32,
 }
 
 impl JobProgress {
@@ -78,6 +81,12 @@ pub struct DownloadJob {
     pub priority: Priority,
     /// Политика при сбоях (переопределяет глобальную).
     pub failure_policy: FailurePolicy,
+    /// Разрешён ли список файлов (даже если он пуст из-за политики `skip`).
+    #[serde(default)]
+    pub resolved: bool,
+    /// Сколько серий пропущено на этапе resolve (по политике сбоев).
+    #[serde(default)]
+    pub skipped_at_resolve: u32,
     /// Текущий статус.
     pub status: JobStatus,
     /// Время создания.
@@ -110,6 +119,8 @@ impl DownloadJob {
             download_subtitles: false,
             priority: Priority::default(),
             failure_policy: FailurePolicy::default(),
+            resolved: false,
+            skipped_at_resolve: 0,
             status: JobStatus::Pending,
             created_at: now,
             updated_at: now,

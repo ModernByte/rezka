@@ -93,10 +93,11 @@ pub async fn run(options: DaemonOptions) -> Result<(), DaemonError> {
     )?);
     let runner_config = RunnerConfig::from_config(&config)?;
     let notify = Arc::new(Notify::new());
-    let handler = Arc::new(DaemonHandler::with_shared(
+    let handler = Arc::new(DaemonHandler::with_policy(
         store.clone(),
         resolver.clone(),
         notify.clone(),
+        config.failure,
     ));
     let runner = DownloadRunner::new(store, resolver, downloader, runner_config, notify);
 

@@ -63,7 +63,7 @@ impl JobStatus {
             (self, next),
             (Pending, Resolving | Failed | Cancelled)
                 | (Resolving, Ready | Failed | Cancelled | Interrupted)
-                | (Ready, Downloading | Paused | Failed | Cancelled)
+                | (Ready, Downloading | Paused | Failed | Cancelled | Completed)
                 | (
                     Downloading,
                     Paused | Completed | Failed | Cancelled | Interrupted
@@ -98,12 +98,14 @@ pub enum ArtifactStatus {
     Failed,
     /// Прерван (краш/рестарт).
     Interrupted,
+    /// Пропущен по политике сбоев.
+    Skipped,
 }
 
 impl ArtifactStatus {
     /// Является ли статус конечным.
     pub fn is_terminal(self) -> bool {
-        matches!(self, ArtifactStatus::Completed)
+        matches!(self, ArtifactStatus::Completed | ArtifactStatus::Skipped)
     }
 
     /// Строковое представление (для хранения в БД).
@@ -117,6 +119,7 @@ impl ArtifactStatus {
             ArtifactStatus::Completed => "completed",
             ArtifactStatus::Failed => "failed",
             ArtifactStatus::Interrupted => "interrupted",
+            ArtifactStatus::Skipped => "skipped",
         }
     }
 
@@ -124,17 +127,18 @@ impl ArtifactStatus {
     #[allow(clippy::match_like_matches_macro)]
     pub fn can_transition_to(self, next: ArtifactStatus) -> bool {
         use ArtifactStatus::{
-            Completed, Downloading, Failed, Interrupted, Pending, Queued, ResolvingUrl, Verifying,
+            Completed, Downloading, Failed, Interrupted, Pending, Queued, ResolvingUrl, Skipped,
+            Verifying,
         };
         matches!(
             (self, next),
             (Pending, ResolvingUrl | Failed)
-                | (ResolvingUrl, Queued | Failed | Interrupted)
-                | (Queued, Downloading | Failed | Interrupted)
-                | (Downloading, Verifying | Failed | Interrupted)
+                | (ResolvingUrl, Queued | Failed | Interrupted | Skipped)
+                | (Queued, Downloading | Failed | Interrupted | Skipped)
+                | (Downloading, Verifying | Failed | Interrupted | Skipped)
                 | (Verifying, Completed | Failed)
-                | (Failed, Pending)
-                | (Interrupted, Queued | Failed)
+                | (Failed, Pending | Skipped)
+                | (Interrupted, Queued | Failed | Skipped)
         )
     }
 }
@@ -189,7 +193,8 @@ mod tests {
     fn job_invalid_transitions() {
         assert!(!JobStatus::Pending.can_transition_to(JobStatus::Completed));
         assert!(!JobStatus::Completed.can_transition_to(JobStatus::Downloading));
-        assert!(!JobStatus::Ready.can_transition_to(JobStatus::Completed));
+        // Все серии пропущены политикой — качать нечего.
+        assert!(JobStatus::Ready.can_transition_to(JobStatus::Completed));
     }
 
     #[test]

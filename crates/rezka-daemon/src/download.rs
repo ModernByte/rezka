@@ -12,12 +12,13 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 use rezka_core::{
-    ArtifactId, ArtifactKind, ArtifactStatus, Config, DomainEvent, DownloadJob, ErrorCategory,
-    FileArtifact, JobError, JobId, JobStatus, NamingConfig, NamingError, Store, StoreError,
-    download_root, plan_path,
+    ArtifactId, ArtifactKind, ArtifactStatus, Config, DomainEvent, DownloadJob, EpisodeFailAction,
+    EpisodeRange, EpisodeRef, ErrorCategory, FailurePolicy, FileArtifact, JobError, JobId,
+    JobStatus, MissingQualityAction, NamingConfig, NamingError, Quality, RangeEnd, Store,
+    StoreError, TitleKind, download_root, plan_path,
 };
 use rezka_downloader::{DownloadOutcome, DownloadRequest, Downloader, ProgressSink};
-use rezka_resolver::{ResolveError, ResolveOpts, Resolver, Selection};
+use rezka_resolver::{ResolveError, ResolveOpts, ResolvedFile, ResolvedTitle, Resolver, Selection};
 use tokio::sync::{Notify, watch};
 use tokio::task::JoinSet;
 
@@ -45,6 +46,17 @@ impl RunnerConfig {
             poll_interval: Duration::from_secs(1),
         })
     }
+}
+
+/// Решение по одной серии при resolve.
+enum EpisodePlan {
+    /// Файл готов к скачиванию.
+    File {
+        file: ResolvedFile,
+        downgraded: Option<(Quality, Quality)>,
+    },
+    /// Серия пропущена по политике сбоев.
+    Skipped { reason: String },
 }
 
 /// Исполняет одну задачу: resolve → артефакты → скачивание.
@@ -90,11 +102,20 @@ impl JobExecutor {
         if lock_job(job)?.status == JobStatus::Pending {
             self.transition(job, JobStatus::Resolving)?;
         }
-        if lock_job(job)?.artifacts.is_empty() {
+        let needs_resolve = {
+            let job = lock_job(job)?;
+            !job.resolved && job.artifacts.is_empty()
+        };
+        if needs_resolve {
             self.resolve_into(job).await?;
         }
         if lock_job(job)?.status == JobStatus::Resolving {
             self.transition(job, JobStatus::Ready)?;
+        }
+        if lock_job(job)?.artifacts.is_empty() {
+            // Все серии пропущены политикой — качать нечего.
+            self.transition(job, JobStatus::Completed)?;
+            return Ok(());
         }
         self.transition(job, JobStatus::Downloading)?;
         self.download_all(job).await?;
@@ -103,14 +124,18 @@ impl JobExecutor {
     }
 
     /// Разрешает ссылки и создаёт артефакты (по одному на файл).
+    ///
+    /// Серии разрешаются по одной, чтобы `FailurePolicy` могла понизить
+    /// качество или пропустить конкретную серию, не срывая всю задачу.
     async fn resolve_into(&self, job: &Arc<Mutex<DownloadJob>>) -> Result<(), JobError> {
-        let (url, voice_id, quality, range) = {
+        let (url, voice_id, quality, range, policy) = {
             let job = lock_job(job)?;
             (
                 job.title.url.clone(),
                 job.selected_voice.clone(),
                 job.selected_quality.clone(),
                 job.episode_range,
+                job.failure_policy,
             )
         };
 
@@ -130,138 +155,428 @@ impl JobExecutor {
                     false,
                 )
             })?;
+        let opts = ResolveOpts::default();
 
-        let selection = Selection {
-            voice_id: Some(voice_id),
-            quality: Some(quality),
-            range,
-        };
-        let files = self
-            .resolver
-            .resolve_files(&resolved, &selection, &ResolveOpts::default())
-            .await
-            .map_err(map_resolve)?;
-        if files.is_empty() {
-            return Err(job_error(
-                "not_found",
-                "resolver не вернул ни одного файла",
-                ErrorCategory::Permanent,
-                false,
-            ));
+        let mut plans = Vec::new();
+        if resolved.kind == TitleKind::Series {
+            let episodes = episodes_in(&resolved, range.as_ref());
+            if episodes.is_empty() {
+                return Err(job_error(
+                    "not_found",
+                    "в выбранном диапазоне нет серий",
+                    ErrorCategory::Permanent,
+                    false,
+                ));
+            }
+            for episode in episodes {
+                let plan = self
+                    .resolve_episode(
+                        &resolved,
+                        &voice_id,
+                        &quality,
+                        Some(episode),
+                        &policy,
+                        &opts,
+                    )
+                    .await?;
+                plans.push((Some(episode), plan));
+            }
+        } else {
+            let plan = self
+                .resolve_episode(&resolved, &voice_id, &quality, None, &policy, &opts)
+                .await?;
+            plans.push((None, plan));
         }
 
         let snapshot = self.snapshot(job)?;
-        let mut artifacts = Vec::with_capacity(files.len());
-        for file in &files {
-            let planned = plan_path(
-                &snapshot,
-                &self.config.naming,
-                file.episode,
-                &voice_name,
-                &file.quality,
-                &file.url,
-            )
-            .map_err(map_naming)?;
-            let mut artifact = FileArtifact::new(
-                ArtifactId::new(uuid::Uuid::new_v4().to_string()),
-                snapshot.id.clone(),
-                ArtifactKind::Video,
-            );
-            artifact.season = file.episode.map(|episode| episode.season);
-            artifact.episode = file.episode.map(|episode| episode.episode);
-            artifact.filename = planned.filename;
-            artifact.target_path = planned.path;
-            artifact.source_url = Some(file.url.clone());
-            artifact.declared_quality = Some(file.quality.clone());
-            artifact.size_bytes = file.size_bytes;
-            artifact
-                .transition(ArtifactStatus::ResolvingUrl)
-                .map_err(map_artifact_transition)?;
-            artifact
-                .transition(ArtifactStatus::Queued)
-                .map_err(map_artifact_transition)?;
-            artifacts.push(artifact);
+        let mut artifacts = Vec::with_capacity(plans.len());
+        let mut events = Vec::new();
+        let mut skipped = 0;
+        for (episode, plan) in plans {
+            match plan {
+                EpisodePlan::Skipped { reason } => {
+                    skipped += 1;
+                    if let Some(episode) = episode {
+                        events.push(DomainEvent::EpisodeSkipped {
+                            job_id: snapshot.id.clone(),
+                            season: episode.season,
+                            episode: episode.episode,
+                            reason,
+                        });
+                    }
+                }
+                EpisodePlan::File { file, downgraded } => {
+                    let artifact = self.build_artifact(&snapshot, &voice_name, file)?;
+                    if let Some((from, to)) = downgraded {
+                        events.push(DomainEvent::QualityDowngraded {
+                            job_id: snapshot.id.clone(),
+                            artifact_id: artifact.id.clone(),
+                            from,
+                            to,
+                        });
+                    }
+                    artifacts.push(artifact);
+                }
+            }
         }
 
         let snapshot = {
             let mut job = lock_job(job)?;
             job.artifacts = artifacts;
+            job.skipped_at_resolve = skipped;
+            job.resolved = true;
             job.touch();
             recompute_progress(&mut job);
             job.clone()
         };
-        self.save(&snapshot)
+        self.persist(&snapshot, &events)
+    }
+
+    fn build_artifact(
+        &self,
+        job: &DownloadJob,
+        voice: &str,
+        file: ResolvedFile,
+    ) -> Result<FileArtifact, JobError> {
+        let planned = plan_path(
+            job,
+            &self.config.naming,
+            file.episode,
+            voice,
+            &file.quality,
+            &file.url,
+        )
+        .map_err(map_naming)?;
+        let mut artifact = FileArtifact::new(
+            ArtifactId::new(uuid::Uuid::new_v4().to_string()),
+            job.id.clone(),
+            ArtifactKind::Video,
+        );
+        artifact.season = file.episode.map(|episode| episode.season);
+        artifact.episode = file.episode.map(|episode| episode.episode);
+        artifact.filename = planned.filename;
+        artifact.target_path = planned.path;
+        artifact.source_url = Some(file.url);
+        artifact.declared_quality = Some(file.quality);
+        artifact.size_bytes = file.size_bytes;
+        artifact
+            .transition(ArtifactStatus::ResolvingUrl)
+            .map_err(map_artifact_transition)?;
+        artifact
+            .transition(ArtifactStatus::Queued)
+            .map_err(map_artifact_transition)?;
+        Ok(artifact)
+    }
+
+    /// Разрешает одну серию (или фильм) с учётом `on_missing_quality`.
+    async fn resolve_episode(
+        &self,
+        title: &ResolvedTitle,
+        voice_id: &rezka_core::VoiceId,
+        quality: &Quality,
+        episode: Option<EpisodeRef>,
+        policy: &FailurePolicy,
+        opts: &ResolveOpts,
+    ) -> Result<EpisodePlan, JobError> {
+        let range = match episode {
+            Some(episode) => Some(
+                EpisodeRange::new(episode, RangeEnd::Exact(episode))
+                    .map_err(|err| internal_error(err.to_string()))?,
+            ),
+            None => None,
+        };
+        let selection = Selection {
+            voice_id: Some(voice_id.clone()),
+            quality: Some(quality.clone()),
+            range,
+        };
+        match self.resolver.resolve_files(title, &selection, opts).await {
+            Ok(files) => {
+                let file = files
+                    .into_iter()
+                    .next()
+                    .ok_or_else(|| no_match_error("resolver не вернул файл"))?;
+                Ok(EpisodePlan::File {
+                    file,
+                    downgraded: None,
+                })
+            }
+            Err(ResolveError::NoMatch(message)) => match policy.on_missing_quality {
+                MissingQualityAction::Downgrade => {
+                    let selection = Selection {
+                        voice_id: Some(voice_id.clone()),
+                        quality: None,
+                        range,
+                    };
+                    let files = self
+                        .resolver
+                        .resolve_files(title, &selection, opts)
+                        .await
+                        .map_err(map_resolve)?;
+                    let file = files
+                        .into_iter()
+                        .next()
+                        .ok_or_else(|| no_match_error("нет доступного качества"))?;
+                    if file.quality.rank() > quality.rank() {
+                        return Err(job_error(
+                            "quality_missing",
+                            format!(
+                                "нет качества не выше {} (доступно {})",
+                                quality.label(),
+                                file.quality.label()
+                            ),
+                            ErrorCategory::Permanent,
+                            false,
+                        ));
+                    }
+                    let downgraded = (file.quality.rank() < quality.rank())
+                        .then(|| (quality.clone(), file.quality.clone()));
+                    Ok(EpisodePlan::File { file, downgraded })
+                }
+                MissingQualityAction::SkipEpisode => {
+                    if episode.is_none() {
+                        return Err(job_error(
+                            "quality_missing",
+                            message,
+                            ErrorCategory::Permanent,
+                            false,
+                        ));
+                    }
+                    Ok(EpisodePlan::Skipped { reason: message })
+                }
+                MissingQualityAction::FailJob => Err(job_error(
+                    "quality_missing",
+                    message,
+                    ErrorCategory::Permanent,
+                    false,
+                )),
+            },
+            Err(error) => Err(map_resolve(error)),
+        }
     }
 
     async fn download_all(&self, job: &Arc<Mutex<DownloadJob>>) -> Result<(), JobError> {
         let total = lock_job(job)?.artifacts.len();
+        let (kind, policy) = {
+            let job = lock_job(job)?;
+            (job.title.kind, job.failure_policy)
+        };
         for index in 0..total {
             let status = lock_job(job)?
                 .artifacts
                 .get(index)
                 .map(|artifact| artifact.status)
                 .ok_or_else(|| internal_error("артефакт исчез из задачи"))?;
-            if status == ArtifactStatus::Completed {
-                continue;
-            }
-            if status == ArtifactStatus::Failed {
-                return Err(job_error(
-                    "artifact_failed",
-                    format!("файл {} уже завершился ошибкой", index + 1),
-                    ErrorCategory::Permanent,
-                    false,
-                ));
+            match status {
+                ArtifactStatus::Completed | ArtifactStatus::Skipped => continue,
+                ArtifactStatus::Failed => {
+                    if kind == TitleKind::Series
+                        && policy.on_episode_fail == EpisodeFailAction::SkipEpisode
+                    {
+                        self.skip_artifact(job, index, None)?;
+                        continue;
+                    }
+                    return Err(job_error(
+                        "artifact_failed",
+                        format!("файл {} уже завершился ошибкой", index + 1),
+                        ErrorCategory::Permanent,
+                        false,
+                    ));
+                }
+                _ => {}
             }
             self.prepare_artifact(job, index)?;
 
-            let request = {
-                let job = lock_job(job)?;
-                let artifact = &job.artifacts[index];
-                DownloadRequest {
-                    url: artifact.source_url.clone().ok_or_else(|| {
-                        job_error(
-                            "artifact_url_missing",
-                            "у артефакта нет прямой ссылки",
-                            ErrorCategory::Permanent,
-                            false,
-                        )
-                    })?,
-                    target_path: artifact.target_path.clone(),
-                    kind: artifact.kind,
-                    quality: artifact.declared_quality.clone(),
-                }
-            };
-            if let Some(parent) = request.target_path.parent()
-                && let Err(err) = std::fs::create_dir_all(parent)
-            {
-                return Err(job_error(
-                    "disk",
-                    format!("не удалось создать каталог {}: {err}", parent.display()),
-                    ErrorCategory::Disk,
-                    false,
-                ));
-            }
-
-            let sink = JobProgressSink {
-                job: job.clone(),
-                store: self.store.clone(),
-                index,
-                interval: self.config.progress_interval,
-                last: Mutex::new(Instant::now() - self.config.progress_interval),
-            };
-            let outcome = self.downloader.download(&request, &sink).await;
-            drop(sink);
-
-            match outcome {
+            match self.download_artifact(job, index).await {
                 Ok(outcome) => self.complete_artifact(job, index, outcome)?,
-                Err(error) => {
-                    let error = map_download(error);
+                Err(error) if error.category == ErrorCategory::Disk => {
                     self.fail_artifact(job, index, error.clone())?;
                     return Err(error);
                 }
+                Err(error) => match policy.on_episode_fail {
+                    EpisodeFailAction::SkipEpisode if kind == TitleKind::Series => {
+                        self.skip_artifact(job, index, Some(error))?;
+                    }
+                    EpisodeFailAction::Retry => {
+                        if let Err(refresh_error) = self.refresh_artifact(job, index).await {
+                            self.fail_artifact(job, index, refresh_error.clone())?;
+                            return Err(refresh_error);
+                        }
+                        match self.download_artifact(job, index).await {
+                            Ok(outcome) => self.complete_artifact(job, index, outcome)?,
+                            Err(second) => {
+                                self.fail_artifact(job, index, second.clone())?;
+                                return Err(second);
+                            }
+                        }
+                    }
+                    _ => {
+                        self.fail_artifact(job, index, error.clone())?;
+                        return Err(error);
+                    }
+                },
             }
         }
         Ok(())
+    }
+
+    /// Скачивает текущий артефакт, обновляя прогресс задачи.
+    async fn download_artifact(
+        &self,
+        job: &Arc<Mutex<DownloadJob>>,
+        index: usize,
+    ) -> Result<DownloadOutcome, JobError> {
+        let request = {
+            let job = lock_job(job)?;
+            let artifact = &job.artifacts[index];
+            DownloadRequest {
+                url: artifact.source_url.clone().ok_or_else(|| {
+                    job_error(
+                        "artifact_url_missing",
+                        "у артефакта нет прямой ссылки",
+                        ErrorCategory::Permanent,
+                        false,
+                    )
+                })?,
+                target_path: artifact.target_path.clone(),
+                kind: artifact.kind,
+                quality: artifact.declared_quality.clone(),
+            }
+        };
+        if let Some(parent) = request.target_path.parent()
+            && let Err(err) = std::fs::create_dir_all(parent)
+        {
+            return Err(job_error(
+                "disk",
+                format!("не удалось создать каталог {}: {err}", parent.display()),
+                ErrorCategory::Disk,
+                false,
+            ));
+        }
+
+        let sink = JobProgressSink {
+            job: job.clone(),
+            store: self.store.clone(),
+            index,
+            interval: self.config.progress_interval,
+            last: Mutex::new(Instant::now() - self.config.progress_interval),
+        };
+        let outcome = self.downloader.download(&request, &sink).await;
+        drop(sink);
+        outcome.map_err(map_download)
+    }
+
+    /// Повторно разрешает серию перед повтором (`on_episode_fail = retry`).
+    async fn refresh_artifact(
+        &self,
+        job: &Arc<Mutex<DownloadJob>>,
+        index: usize,
+    ) -> Result<(), JobError> {
+        let (url, voice_id, quality, episode, policy) = {
+            let job = lock_job(job)?;
+            let artifact = job
+                .artifacts
+                .get(index)
+                .ok_or_else(|| internal_error("артефакт исчез из задачи"))?;
+            (
+                job.title.url.clone(),
+                job.selected_voice.clone(),
+                artifact
+                    .declared_quality
+                    .clone()
+                    .unwrap_or_else(|| job.selected_quality.clone()),
+                artifact
+                    .season
+                    .zip(artifact.episode)
+                    .map(|(season, episode)| EpisodeRef::new(season, episode)),
+                job.failure_policy,
+            )
+        };
+        let resolved = self
+            .resolver
+            .resolve(&url, &ResolveOpts::default())
+            .await
+            .map_err(map_resolve)?;
+        let plan = self
+            .resolve_episode(
+                &resolved,
+                &voice_id,
+                &quality,
+                episode,
+                &policy,
+                &ResolveOpts::default(),
+            )
+            .await?;
+        let EpisodePlan::File { file, downgraded } = plan else {
+            return Err(job_error(
+                "quality_missing",
+                "серия больше недоступна в выбранном качестве",
+                ErrorCategory::Permanent,
+                false,
+            ));
+        };
+        let (snapshot, event) = {
+            let mut job = lock_job(job)?;
+            let job_id = job.id.clone();
+            let artifact = job
+                .artifacts
+                .get_mut(index)
+                .ok_or_else(|| internal_error("артефакт исчез из задачи"))?;
+            artifact.source_url = Some(file.url);
+            artifact.declared_quality = Some(file.quality.clone());
+            if file.size_bytes.is_some() {
+                artifact.size_bytes = file.size_bytes;
+            }
+            let event = downgraded.map(|(from, to)| DomainEvent::QualityDowngraded {
+                job_id,
+                artifact_id: artifact.id.clone(),
+                from,
+                to,
+            });
+            job.touch();
+            (job.clone(), event)
+        };
+        match event {
+            Some(event) => self.persist(&snapshot, &[event]),
+            None => self.save(&snapshot),
+        }
+    }
+
+    /// Помечает артефакт пропущенным и фиксирует событие.
+    fn skip_artifact(
+        &self,
+        job: &Arc<Mutex<DownloadJob>>,
+        index: usize,
+        error: Option<JobError>,
+    ) -> Result<(), JobError> {
+        let (snapshot, events) = {
+            let mut job = lock_job(job)?;
+            let job_id = job.id.clone();
+            let artifact = job
+                .artifacts
+                .get_mut(index)
+                .ok_or_else(|| internal_error("артефакт исчез из задачи"))?;
+            if artifact.status != ArtifactStatus::Skipped {
+                artifact
+                    .transition(ArtifactStatus::Skipped)
+                    .map_err(map_artifact_transition)?;
+            }
+            let mut events = Vec::new();
+            if let (Some(season), Some(episode)) = (artifact.season, artifact.episode) {
+                events.push(DomainEvent::EpisodeSkipped {
+                    job_id,
+                    season,
+                    episode,
+                    reason: error
+                        .as_ref()
+                        .map(|error| error.message.clone())
+                        .unwrap_or_else(|| "файл был пропущен ранее".to_string()),
+                });
+            }
+            recompute_progress(&mut job);
+            (job.clone(), events)
+        };
+        self.persist(&snapshot, &events)
     }
 
     /// Приводит артефакт в [`ArtifactStatus::Queued`] перед скачиванием.
@@ -615,16 +930,60 @@ fn recompute_progress(job: &mut DownloadJob) {
     let downloaded = job
         .artifacts
         .iter()
+        .filter(|artifact| artifact.status != ArtifactStatus::Skipped)
         .map(|artifact| artifact.downloaded_bytes)
         .sum();
     let total = job
         .artifacts
         .iter()
+        .filter(|artifact| artifact.status != ArtifactStatus::Skipped)
         .map(|artifact| artifact.size_bytes)
         .collect::<Option<Vec<_>>>()
         .map(|sizes| sizes.into_iter().sum());
     job.progress.downloaded_bytes = downloaded;
     job.progress.total_bytes = total;
+    job.progress.skipped_files = job.skipped_at_resolve
+        + u32::try_from(
+            job.artifacts
+                .iter()
+                .filter(|artifact| artifact.status == ArtifactStatus::Skipped)
+                .count(),
+        )
+        .unwrap_or(u32::MAX);
+}
+
+/// Серии тайтла в выбранном диапазоне (все — если диапазона нет).
+fn episodes_in(title: &ResolvedTitle, range: Option<&EpisodeRange>) -> Vec<EpisodeRef> {
+    let mut episodes: Vec<EpisodeRef> = title
+        .seasons
+        .iter()
+        .flat_map(|season| {
+            season
+                .episodes
+                .iter()
+                .map(move |episode| EpisodeRef::new(season.number, episode.number))
+        })
+        .collect();
+    episodes.sort_unstable();
+    if let Some(range) = range {
+        episodes.retain(|episode| episode_in_range(range, *episode));
+    }
+    episodes
+}
+
+fn episode_in_range(range: &EpisodeRange, point: EpisodeRef) -> bool {
+    if point < range.from {
+        return false;
+    }
+    match range.to {
+        RangeEnd::Exact(end) => point <= end,
+        RangeEnd::EndOfSeason(season) => point.season <= season,
+        RangeEnd::EndOfSeries => true,
+    }
+}
+
+fn no_match_error(message: impl Into<String>) -> JobError {
+    job_error("not_found", message, ErrorCategory::Permanent, false)
 }
 
 fn lock_job(job: &Arc<Mutex<DownloadJob>>) -> Result<MutexGuard<'_, DownloadJob>, JobError> {
@@ -742,8 +1101,8 @@ mod tests {
     use super::*;
     use async_trait::async_trait;
     use rezka_core::{
-        Episode, EpisodeRange, EpisodeRef, JobProgress, Quality, RangeEnd, Season, Source,
-        TitleKind,
+        DomainEvent, Episode, EpisodeFailAction, EpisodeRange, EpisodeRef, FailurePolicy,
+        JobProgress, MissingQualityAction, Quality, RangeEnd, Season, Source, TitleKind,
     };
     use rezka_resolver::{ResolvedFile, ResolvedTitle, ResolvedVoice};
     use std::sync::atomic::{AtomicUsize, Ordering};
@@ -1280,5 +1639,380 @@ mod tests {
 
         tx.send(true).unwrap();
         handle.await.unwrap();
+    }
+
+    struct QualityResolver {
+        qualities: Vec<(EpisodeRef, Vec<Quality>)>,
+    }
+
+    impl QualityResolver {
+        fn new(qualities: Vec<(EpisodeRef, Vec<Quality>)>) -> Self {
+            Self { qualities }
+        }
+    }
+
+    #[async_trait]
+    impl Resolver for QualityResolver {
+        async fn resolve(
+            &self,
+            _url: &str,
+            _opts: &ResolveOpts,
+        ) -> Result<ResolvedTitle, ResolveError> {
+            Ok(series_title())
+        }
+
+        async fn resolve_files(
+            &self,
+            _title: &ResolvedTitle,
+            selection: &Selection,
+            _opts: &ResolveOpts,
+        ) -> Result<Vec<ResolvedFile>, ResolveError> {
+            let episode = selection
+                .range
+                .map(|range| range.from)
+                .unwrap_or(EpisodeRef::new(1, 1));
+            let available = self
+                .qualities
+                .iter()
+                .find(|(candidate, _)| *candidate == episode)
+                .map(|(_, qualities)| qualities.clone())
+                .unwrap_or_default();
+            let quality = match &selection.quality {
+                Some(wanted) if available.contains(wanted) => wanted.clone(),
+                Some(wanted) => {
+                    return Err(ResolveError::NoMatch(format!(
+                        "качество {} не найдено",
+                        wanted.label()
+                    )));
+                }
+                None => available
+                    .iter()
+                    .max_by_key(|quality| quality.rank())
+                    .cloned()
+                    .ok_or_else(|| ResolveError::NoMatch("нет качества".into()))?,
+            };
+            Ok(vec![ResolvedFile {
+                url: format!(
+                    "https://cdn.example/s{:02}e{:02}.mp4",
+                    episode.season, episode.episode
+                ),
+                quality,
+                voice_id: selection
+                    .voice_id
+                    .clone()
+                    .unwrap_or_else(|| rezka_core::VoiceId::new("3")),
+                episode: Some(episode),
+                size_bytes: None,
+            }])
+        }
+    }
+
+    struct SelectiveDownloader {
+        fail_fragments: Vec<&'static str>,
+    }
+
+    #[async_trait]
+    impl Downloader for SelectiveDownloader {
+        async fn download(
+            &self,
+            request: &DownloadRequest,
+            progress: &dyn ProgressSink,
+        ) -> Result<DownloadOutcome, rezka_downloader::DownloadError> {
+            if self
+                .fail_fragments
+                .iter()
+                .any(|fragment| request.url.contains(fragment))
+            {
+                return Err(rezka_downloader::DownloadError::Transient(
+                    "сеть недоступна".into(),
+                ));
+            }
+            if let Some(parent) = request.target_path.parent() {
+                std::fs::create_dir_all(parent).unwrap();
+            }
+            std::fs::write(&request.target_path, b"0123456789").unwrap();
+            progress.report(10, Some(10));
+            Ok(DownloadOutcome {
+                bytes: 10,
+                resumed_from: 0,
+                restarted: false,
+                etag: Some("etag".into()),
+            })
+        }
+    }
+
+    struct RetryResolver {
+        calls: AtomicUsize,
+    }
+
+    #[async_trait]
+    impl Resolver for RetryResolver {
+        async fn resolve(
+            &self,
+            _url: &str,
+            _opts: &ResolveOpts,
+        ) -> Result<ResolvedTitle, ResolveError> {
+            Ok(series_title())
+        }
+
+        async fn resolve_files(
+            &self,
+            _title: &ResolvedTitle,
+            selection: &Selection,
+            _opts: &ResolveOpts,
+        ) -> Result<Vec<ResolvedFile>, ResolveError> {
+            let call = self.calls.fetch_add(1, Ordering::SeqCst);
+            let host = if call == 0 { "bad" } else { "good" };
+            Ok(vec![ResolvedFile {
+                url: format!("https://cdn.example/{host}.mp4"),
+                quality: Quality::Q1080,
+                voice_id: rezka_core::VoiceId::new("3"),
+                episode: selection.range.map(|range| range.from),
+                size_bytes: None,
+            }])
+        }
+    }
+
+    fn exact_range() -> EpisodeRange {
+        EpisodeRange::new(
+            EpisodeRef::new(1, 1),
+            RangeEnd::Exact(EpisodeRef::new(1, 1)),
+        )
+        .unwrap()
+    }
+
+    fn two_episode_range() -> EpisodeRange {
+        EpisodeRange::new(
+            EpisodeRef::new(1, 1),
+            RangeEnd::Exact(EpisodeRef::new(1, 2)),
+        )
+        .unwrap()
+    }
+
+    fn policy_series_job(range: EpisodeRange, policy: FailurePolicy) -> DownloadJob {
+        let mut job = job(&series_title());
+        job.episode_range = Some(range);
+        job.failure_policy = policy;
+        job.selected_quality = Quality::Q1080;
+        job
+    }
+
+    fn stored_events(store: &Arc<Mutex<Store>>) -> Vec<DomainEvent> {
+        store
+            .lock()
+            .unwrap()
+            .load_events_after(0)
+            .unwrap()
+            .into_iter()
+            .map(|stored| stored.event)
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn missing_quality_downgrades_and_emits_event() {
+        let dir = TempDir::new().unwrap();
+        let store = store();
+        let policy = FailurePolicy {
+            on_missing_quality: MissingQualityAction::Downgrade,
+            ..FailurePolicy::default()
+        };
+        let job = policy_series_job(exact_range(), policy);
+        let resolver = Arc::new(QualityResolver::new(vec![(
+            EpisodeRef::new(1, 1),
+            vec![Quality::Q720],
+        )]));
+        let executor = executor(
+            store.clone(),
+            resolver,
+            Arc::new(FakeDownloader::ok()),
+            &dir,
+        );
+
+        executor.execute(job.clone()).await.unwrap();
+
+        let stored = stored(&store, &job);
+        assert_eq!(stored.status, JobStatus::Completed);
+        assert_eq!(stored.artifacts.len(), 1);
+        assert_eq!(stored.artifacts[0].declared_quality, Some(Quality::Q720));
+        assert_eq!(stored.progress.skipped_files, 0);
+        assert!(stored_events(&store).iter().any(|event| matches!(
+            event,
+            DomainEvent::QualityDowngraded { from, to, .. }
+                if *from == Quality::Q1080 && *to == Quality::Q720
+        )));
+    }
+
+    #[tokio::test]
+    async fn missing_quality_skips_only_affected_episode() {
+        let dir = TempDir::new().unwrap();
+        let store = store();
+        let policy = FailurePolicy {
+            on_missing_quality: MissingQualityAction::SkipEpisode,
+            ..FailurePolicy::default()
+        };
+        let job = policy_series_job(two_episode_range(), policy);
+        let resolver = Arc::new(QualityResolver::new(vec![
+            (EpisodeRef::new(1, 1), vec![Quality::Q1080]),
+            (EpisodeRef::new(1, 2), vec![Quality::Q720]),
+        ]));
+        let executor = executor(
+            store.clone(),
+            resolver,
+            Arc::new(FakeDownloader::ok()),
+            &dir,
+        );
+
+        executor.execute(job.clone()).await.unwrap();
+
+        let stored = stored(&store, &job);
+        assert_eq!(stored.status, JobStatus::Completed);
+        assert_eq!(stored.artifacts.len(), 1);
+        assert_eq!(stored.artifacts[0].episode, Some(1));
+        assert_eq!(stored.progress.skipped_files, 1);
+        assert!(stored_events(&store).iter().any(|event| matches!(
+            event,
+            DomainEvent::EpisodeSkipped { season, episode, .. }
+                if *season == 1 && *episode == 2
+        )));
+    }
+
+    #[tokio::test]
+    async fn all_episodes_skipped_completes_without_downloads() {
+        let dir = TempDir::new().unwrap();
+        let store = store();
+        let policy = FailurePolicy {
+            on_missing_quality: MissingQualityAction::SkipEpisode,
+            ..FailurePolicy::default()
+        };
+        let job = policy_series_job(two_episode_range(), policy);
+        let resolver = Arc::new(QualityResolver::new(vec![
+            (EpisodeRef::new(1, 1), vec![Quality::Q720]),
+            (EpisodeRef::new(1, 2), vec![Quality::Q720]),
+        ]));
+        let executor = executor(
+            store.clone(),
+            resolver,
+            Arc::new(FakeDownloader::ok()),
+            &dir,
+        );
+
+        executor.execute(job.clone()).await.unwrap();
+
+        let stored = stored(&store, &job);
+        assert_eq!(stored.status, JobStatus::Completed);
+        assert!(stored.artifacts.is_empty());
+        assert_eq!(stored.progress.skipped_files, 2);
+        assert_eq!(stored.progress.fraction(), None);
+    }
+
+    #[tokio::test]
+    async fn missing_quality_can_fail_job() {
+        let dir = TempDir::new().unwrap();
+        let store = store();
+        let policy = FailurePolicy {
+            on_missing_quality: MissingQualityAction::FailJob,
+            ..FailurePolicy::default()
+        };
+        let job = policy_series_job(exact_range(), policy);
+        let resolver = Arc::new(QualityResolver::new(vec![(
+            EpisodeRef::new(1, 1),
+            vec![Quality::Q720],
+        )]));
+        let executor = executor(
+            store.clone(),
+            resolver,
+            Arc::new(FakeDownloader::ok()),
+            &dir,
+        );
+
+        let error = executor.execute(job.clone()).await.unwrap_err();
+        assert_eq!(error.code, "quality_missing");
+        assert_eq!(stored(&store, &job).status, JobStatus::Failed);
+    }
+
+    #[tokio::test]
+    async fn episode_download_failure_is_skipped_by_policy() {
+        let dir = TempDir::new().unwrap();
+        let store = store();
+        let job = policy_series_job(two_episode_range(), FailurePolicy::default());
+        let resolver = Arc::new(QualityResolver::new(vec![
+            (EpisodeRef::new(1, 1), vec![Quality::Q1080]),
+            (EpisodeRef::new(1, 2), vec![Quality::Q1080]),
+        ]));
+        let downloader = Arc::new(SelectiveDownloader {
+            fail_fragments: vec!["s01e02"],
+        });
+        let executor = executor(store.clone(), resolver, downloader, &dir);
+
+        executor.execute(job.clone()).await.unwrap();
+
+        let stored = stored(&store, &job);
+        assert_eq!(stored.status, JobStatus::Completed);
+        assert_eq!(stored.artifacts[0].status, ArtifactStatus::Completed);
+        assert_eq!(stored.artifacts[1].status, ArtifactStatus::Skipped);
+        assert_eq!(stored.progress.skipped_files, 1);
+        assert_eq!(stored.progress.fraction(), Some(1.0));
+        assert!(stored_events(&store).iter().any(|event| matches!(
+            event,
+            DomainEvent::EpisodeSkipped { season, episode, .. }
+                if *season == 1 && *episode == 2
+        )));
+    }
+
+    #[tokio::test]
+    async fn episode_download_failure_can_fail_job() {
+        let dir = TempDir::new().unwrap();
+        let store = store();
+        let policy = FailurePolicy {
+            on_episode_fail: EpisodeFailAction::FailJob,
+            ..FailurePolicy::default()
+        };
+        let job = policy_series_job(two_episode_range(), policy);
+        let resolver = Arc::new(QualityResolver::new(vec![
+            (EpisodeRef::new(1, 1), vec![Quality::Q1080]),
+            (EpisodeRef::new(1, 2), vec![Quality::Q1080]),
+        ]));
+        let downloader = Arc::new(SelectiveDownloader {
+            fail_fragments: vec!["s01e02"],
+        });
+        let executor = executor(store.clone(), resolver, downloader, &dir);
+
+        let error = executor.execute(job.clone()).await.unwrap_err();
+        assert_eq!(error.code, "download_transient");
+        let stored = stored(&store, &job);
+        assert_eq!(stored.status, JobStatus::Failed);
+        assert_eq!(stored.artifacts[1].status, ArtifactStatus::Failed);
+    }
+
+    #[tokio::test]
+    async fn episode_failure_retries_with_fresh_url() {
+        let dir = TempDir::new().unwrap();
+        let store = store();
+        let policy = FailurePolicy {
+            on_episode_fail: EpisodeFailAction::Retry,
+            ..FailurePolicy::default()
+        };
+        let job = policy_series_job(exact_range(), policy);
+        let resolver = Arc::new(RetryResolver {
+            calls: AtomicUsize::new(0),
+        });
+        let downloader = Arc::new(SelectiveDownloader {
+            fail_fragments: vec!["bad"],
+        });
+        let executor = executor(store.clone(), resolver.clone(), downloader, &dir);
+
+        executor.execute(job.clone()).await.unwrap();
+
+        let stored = stored(&store, &job);
+        assert_eq!(stored.status, JobStatus::Completed);
+        assert_eq!(stored.artifacts[0].status, ArtifactStatus::Completed);
+        assert_eq!(resolver.calls.load(Ordering::SeqCst), 2);
+        assert!(
+            stored.artifacts[0]
+                .source_url
+                .as_deref()
+                .unwrap()
+                .contains("good")
+        );
     }
 }
