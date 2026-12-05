@@ -4,9 +4,9 @@
 > Детали — в [roadmap](docs/plans/roadmap.md) и [backlog](docs/plans/backlog.md).
 
 - **Текущая фаза:** Phase 1 — Resolve + Download MVP (ядро)
-- **Текущая версия:** `0.19.0`
-- **Последний PR:** CLI `add`/`status` через демон, IPC v2
-- **Обновлено:** 2026-12-04
+- **Текущая версия:** `0.20.0`
+- **Последний PR:** фоновый загрузчик в демоне + именование файлов, IPC v3
+- **Обновлено:** 2026-12-05
 
 ---
 
@@ -49,19 +49,23 @@
 - [x] **CLI `add`/`status` через демон**: IPC v2 (`get`, `from`/`to`),
       асинхронный `Handler` (ADR-0014), выбор озвучки/качества/диапазона,
       probe одной серии, задача `pending` + `JobCreated` — 193 теста.
+- [x] **Фоновый загрузчик в демоне**: `DownloadRunner` + `JobExecutor`
+      (ADR-0015), очередь `pending`/`ready`, прогресс `ArtifactProgress`,
+      события `ArtifactCompleted`/`ArtifactFailed`, recovery с продолжением
+      `.part`, IPC v3 (`files`), `rezka-core::naming` (ADR-0016) — 214 тестов.
 
 ## Следующее (ближайшие PR)
 
-- [ ] **Загрузчик в демоне** — запускать `pending`-задачи, прогресс и события,
-      довести до `downloading`/`completed`.
-- [ ] **Phase 2.5** — `PKGBUILD`, подпись, собственный pacman-репозиторий
-      (после первого рабочего скачивания).
+- [ ] **Failure policies** (SPEC 007): downgrade/skip/fail для качества,
+      серии и субтитров; per-series/per-host лимиты и `start_timeout`.
+- [ ] **Управление задачами**: `pause`/`resume`/`cancel`/`retry` в IPC и CLI.
+- [ ] **Phase 2.5** — `PKGBUILD`, подпись, собственный pacman-репозиторий.
 
 ## Follow-ups
 
 - [ ] Идентификация автора коммитов/релизов (noreply vs орг-почта).
 - [ ] Бейджи и `STATUS.md` в репозитории плагина `rezka-noctalia`.
-- [ ] Branch protection для `main` (требовать зелёный CI) — когда CI обкатается.
+- [x] Branch protection для `main`: только PR, обязательный зелёный CI.
 - [ ] `cargo-deny`/`cargo-audit` в локальный dev-процесс.
 - [ ] AUR: следить за открытием регистрации и подготовить запрос мейнтейнеру
       ([FR-144](docs/specs/013-distribution.md)).

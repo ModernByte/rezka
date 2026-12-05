@@ -30,7 +30,7 @@
 | ID | Требование | Спека | Статус |
 |----|------------|-------|--------|
 | FR-001 | Добавление фильма/сериала по URL | [004](../specs/004-resolver.md) | Done |
-| FR-020 | Движок загрузки: очередь, параллельность, resume | [005](../specs/005-download-engine.md) | Todo |
+| FR-020 | Движок загрузки: очередь, параллельность, resume | [005](../specs/005-download-engine.md) | Done |
 | FR-070 | Unix-socket IPC + JSON Lines | [003](../specs/003-ipc-protocol.md) | Todo |
 | FR-071 | Права сокета `0600`, только XDG runtime dir | [003](../specs/003-ipc-protocol.md) | Todo |
 | FR-080 | SQLite + append-only event log | [002](../specs/002-state-store-and-recovery.md) | Todo |
@@ -57,27 +57,27 @@
 | FR-017 | Размер качества в форме добавления | [011](../specs/011-tui.md) | Todo |
 | FR-018 | Реальное качество (probe) | [004](../specs/004-resolver.md) | Todo |
 | FR-021 | Приоритет видео / субтитры | [007](../specs/007-failure-policies.md) | Todo |
-| FR-022 | Макс. одновременных загрузок | [005](../specs/005-download-engine.md) | Todo |
+| FR-022 | Макс. одновременных загрузок | [005](../specs/005-download-engine.md) | Done |
 | FR-023 | Макс. одновременных серий на сериал | [005](../specs/005-download-engine.md) | Todo |
-| FR-024 | Макс. попыток | [005](../specs/005-download-engine.md) | Todo |
-| FR-025 | Задержка между попытками | [005](../specs/005-download-engine.md) | Todo |
+| FR-024 | Макс. попыток | [005](../specs/005-download-engine.md) | Done |
+| FR-025 | Задержка между попытками | [005](../specs/005-download-engine.md) | Done |
 | FR-026 | Таймаут до старта | [005](../specs/005-download-engine.md) | Todo |
 | FR-030 | Нет качества → downgrade/skip/fail | [007](../specs/007-failure-policies.md) | Todo |
 | FR-031 | Нет субтитров → ignore/skip | [007](../specs/007-failure-policies.md) | Todo |
 | FR-032 | Ошибка субтитров → skip/retry/fail | [007](../specs/007-failure-policies.md) | Todo |
 | FR-033 | Ошибка серии → skip/retry/fail | [007](../specs/007-failure-policies.md) | Todo |
-| FR-040 | Папка расширения в загрузках | [006](../specs/006-naming-and-filesystem.md) | Todo |
-| FR-041 | Отдельная папка на сериал | [006](../specs/006-naming-and-filesystem.md) | Todo |
-| FR-042 | Замена пробелов на `_` | [006](../specs/006-naming-and-filesystem.md) | Todo |
-| FR-043 | Шаблоны имён + preview | [006](../specs/006-naming-and-filesystem.md) | Todo |
+| FR-040 | Папка расширения в загрузках | [006](../specs/006-naming-and-filesystem.md) | Done |
+| FR-041 | Отдельная папка на сериал | [006](../specs/006-naming-and-filesystem.md) | Done |
+| FR-042 | Замена пробелов на `_` | [006](../specs/006-naming-and-filesystem.md) | Done |
+| FR-043 | Шаблоны имён + preview | [006](../specs/006-naming-and-filesystem.md) | Doing |
 | FR-050 | CLI: команды управления | [008](../specs/008-cli.md) | Doing |
 | FR-051 | CLI: `--json` | [008](../specs/008-cli.md) | Doing |
 | FR-072 | Версионирование протокола | [003](../specs/003-ipc-protocol.md) | Todo |
 | FR-083 | Graceful shutdown | [002](../specs/002-state-store-and-recovery.md) | Todo |
 | FR-090 | Логирование | [008](../specs/008-cli.md) | Todo |
 | FR-094 | `pause --all` / `cancel --all` | [008](../specs/008-cli.md) | Todo |
-| FR-101 | Прогресс в реальном времени | [003](../specs/003-ipc-protocol.md) | Todo |
-| FR-102 | Статус каждого файла/эпизода | [001](../specs/001-domain-model.md) | Todo |
+| FR-101 | Прогресс в реальном времени | [003](../specs/003-ipc-protocol.md) | Doing |
+| FR-102 | Статус каждого файла/эпизода | [001](../specs/001-domain-model.md) | Done |
 
 ### Phase 2 — TUI + поиск
 

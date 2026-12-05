@@ -30,7 +30,7 @@
 | [0001](0001-rust-tokio-core.md) | Ядро на Rust + Tokio | accepted |
 | [0002](0002-unix-socket-ipc.md) | Unix Domain Socket как основной IPC | accepted |
 | [0003](0003-sqlite-event-sourced-state.md) | SQLite + event sourcing для состояния | accepted |
-| [0004](0004-minijinja-naming-templates.md) | MiniJinja для шаблонов имён | accepted |
+| [0004](0004-minijinja-naming-templates.md) | MiniJinja для шаблонов имён | superseded by [0016](0016-minimal-naming-templates.md) |
 | [0005](0005-downloader-backends.md) | Pure-Rust downloader по умолчанию, aria2c опционально | accepted |
 | [0006](0006-thin-noctalia-plugin.md) | Noctalia-плагин как тонкий фронтенд | перенесено в `rezka-noctalia` (ADR-0001) |
 | [0007](0007-cargo-workspace.md) | Cargo workspace из доменных крейтов | accepted |
@@ -41,3 +41,5 @@
 | [0012](0012-shared-http-transport.md) | Общий HTTP-транспорт в крейте `rezka-net` | accepted |
 | [0013](0013-distribution-channels.md) | Каналы дистрибуции: свой pacman-репозиторий, AUR, Chaotic/CachyOS | accepted |
 | [0014](0014-async-ipc-handler.md) | Асинхронный обработчик IPC-команд | accepted |
+| [0015](0015-daemon-download-runner.md) | Фоновый загрузчик внутри демона | accepted |
+| [0016](0016-minimal-naming-templates.md) | Минимальный рендерер шаблонов имён вместо MiniJinja | accepted |

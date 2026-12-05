@@ -144,6 +144,11 @@ impl DownloadJob {
         self.error = None;
     }
 
+    /// Обновляет `updated_at` без смены статуса.
+    pub fn touch(&mut self) {
+        self.updated_at = Utc::now();
+    }
+
     /// Доля загрузки `0.0..=1.0`, если общий размер известен.
     pub fn progress_fraction(&self) -> Option<f64> {
         self.progress.fraction()

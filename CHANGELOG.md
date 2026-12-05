@@ -3,6 +3,43 @@
 Формат основан на [Keep a Changelog](https://keepachangelog.com/ru/1.1.0/).
 Версионирование — [SemVer](https://semver.org/lang/ru/).
 
+## [0.20.0] - 2026-12-05
+
+### Added
+
+- **Фоновый загрузчик в демоне** (ADR-0015): `DownloadRunner` запускается вместе
+  с IPC-сервером, подхватывает `pending`/`ready`-задачи по приоритету и
+  `created_at`, качает файлы через `PureRustDownloader` и доводит задачи до
+  `completed`/`failed`. `add` будит планировщик через `Notify`.
+- `JobExecutor`: resolve полного списка файлов в момент выполнения (в `add`
+  остаётся probe одной серии), создание `FileArtifact` по SPEC 006, прогресс
+  (`ArtifactProgress`, не чаще раза в секунду), события
+  `ArtifactCompleted`/`ArtifactFailed`, смена `JobStatusChanged`.
+- `rezka-core::naming` — рендерер шаблонов имён (ADR-0016): `{{title}}`,
+  `{{year}}`, `{{season:02}}` и др., санитизация сегментов, лимит длины,
+  защита от выхода за `download_root`, уникализация `_1`/`_2`, папка сериала,
+  `replace_spaces`, расширение из URL. 13 unit-тестов.
+- Recovery: прерванная загрузка продолжается после рестарта без повторного
+  resolve — артефакты и `.part` уже на диске.
+- `get`/`status`: массив `files` (id, вид, статус, имя, сезон/серия, байты,
+  попытки) и построчный вывод файлов в `rezka status`.
+- IPC v3: аддитивное поле `files` в ответе `add`/`get`;
+  `PROTOCOL_VERSION = 3`.
+- ADR-0015 (фоновый runner), ADR-0016 (минимальный рендерер вместо MiniJinja);
+  ADR-0004 помечен `superseded`.
+- Конфиг `[download].max_attempts`/`retry_delay_secs` теперь передаются в
+  `PureRustDownloader`.
+
+### Changed
+
+- `rezka-daemon::run` запускает runner и IPC-сервер конкурентно; по
+  SIGTERM/SIGINT сначала останавливается сервер, затем — загрузчик.
+- `DaemonHandler` принимает общее хранилище и `Notify`
+  (`DaemonHandler::with_shared`).
+- Тесты: 95 в `rezka-core`, 28 в `rezka-daemon`; всего 214.
+- `STATUS.md`, roadmap, backlog, SPEC 003/005/006/008 и индекс ADR приведены к
+  новому состоянию.
+
 ## [0.19.0] - 2026-12-04
 
 ### Added
