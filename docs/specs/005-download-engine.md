@@ -1,6 +1,6 @@
 # SPEC 005: Движок скачивания
 
-- **Статус:** accepted (pure-Rust backend реализован в v0.17.0; aria2 — следующий шаг)
+- **Статус:** accepted (pure-Rust backend — v0.17.0; фоновый runner — v0.20.0; aria2 — следующий шаг)
 - **Дата:** 2026-12-03
 - **Требования:** FR-020, FR-030, FR-031, FR-032, FR-033
 - **Связанные:** ADR-0005, [`../engineering/performance.md`](../engineering/performance.md), [`../engineering/reliability.md`](../engineering/reliability.md)
@@ -116,6 +116,23 @@ backend = "rust"              # rust | aria2
   диск, лимит параллелизма) + 2 unit.
 - Aria2 backend не реализован; per-series/per-host лимиты — в планировщике
   (следующий PR).
+
+## Запуск в демоне (v0.20)
+
+[ADR-0015](../adr/0015-daemon-download-runner.md) добавляет фоновый планировщик:
+
+- `DownloadRunner` читает `Pending`/`Ready` из `Store` при старте, по `Notify`
+  после `add` и раз в секунду; порядок — `priority` ↓, `created_at` ↑.
+- Лимит одновременных задач — `download.max_concurrent_downloads`; внутри
+  задачи файлы качаются последовательно.
+- `JobExecutor` резолвит полный список файлов в момент выполнения, создаёт
+  артефакты по SPEC 006 и ведёт их по конечному автомату SPEC 001.
+- Прогресс сохраняется не чаще раза в секунду вместе с `ArtifactProgress`;
+  завершение/ошибка файла дают `ArtifactCompleted`/`ArtifactFailed`.
+- `max_attempts` и `retry_delay_secs` передаются в `PureRustDownloader`;
+  `start_timeout_secs` и per-series/per-host лимиты пока не подключены.
+- Остановка демона прерывает задачи; `Store::recover` при следующем старте
+  возвращает их в `Ready`, скачивание продолжается с `.part`.
 
 ## Открытые вопросы
 

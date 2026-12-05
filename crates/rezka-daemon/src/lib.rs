@@ -5,15 +5,20 @@
 //!
 //! Команды IPC (`add`, `get`, `list`, `doctor`) реализованы в [`DaemonHandler`].
 
+mod download;
 mod handler;
 
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
-use rezka_core::{Config, ConfigError, Store, StoreError};
+use rezka_core::{Config, ConfigError, NamingError, Store, StoreError};
+use rezka_downloader::{DownloadError, Downloader, PureRustDownloader, PureRustOptions};
 use rezka_ipc::{Server, ServerError};
 use rezka_resolver::{DEFAULT_MIRRORS, MirrorResolver, ResolveError, Resolver};
+use tokio::sync::{Notify, watch};
 
+pub use download::{DownloadRunner, JobExecutor, RunnerConfig};
 pub use handler::DaemonHandler;
 
 /// Ошибки демона.
@@ -31,6 +36,12 @@ pub enum DaemonError {
     /// Ошибка настройки резолвера.
     #[error("resolver: {0}")]
     Resolver(#[from] ResolveError),
+    /// Ошибка настройки загрузчика.
+    #[error("загрузчик: {0}")]
+    Downloader(#[from] DownloadError),
+    /// Ошибка имён/путей загрузок.
+    #[error("именование: {0}")]
+    Naming(#[from] NamingError),
     /// Ошибка ввода-вывода.
     #[error("ошибка ввода-вывода: {0}")]
     Io(#[from] std::io::Error),
@@ -75,8 +86,20 @@ pub async fn run(options: DaemonOptions) -> Result<(), DaemonError> {
     })
     .await??;
 
+    let store = Arc::new(Mutex::new(store));
     let resolver = build_resolver(&config)?;
-    let handler = Arc::new(DaemonHandler::new(store, resolver));
+    let downloader: Arc<dyn Downloader> = Arc::new(PureRustDownloader::with_options(
+        pure_rust_options(&config),
+    )?);
+    let runner_config = RunnerConfig::from_config(&config)?;
+    let notify = Arc::new(Notify::new());
+    let handler = Arc::new(DaemonHandler::with_shared(
+        store.clone(),
+        resolver.clone(),
+        notify.clone(),
+    ));
+    let runner = DownloadRunner::new(store, resolver, downloader, runner_config, notify);
+
     let server = Server::bind(&options.socket_path)
         .await?
         .with_capabilities(vec![
@@ -87,10 +110,34 @@ pub async fn run(options: DaemonOptions) -> Result<(), DaemonError> {
             "doctor".to_string(),
         ]);
 
+    let (shutdown_tx, shutdown_rx) = watch::channel(false);
+    let runner_task = tokio::spawn(runner.run(shutdown_rx));
+    let server_shutdown = {
+        let shutdown_tx = shutdown_tx.clone();
+        async move {
+            shutdown_signal().await;
+            let _ = shutdown_tx.send(true);
+        }
+    };
+
     tracing::info!(socket = %options.socket_path.display(), "демон слушает");
-    server.run_with_shutdown(handler, shutdown_signal()).await?;
+    let server_result = server.run_with_shutdown(handler, server_shutdown).await;
+    // Останавливаем загрузчик и дожидаемся его, чтобы `.part`-файлы были
+    // закрыты, а прогресс сохранён.
+    let _ = shutdown_tx.send(true);
+    runner_task.await?;
+    server_result?;
     tracing::info!("демон остановлен");
     Ok(())
+}
+
+/// Настройки pure-Rust загрузчика из конфига.
+fn pure_rust_options(config: &Config) -> PureRustOptions {
+    PureRustOptions {
+        max_attempts: config.download.max_attempts.max(1),
+        retry_delay: Duration::from_secs(config.download.retry_delay_secs),
+        ..PureRustOptions::default()
+    }
 }
 
 fn ensure_private_dir(path: &Path) -> Result<(), std::io::Error> {

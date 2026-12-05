@@ -314,7 +314,7 @@ mod tests {
         let mut framed = connect(&path).await;
         let (response, result) = ask(
             &mut framed,
-            r#"{"id":"h","cmd":"hello","params":{"protocol_version":2,"client":"test"}}"#,
+            r#"{"id":"h","cmd":"hello","params":{"protocol_version":3,"client":"test"}}"#,
         )
         .await;
         assert!(response.ok);

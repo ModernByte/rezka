@@ -9,6 +9,7 @@ repository.workspace = true
 
 [dependencies]
 rezka-core = { path = "../rezka-core" }
+rezka-downloader = { path = "../rezka-downloader" }
 rezka-ipc = { path = "../rezka-ipc" }
 rezka-resolver = { path = "../rezka-resolver" }
 async-trait = { workspace = true }

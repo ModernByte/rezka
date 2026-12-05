@@ -259,6 +259,19 @@ fn print_job(job: &Value) {
         println!("субтитры: да");
     }
     println!("прогресс: {}", format_progress(&job["progress"]));
+    if let Some(files) = job["files"].as_array() {
+        for file in files {
+            println!(
+                "файл:     {} [{}] {}",
+                file_label(file),
+                file["status"].as_str().unwrap_or("?"),
+                format_progress(&json!({
+                    "downloaded_bytes": file["downloaded_bytes"],
+                    "total_bytes": file["size_bytes"],
+                }))
+            );
+        }
+    }
     if let Some(error) = job["error"].as_object() {
         println!(
             "ошибка:   {} — {}",
@@ -267,6 +280,15 @@ fn print_job(job: &Value) {
         );
     }
     println!("создано:  {}", job["created_at"].as_str().unwrap_or("?"));
+}
+
+fn file_label(file: &Value) -> String {
+    let season = file["season"].as_u64();
+    let episode = file["episode"].as_u64();
+    match (season, episode) {
+        (Some(season), Some(episode)) => format!("S{season:02}E{episode:02}"),
+        _ => file["filename"].as_str().unwrap_or("?").to_string(),
+    }
 }
 
 fn title_with_year(job: &Value) -> String {

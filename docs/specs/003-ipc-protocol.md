@@ -1,6 +1,6 @@
 # SPEC 003: IPC-протокол
 
-- **Статус:** accepted (v0.19.0, protocol v2)
+- **Статус:** accepted (v0.20.0, protocol v3)
 - **Дата:** 2026-12-03
 - **Требования:** FR-070, FR-071, FR-072
 - **Связанные:** ADR-0002, ADR-0014, [`../architecture/ipc-protocol.md`](../architecture/ipc-protocol.md)
@@ -67,8 +67,9 @@
 | `subscribe` | подписка на поток событий |
 | `doctor` | диагностика |
 
-> **Реализация v0.19:** работают `hello`, `ping`, `add`, `list`, `get`,
-> `doctor`. Остальные команды — контракт на будущее.
+> **Реализация v0.20:** работают `hello`, `ping`, `add`, `list`, `get`,
+> `doctor`; загрузчик в демоне обновляет статусы и прогресс, `get` отдаёт
+> `files`. Остальные команды — контракт на будущее.
 
 ### Пример `add`
 
@@ -103,8 +104,13 @@
     "voice": { "id": "56", "name": "Дубляж" },
     "quality": "1080p", "episode_range": null, "subtitles": false,
     "progress": { "downloaded_bytes": 0, "total_bytes": null, "fraction": null },
-    "error": null, "created_at": "…", "updated_at": "…", "artifacts": 0 } } }
+    "error": null, "created_at": "…", "updated_at": "…", "artifacts": 0,
+    "files": [] } } }
 ```
+
+`files` — артефакты задачи (после resolve): `id`, `kind` (`video`/`subtitle`),
+`status`, `filename`, `season`, `episode`, `downloaded_bytes`, `size_bytes`,
+`attempts`. До выполнения задачи массив пуст.
 
 `episode_range` для сериала: `{"from":{"season":1,"episode":2},
 "to":{"exact":{"season":2,"episode":1}}}` или `"to":"end_of_series"`.
@@ -117,12 +123,16 @@
 Первое сообщение соединения:
 
 ```json
-{ "cmd": "hello", "params": { "protocol_version": 2, "client": "noctalia-plugin/0.1" } }
+{ "cmd": "hello", "params": { "protocol_version": 3, "client": "noctalia-plugin/0.1" } }
 ```
 
 Сервер отвечает поддерживаемой версией и списком capabilities. Несовместимость
 версий → `unsupported_version` (соединение остаётся открытым, чтобы клиент мог
 сообщить понятную ошибку).
+
+История: v1 — каркас (`ping`/`list`); v2 — `get`, `add.from`/`add.to` вместо
+`episodes` (ADR-0014); v3 — аддитивное поле `files` в ответе `add`/`get`
+(статусы и прогресс по каждому файлу, FR-102).
 
 ## Ошибки
 
@@ -130,7 +140,7 @@
 `internal`, `unsupported_version`. Флаг `retryable` указывает клиенту, имеет ли
 смысл повторить.
 
-## Реализация сервера (v2)
+## Реализация сервера (v3)
 
 - `rezka-ipc::Server::bind(path)` создаёт Unix-сокет и выставляет права `0600`.
 - Устаревший сокет удаляется **только** если это действительно сокет; если на

@@ -9,7 +9,7 @@ use rezka_core::Priority;
 ///
 /// v2: `add` принимает `from`/`to` вместо строки `episodes`; добавлена команда
 /// `get`; обработчик команд стал асинхронным (resolve внутри демона).
-pub const PROTOCOL_VERSION: u32 = 2;
+pub const PROTOCOL_VERSION: u32 = 3;
 
 /// Входящий запрос от клиента.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

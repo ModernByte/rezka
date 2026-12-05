@@ -11,20 +11,39 @@ use rezka_resolver::{
     ResolveError, ResolveOpts, ResolvedTitle, ResolvedVoice, Resolver, Selection,
 };
 use serde_json::{Value, json};
+use tokio::sync::Notify;
 use url::Url;
 
 /// Обработчик команд демона.
 pub struct DaemonHandler {
     store: Arc<Mutex<Store>>,
     resolver: Arc<dyn Resolver>,
+    notify: Arc<Notify>,
 }
 
 impl DaemonHandler {
     /// Создаёт обработчик вокруг хранилища и резолвера.
     pub fn new(store: Store, resolver: Arc<dyn Resolver>) -> Self {
-        Self {
-            store: Arc::new(Mutex::new(store)),
+        Self::with_shared(
+            Arc::new(Mutex::new(store)),
             resolver,
+            Arc::new(Notify::new()),
+        )
+    }
+
+    /// Создаёт обработчик с общим хранилищем и уведомлением загрузчика.
+    ///
+    /// Демон передаёт сюда тот же `Store`, что использует [`DownloadRunner`],
+    /// а `notify` будит планировщик сразу после `add`.
+    pub fn with_shared(
+        store: Arc<Mutex<Store>>,
+        resolver: Arc<dyn Resolver>,
+        notify: Arc<Notify>,
+    ) -> Self {
+        Self {
+            store,
+            resolver,
+            notify,
         }
     }
 
@@ -150,6 +169,7 @@ impl DaemonHandler {
         }
 
         tracing::info!(job = %job.id, title = %job.title.title, "задача добавлена");
+        self.notify.notify_one();
         Response::ok(request.id, json!({ "job": job_detail(&job) }))
     }
 
@@ -345,6 +365,20 @@ fn job_detail(job: &DownloadJob) -> Value {
         "created_at": job.created_at.to_rfc3339(),
         "updated_at": job.updated_at.to_rfc3339(),
         "artifacts": job.artifacts.len(),
+        "files": job.artifacts.iter().map(|artifact| json!({
+            "id": artifact.id.as_str(),
+            "kind": match artifact.kind {
+                rezka_core::ArtifactKind::Video => "video",
+                rezka_core::ArtifactKind::Subtitle => "subtitle",
+            },
+            "status": artifact.status.as_str(),
+            "filename": artifact.filename,
+            "season": artifact.season,
+            "episode": artifact.episode,
+            "downloaded_bytes": artifact.downloaded_bytes,
+            "size_bytes": artifact.size_bytes,
+            "attempts": artifact.attempts,
+        })).collect::<Vec<_>>(),
     })
 }
 

@@ -16,6 +16,7 @@ pub mod event;
 pub mod failure;
 pub mod ids;
 pub mod job;
+pub mod naming;
 pub mod search;
 pub mod status;
 pub mod store;
@@ -24,13 +25,17 @@ pub mod value;
 
 pub use artifact::{ArtifactError, ArtifactKind, FileArtifact};
 pub use cache::TtlCache;
-pub use config::{Config, ConfigError};
+pub use config::{Config, ConfigError, DownloadConfig, NamingConfig};
 pub use event::DomainEvent;
 pub use failure::{
     EpisodeFailAction, FailurePolicy, MissingQualityAction, MissingSubsAction, SubFailAction,
 };
 pub use ids::{ArtifactId, JobId, TitleId, VoiceId};
 pub use job::{DownloadJob, ErrorCategory, JobError, JobProgress};
+pub use naming::{
+    MAX_SEGMENT_BYTES, NamingContext, NamingError, PlannedPath, download_root, extension_for,
+    plan_path, render, sanitize_segment,
+};
 pub use search::{QualityOption, SearchPage, SearchQuery, SearchResult, TitleMetadata};
 pub use status::{ArtifactStatus, ArtifactTransitionError, JobStatus, JobTransitionError};
 pub use store::{

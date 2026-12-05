@@ -184,7 +184,8 @@ pub struct NamingConfig {
     pub series_template: String,
     /// Шаблон имени субтитров.
     pub subtitle_template: String,
-    /// Корень загрузок (пусто — `~/Downloads/Rezka`).
+    /// Корень загрузок; пусто — `~/Downloads`. Папка `root_folder_name`
+    /// добавляется, если включён `create_root_folder`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub download_root: Option<PathBuf>,
 }

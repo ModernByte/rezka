@@ -1,6 +1,6 @@
 # ADR 0004: MiniJinja для шаблонов имён файлов
 
-- **Статус:** accepted
+- **Статус:** superseded by [ADR-0016](0016-minimal-naming-templates.md)
 - **Дата:** 2026-12-03
 - **Контекст/Требования:** FR-040, FR-041, FR-042
 

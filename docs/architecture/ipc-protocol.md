@@ -131,7 +131,7 @@ JSON Lines (одна команда / событие = одна строка).
 В каждом соединении клиент сначала отправляет:
 
 ```json
-{ "cmd": "hello", "params": { "protocol_version": 2, "client": "noctalia-plugin/0.1" } }
+{ "cmd": "hello", "params": { "protocol_version": 3, "client": "noctalia-plugin/0.1" } }
 ```
 
 Сервер отвечает поддерживаемой версией и capabilities.
