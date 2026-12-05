@@ -108,6 +108,15 @@ pub enum Command {
     Search {
         /// Поисковый запрос.
         query: String,
+        /// Фильтр по категории: film, series, cartoon, anime.
+        #[arg(long, value_name = "KIND")]
+        category: Option<String>,
+        /// Фильтр по году.
+        #[arg(long, value_name = "YEAR")]
+        year: Option<u16>,
+        /// Номер страницы результатов (с нуля).
+        #[arg(long, value_name = "N", default_value_t = 0)]
+        page: u32,
         /// Машиночитаемый вывод.
         #[arg(long)]
         json: bool,

@@ -1,6 +1,6 @@
 # SPEC 010: Поиск и метаданные HDrezka
 
-- **Статус:** draft
+- **Статус:** accepted (поиск в демоне/CLI — v0.24.0; карточка тайтла — следующий шаг)
 - **Дата:** 2026-12-03
 - **Требования:** FR-120, FR-121, FR-122, FR-123, FR-124, FR-125, FR-127
 - **Связанные:** [ADR-0009](../adr/0009-api-first-data-access.md), [SPEC 004](004-resolver.md), [`../research/hdrezka-data-access.md`](../research/hdrezka-data-access.md)
@@ -37,7 +37,7 @@ struct SearchResult {
     title: String,
     original_title: Option<String>,
     year: Option<u16>,
-    category: Category,
+    category: Option<Category>,
     rating: Option<f32>,
     poster_url: Option<String>,
     description: Option<String>,

@@ -1333,7 +1333,7 @@ dependencies = [
 
 [[package]]
 name = "rezka-cli"
-version = "0.23.0"
+version = "0.24.0"
 dependencies = [
  "clap",
  "rezka-core",
@@ -1348,7 +1348,7 @@ dependencies = [
 
 [[package]]
 name = "rezka-core"
-version = "0.23.0"
+version = "0.24.0"
 dependencies = [
  "chrono",
  "rusqlite",
@@ -1361,7 +1361,7 @@ dependencies = [
 
 [[package]]
 name = "rezka-daemon"
-version = "0.23.0"
+version = "0.24.0"
 dependencies = [
  "async-trait",
  "futures-util",
@@ -1369,6 +1369,7 @@ dependencies = [
  "rezka-downloader",
  "rezka-ipc",
  "rezka-resolver",
+ "rezka-search",
  "serde_json",
  "tempfile",
  "thiserror",
@@ -1380,7 +1381,7 @@ dependencies = [
 
 [[package]]
 name = "rezka-downloader"
-version = "0.23.0"
+version = "0.24.0"
 dependencies = [
  "async-trait",
  "rezka-core",
@@ -1395,7 +1396,7 @@ dependencies = [
 
 [[package]]
 name = "rezka-ipc"
-version = "0.23.0"
+version = "0.24.0"
 dependencies = [
  "async-trait",
  "futures-util",
@@ -1410,7 +1411,7 @@ dependencies = [
 
 [[package]]
 name = "rezka-net"
-version = "0.23.0"
+version = "0.24.0"
 dependencies = [
  "reqwest",
  "serde_json",
@@ -1421,7 +1422,7 @@ dependencies = [
 
 [[package]]
 name = "rezka-resolver"
-version = "0.23.0"
+version = "0.24.0"
 dependencies = [
  "async-trait",
  "rezka-core",
@@ -1435,7 +1436,7 @@ dependencies = [
 
 [[package]]
 name = "rezka-search"
-version = "0.23.0"
+version = "0.24.0"
 dependencies = [
  "async-trait",
  "rezka-core",
@@ -1448,7 +1449,7 @@ dependencies = [
 
 [[package]]
 name = "rezka-tui"
-version = "0.23.0"
+version = "0.24.0"
 
 [[package]]
 name = "ring"

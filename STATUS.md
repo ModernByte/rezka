@@ -4,8 +4,8 @@
 > Детали — в [roadmap](docs/plans/roadmap.md) и [backlog](docs/plans/backlog.md).
 
 - **Текущая фаза:** Phase 1 — Resolve + Download MVP (ядро)
-- **Текущая версия:** `0.23.0`
-- **Последний PR:** лимиты загрузки и `start_timeout`
+- **Текущая версия:** `0.24.0`
+- **Последний PR:** поиск тайтлов (IPC + CLI)
 - **Обновлено:** 2026-12-05
 
 ---
@@ -61,6 +61,9 @@
 - [x] **Лимиты загрузки**: параллельные серии до
       `max_concurrent_episodes_per_series`, глобальный `LimitedDownloader`,
       `start_timeout` для заголовков ответа — 232 теста.
+- [x] **Поиск тайтлов**: `search` в IPC и CLI (категория, год, пагинация,
+      `--json`), HTTP-провайдер + кэш в демоне, ошибка `search_failed` —
+      237 тестов.
 
 ## Следующее (ближайшие PR)
 

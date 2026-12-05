@@ -83,11 +83,11 @@
 
 | ID | Требование | Спека | Статус |
 |----|------------|-------|--------|
-| FR-120 | Поиск по HDrezka по запросу | [010](../specs/010-search-and-metadata.md) | Todo |
-| FR-121 | Результаты: постер, название, год, рейтинг | [010](../specs/010-search-and-metadata.md) | Todo |
+| FR-120 | Поиск по HDrezka по запросу | [010](../specs/010-search-and-metadata.md) | Done |
+| FR-121 | Результаты: постер, название, год, рейтинг | [010](../specs/010-search-and-metadata.md) | Done |
 | FR-122 | Карточка тайтла: описание, постер | [010](../specs/010-search-and-metadata.md) | Todo |
 | FR-123 | Выбор из поиска → resolve → add | [010](../specs/010-search-and-metadata.md) | Todo |
-| FR-124 | API-first, иначе HTML-парсинг | [ADR-0009](../adr/0009-api-first-data-access.md) | Todo |
+| FR-124 | API-first, иначе HTML-парсинг | [ADR-0009](../adr/0009-api-first-data-access.md) | Doing |
 | FR-130 | TUI как основной интерфейс | [011](../specs/011-tui.md) | Todo |
 | FR-131 | Экран поиска с результатами | [011](../specs/011-tui.md) | Todo |
 | FR-132 | Экран очереди с прогрессом | [011](../specs/011-tui.md) | Todo |
@@ -110,8 +110,8 @@
 | FR-097 | `rezka doctor` полная диагностика | [008](../specs/008-cli.md) | Todo |
 | FR-100 | История загрузок | [002](../specs/002-state-store-and-recovery.md) | Todo |
 | FR-110 | aria2c backend | [005](../specs/005-download-engine.md) | Todo |
-| FR-125 | Пагинация результатов поиска | [010](../specs/010-search-and-metadata.md) | Todo |
-| FR-127 | Кэш поиска и метаданных | [002](../specs/002-state-store-and-recovery.md) | Todo |
+| FR-125 | Пагинация результатов поиска | [010](../specs/010-search-and-metadata.md) | Done |
+| FR-127 | Кэш поиска и метаданных | [002](../specs/002-state-store-and-recovery.md) | Done |
 | FR-133 | Экран деталей job/тайтла | [011](../specs/011-tui.md) | Todo |
 | FR-134 | Управление в TUI | [011](../specs/011-tui.md) | Todo |
 | FR-135 | Настройки в TUI | [011](../specs/011-tui.md) | Todo |
@@ -149,7 +149,7 @@
 | FR-112 | Disk space guard | [005](../specs/005-download-engine.md) | Todo |
 | FR-113 | Пресеты настроек | [011](../specs/011-tui.md) | Todo |
 | FR-114 | Экспорт/импорт очереди и истории | [002](../specs/002-state-store-and-recovery.md) | Todo |
-| FR-126 | Фильтры поиска (категория, год) | [010](../specs/010-search-and-metadata.md) | Todo |
+| FR-126 | Фильтры поиска (категория, год) | [010](../specs/010-search-and-metadata.md) | Done |
 | FR-136 | Поток логов в TUI | [011](../specs/011-tui.md) | Todo |
 | FR-145 | Заявка в Chaotic-AUR | [013](../specs/013-distribution.md) | Todo |
 | FR-146 | Заявка в CachyOS-PKGBUILDS | [013](../specs/013-distribution.md) | Todo |

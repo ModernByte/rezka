@@ -3,8 +3,8 @@
 //! Жизненный цикл демона Rezka: конфиг → хранилище → recovery → IPC-сервер,
 //! с graceful shutdown по SIGTERM/SIGINT.
 //!
-//! Команды IPC (`add`, `get`, `list`, `pause`/`resume`/`cancel`/`retry`,
-//! `doctor`) реализованы в [`DaemonHandler`].
+//! Команды IPC (`add`, `search`, `get`, `list`, `pause`/`resume`/`cancel`/
+//! `retry`, `doctor`) реализованы в [`DaemonHandler`].
 
 mod download;
 mod handler;
@@ -19,6 +19,9 @@ use rezka_downloader::{
 };
 use rezka_ipc::{Server, ServerError};
 use rezka_resolver::{DEFAULT_MIRRORS, MirrorResolver, ResolveError, Resolver};
+use rezka_search::{
+    CachedSearchProvider, HttpSearchProvider, SearchProvider, StaticSearchProvider,
+};
 use tokio::sync::{Notify, watch};
 
 pub use download::{DownloadRunner, JobControl, JobExecutor, RunnerConfig};
@@ -98,13 +101,16 @@ pub async fn run(options: DaemonOptions) -> Result<(), DaemonError> {
     let runner_config = RunnerConfig::from_config(&config)?;
     let notify = Arc::new(Notify::new());
     let control = JobControl::new();
-    let handler = Arc::new(DaemonHandler::with_control(
-        store.clone(),
-        resolver.clone(),
-        notify.clone(),
-        config.failure,
-        control.clone(),
-    ));
+    let handler = Arc::new(
+        DaemonHandler::with_control(
+            store.clone(),
+            resolver.clone(),
+            notify.clone(),
+            config.failure,
+            control.clone(),
+        )
+        .with_search(build_search(&config)),
+    );
     let runner = DownloadRunner::new(store, resolver, downloader, runner_config, notify, control);
 
     let server = Server::bind(&options.socket_path)
@@ -114,6 +120,7 @@ pub async fn run(options: DaemonOptions) -> Result<(), DaemonError> {
             "list".to_string(),
             "get".to_string(),
             "add".to_string(),
+            "search".to_string(),
             "pause".to_string(),
             "resume".to_string(),
             "cancel".to_string(),
@@ -140,6 +147,30 @@ pub async fn run(options: DaemonOptions) -> Result<(), DaemonError> {
     server_result?;
     tracing::info!("демон остановлен");
     Ok(())
+}
+
+/// Создаёт провайдера поиска: HTTP к первому зеркалу + короткий кэш.
+///
+/// Если зеркало из конфига некорректно, демон не падает: поиск становится
+/// пустым, а причина пишется в лог (загрузка при этом работает).
+pub fn build_search(config: &Config) -> Arc<dyn SearchProvider> {
+    let base_url = config
+        .resolver
+        .mirrors
+        .first()
+        .map(String::as_str)
+        .unwrap_or(rezka_search::DEFAULT_BASE_URL);
+    match HttpSearchProvider::new(base_url) {
+        Ok(provider) => Arc::new(CachedSearchProvider::new(
+            provider,
+            64,
+            Duration::from_secs(60),
+        )),
+        Err(err) => {
+            tracing::warn!(error = %err, base_url, "поиск недоступен");
+            Arc::new(StaticSearchProvider::new())
+        }
+    }
 }
 
 /// Настройки pure-Rust загрузчика из конфига.
