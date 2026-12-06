@@ -10,6 +10,20 @@ use serde::{Deserialize, Serialize};
 pub struct ResolveOpts {
     /// Проверять размеры файлов HEAD-запросами (медленнее, но точнее).
     pub probe_sizes: bool,
+    /// Дополнительно запросить список качеств для карточки (AJAX-потоки).
+    ///
+    /// Требует сетевого запроса к CDN; ошибка обогащения не валит `resolve`.
+    pub include_qualities: bool,
+}
+
+/// Доступное качество потока для карточки тайтла.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ResolvedQuality {
+    /// Человекочитаемая метка (`1080p`, `1080p Ultra`).
+    pub label: String,
+    /// Размер файла в байтах, если удалось узнать.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub size_bytes: Option<u64>,
 }
 
 /// Пользовательский выбор перед получением ссылок.
@@ -81,6 +95,9 @@ pub struct ResolvedTitle {
     /// Возрастное ограничение (например, `18+`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub age: Option<String>,
+    /// Доступные качества (заполняется при `ResolveOpts::include_qualities`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub qualities: Vec<ResolvedQuality>,
     /// URL постера.
     pub poster_url: Option<String>,
     /// Описание.

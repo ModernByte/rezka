@@ -36,10 +36,11 @@ pub trait Resolver: Send + Sync {
 
 | Тип | Назначение |
 |-----|-----------|
-| `ResolvedTitle` | URL, `item_id`, тип, название, оригинал, год, постер, описание, озвучки, сезоны |
+| `ResolvedTitle` | URL, `item_id`, тип, название, оригинал, год, постер, описание, озвучки, сезоны, качества |
 | `ResolvedVoice` | `data-translator_id`, имя, флаги `director`/`camrip`/`ads`, `is_default` |
+| `ResolvedQuality` | метка качества (`1080p`) и размер файла (если известен) |
 | `ResolvedFile` | прямой URL, качество, `voice_id`, серия, размер (опционально) |
-| `ResolveOpts` | `probe_sizes` — HEAD-запросы размера |
+| `ResolveOpts` | `probe_sizes` — HEAD-запросы размера; `include_qualities` — список качеств для карточки |
 | `Selection` | озвучка, желаемое качество, диапазон серий |
 
 Реализации:
@@ -82,7 +83,12 @@ pub trait Resolver: Send + Sync {
    серии сортируются по `(season, episode)`; пустой результат → `NoMatch`.
 10. `probe_sizes`: для каждого файла `HEAD`; размер из `Content-Length`.
     Ошибка probe не роняет resolve — размер остаётся `None`.
-11. Failover (`MirrorResolver`): `Transient`/`Challenge` → следующее зеркало;
+11. `include_qualities`: после разбора страницы резолвер запрашивает потоки
+    озвучки по умолчанию (для сериала — первой серии), дедуплицирует по
+    качеству и сортирует от лучшего к худшему; при `probe_sizes` размеры
+    узнаются параллельными `HEAD`. Ошибка обогащения не роняет `resolve` —
+    карточка возвращается без списка качеств.
+12. Failover (`MirrorResolver`): `Transient`/`Challenge` → следующее зеркало;
     `Permanent`/`Parse`/`NoMatch` возвращаются сразу.
 
 ## Метаданные карточки
@@ -93,7 +99,9 @@ pub trait Resolver: Send + Sync {
 - `imdb_rating` — рейтинг IMDb (из инфо-блока, если есть);
 - `genres` — список жанров;
 - `country` — страна;
-- `age` — возрастное ограничение (`18+`).
+- `age` — возрастное ограничение (`18+`);
+- `qualities` — доступные качества с размерами (при
+  `ResolveOpts::include_qualities`).
 
 Парсер «мягкий»: отсутствующие поля — `None`/пусто.
 
@@ -119,6 +127,13 @@ per_host_limit = 1
 cache_ttl_secs = 300
 headless_fallback = false   # запрещён: обход защит не реализуется
 ```
+
+## Реализация (v0.33)
+
+- `ResolveOpts::include_qualities` и `ResolvedTitle::qualities`:
+  `resolve` в демоне запрашивает список качеств с размерами, TUI показывает
+  их в панели «Выбор качества» и передаёт выбранное качество в `add`.
+- Размеры — параллельные `HEAD` (`JoinSet`), ошибки probe игнорируются.
 
 ## Реализация (v0.28)
 

@@ -399,7 +399,13 @@ impl DaemonHandler {
         }
         match self
             .resolver
-            .resolve(params.url.trim(), &ResolveOpts::default())
+            .resolve(
+                params.url.trim(),
+                &ResolveOpts {
+                    probe_sizes: true,
+                    include_qualities: true,
+                },
+            )
             .await
         {
             Ok(title) => Response::ok(request.id, json!({ "title": title })),
@@ -856,7 +862,7 @@ fn internal_error(id: String) -> Response {
 mod tests {
     use super::*;
     use rezka_core::{Episode, EpisodeRef, Priority, Quality, Season};
-    use rezka_resolver::ResolvedFile;
+    use rezka_resolver::{ResolvedFile, ResolvedQuality};
     use serde_json::json;
     use std::sync::Mutex as StdMutex;
 
@@ -975,6 +981,7 @@ mod tests {
             genres: Vec::new(),
             country: None,
             age: None,
+            qualities: Vec::new(),
             poster_url: None,
             description: None,
             voices: vec![voice("3", "LostFilm", true), voice("9", "Дубляж", false)],
@@ -995,6 +1002,7 @@ mod tests {
             genres: Vec::new(),
             country: None,
             age: None,
+            qualities: Vec::new(),
             poster_url: None,
             description: None,
             voices: vec![voice("3", "LostFilm", true)],
@@ -1567,6 +1575,35 @@ mod tests {
         assert_eq!(result["title"]["title"], "Матрица");
         assert_eq!(result["title"]["kind"], "movie");
         assert_eq!(result["title"]["voices"][0]["name"], "LostFilm");
+    }
+
+    #[tokio::test]
+    async fn resolve_returns_qualities_with_sizes() {
+        let mut title = movie_title();
+        title.qualities = vec![
+            ResolvedQuality {
+                label: "1080p".into(),
+                size_bytes: Some(2_100_000_000),
+            },
+            ResolvedQuality {
+                label: "720p".into(),
+                size_bytes: None,
+            },
+        ];
+        let (handler, _resolver) = handler_with(title);
+        let result = ok_result(
+            call(
+                &handler,
+                "resolve",
+                json!({ "url": "https://rezka.ag/films/x" }),
+            )
+            .await,
+        );
+        let qualities = result["title"]["qualities"].as_array().unwrap();
+        assert_eq!(qualities.len(), 2);
+        assert_eq!(qualities[0]["label"], "1080p");
+        assert_eq!(qualities[0]["size_bytes"], 2_100_000_000u64);
+        assert!(qualities[1].get("size_bytes").is_none());
     }
 
     #[tokio::test]

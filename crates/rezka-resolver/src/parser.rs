@@ -101,6 +101,7 @@ pub fn parse_title_page(html: &str, page_url: &Url) -> Result<ResolvedTitle, Res
         genres: info.genres,
         country: info.country,
         age: info.age,
+        qualities: Vec::new(),
         poster_url,
         description,
         voices,

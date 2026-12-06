@@ -80,9 +80,12 @@
 ```
 
 Ответ: `{ "title": ResolvedTitle }` — `url`, `item_id`, `kind`
-(`movie`/`series`), `title`, `original_title`, `year`, `poster_url`,
-`description`, `voices` (id, name, флаги), `seasons` (номер + список серий).
-Задача в очередь не ставится — это чтение для карточки/TUI.
+(`movie`/`series`), `title`, `original_title`, `year`, `rating`, `imdb_rating`,
+`genres`, `country`, `age`, `poster_url`, `description`, `voices` (id, name,
+флаги), `seasons` (номер + список серий), `qualities` (метка + `size_bytes`,
+если известен размер). Задача в очередь не ставится — это чтение для
+карточки/TUI. Список качеств и размеры требуют AJAX-запроса потоков и `HEAD`;
+ошибка обогащения не валит `resolve` — карточка вернётся без `qualities`.
 
 - Пустой `url` → `bad_request`.
 - Ошибки resolver'а маппятся как в `add`: `not_found` (нет варианта),

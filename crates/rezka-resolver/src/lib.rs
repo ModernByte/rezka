@@ -29,4 +29,6 @@ pub use resolver::{
     DEFAULT_BASE_URL, DEFAULT_MIRRORS, MirrorResolver, Resolver, RezkaHttpResolver,
 };
 pub use rezka_net::HttpOptions;
-pub use types::{ResolveOpts, ResolvedFile, ResolvedTitle, ResolvedVoice, Selection};
+pub use types::{
+    ResolveOpts, ResolvedFile, ResolvedQuality, ResolvedTitle, ResolvedVoice, Selection,
+};

@@ -10,7 +10,9 @@ use rezka_net::{HttpClient, HttpOptions};
 
 use crate::error::ResolveError;
 use crate::parser::{StreamEntry, parse_streams, parse_title_page};
-use crate::types::{ResolveOpts, ResolvedFile, ResolvedTitle, ResolvedVoice, Selection};
+use crate::types::{
+    ResolveOpts, ResolvedFile, ResolvedQuality, ResolvedTitle, ResolvedVoice, Selection,
+};
 
 /// Базовый URL сайта по умолчанию.
 pub const DEFAULT_BASE_URL: &str = "https://rezka.ag";
@@ -125,6 +127,69 @@ impl RezkaHttpResolver {
         Ok(streams)
     }
 
+    /// Дополняет карточку списком качеств по потокам озвучки по умолчанию.
+    ///
+    /// Для сериалов берётся первая серия. Ошибка сети не фатальна: `resolve`
+    /// вернёт карточку без списка качеств.
+    async fn enrich_qualities(
+        &self,
+        title: &mut ResolvedTitle,
+        opts: &ResolveOpts,
+    ) -> Result<(), ResolveError> {
+        let Some(voice) = title.default_voice().cloned() else {
+            return Ok(());
+        };
+        let episode = if title.is_series() {
+            first_episode(&title.seasons)
+        } else {
+            None
+        };
+        let streams = self.fetch_streams(title, &voice, episode).await?;
+        let entries = ordered_quality_entries(streams);
+
+        let sizes = if opts.probe_sizes {
+            self.probe_sizes(&entries).await
+        } else {
+            vec![None; entries.len()]
+        };
+
+        title.qualities = entries
+            .into_iter()
+            .zip(sizes)
+            .map(|((quality, _), size_bytes)| ResolvedQuality {
+                label: quality.label(),
+                size_bytes,
+            })
+            .collect();
+        Ok(())
+    }
+
+    /// Параллельно узнаёт размеры файлов HEAD-запросами.
+    async fn probe_sizes(&self, entries: &[(Quality, String)]) -> Vec<Option<u64>> {
+        let mut sizes = vec![None; entries.len()];
+        let mut tasks = tokio::task::JoinSet::new();
+        for (index, (_, url)) in entries.iter().enumerate() {
+            let Ok(url) = Url::parse(url) else {
+                continue;
+            };
+            let client = self.client.clone();
+            tasks.spawn(async move {
+                let size = client
+                    .head(&url)
+                    .await
+                    .ok()
+                    .and_then(|info| info.content_length);
+                (index, size)
+            });
+        }
+        while let Some(joined) = tasks.join_next().await {
+            if let Ok((index, size)) = joined {
+                sizes[index] = size;
+            }
+        }
+        sizes
+    }
+
     fn ajax_url(&self) -> Result<Url, ResolveError> {
         let mut url = self
             .base_url
@@ -138,12 +203,17 @@ impl RezkaHttpResolver {
 
 #[async_trait]
 impl Resolver for RezkaHttpResolver {
-    async fn resolve(&self, url: &str, _opts: &ResolveOpts) -> Result<ResolvedTitle, ResolveError> {
+    async fn resolve(&self, url: &str, opts: &ResolveOpts) -> Result<ResolvedTitle, ResolveError> {
         let url = Url::parse(url)
             .map_err(|err| ResolveError::Permanent(format!("некорректный URL: {err}")))?;
         rezka_net::ensure_safe_url(&url)?;
         let html = self.client.get_text(&url).await?;
-        parse_title_page(&html, &url)
+        let mut title = parse_title_page(&html, &url)?;
+        if opts.include_qualities {
+            // Обогащение best-effort: карточка важнее списка качеств.
+            let _ = self.enrich_qualities(&mut title, opts).await;
+        }
+        Ok(title)
     }
 
     async fn resolve_files(
@@ -327,6 +397,34 @@ fn pick_quality<'a>(
     }
 }
 
+/// Дедуплицирует потоки по качеству и сортирует от лучшего к худшему.
+fn ordered_quality_entries(streams: Vec<StreamEntry>) -> Vec<(Quality, String)> {
+    let mut entries: Vec<(Quality, String)> = Vec::new();
+    for stream in streams {
+        if entries
+            .iter()
+            .any(|(quality, _)| quality == &stream.quality)
+        {
+            continue;
+        }
+        entries.push((stream.quality, stream.url));
+    }
+    entries.sort_by_key(|entry| std::cmp::Reverse(entry.0.rank()));
+    entries
+}
+
+fn first_episode(seasons: &[Season]) -> Option<EpisodeRef> {
+    seasons
+        .iter()
+        .flat_map(|season| {
+            season
+                .episodes
+                .iter()
+                .map(move |episode| EpisodeRef::new(season.number, episode.number))
+        })
+        .min()
+}
+
 fn select_episodes(
     seasons: &[Season],
     range: Option<&rezka_core::EpisodeRange>,
@@ -448,6 +546,22 @@ mod tests {
                 url: "https://x/720.mp4".into(),
             },
         ]
+    }
+
+    #[test]
+    fn quality_entries_are_deduped_and_ordered() {
+        let mut input = streams();
+        input.push(StreamEntry {
+            quality: Quality::Q1080,
+            url: "https://x/1080-mirror.mp4".into(),
+        });
+        let entries = ordered_quality_entries(input);
+        assert_eq!(
+            entries.iter().map(|(q, _)| q.clone()).collect::<Vec<_>>(),
+            vec![Quality::Q1080, Quality::Q720, Quality::Q480]
+        );
+        // Дубликат качества не появляется второй раз: остаётся первый поток.
+        assert_eq!(entries[0].1, "https://x/1080.mp4");
     }
 
     #[test]
