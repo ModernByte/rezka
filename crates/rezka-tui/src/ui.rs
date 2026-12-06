@@ -318,7 +318,12 @@ fn job_line(job: &Value) -> Line<'static> {
     let status = job["status"].as_str().unwrap_or("?");
     let title = title_with_year(job);
     let progress = format_progress(&job["progress"]);
-    let text = format!("[{status}] {title} — {progress}");
+    let priority = match job["priority"].as_i64() {
+        Some(2) => " · high",
+        Some(0) => " · low",
+        _ => "",
+    };
+    let text = format!("[{status}] {title}{priority} — {progress}");
     let style = match status {
         "failed" => Style::default().fg(Color::Red),
         "completed" => Style::default().fg(Color::Green),
@@ -378,6 +383,7 @@ fn draw_help(frame: &mut Frame<'_>, area: Rect) {
         Line::from("Space    pause/resume выбранной задачи"),
         Line::from("c        отменить задачу"),
         Line::from("r        повторить failed-задачу"),
+        Line::from("+/-      приоритет задачи (low/normal/high)"),
         Line::from("Esc      назад"),
         Line::from("?        закрыть помощь"),
         Line::from("q        выход (демон продолжает работать)"),

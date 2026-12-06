@@ -27,6 +27,15 @@ pub enum DomainEvent {
         /// Новый статус.
         to: JobStatus,
     },
+    /// Приоритет задачи изменён.
+    JobPriorityChanged {
+        /// Задача.
+        job_id: JobId,
+        /// Было.
+        from: crate::value::Priority,
+        /// Стало.
+        to: crate::value::Priority,
+    },
     /// Прогресс артефакта (агрегированный).
     ArtifactProgress {
         /// Задача.
@@ -99,6 +108,7 @@ impl DomainEvent {
             | DomainEvent::ArtifactProgress { job_id, .. }
             | DomainEvent::ArtifactCompleted { job_id, .. }
             | DomainEvent::ArtifactFailed { job_id, .. }
+            | DomainEvent::JobPriorityChanged { job_id, .. }
             | DomainEvent::QualityDowngraded { job_id, .. }
             | DomainEvent::EpisodeSkipped { job_id, .. } => Some(job_id),
             DomainEvent::ConfigUpdated { .. }
@@ -144,6 +154,20 @@ mod tests {
             key: "download.max_attempts".into(),
         };
         assert!(cfg.job_id().is_none());
+    }
+
+    #[test]
+    fn serde_roundtrip_priority_changed() {
+        let ev = DomainEvent::JobPriorityChanged {
+            job_id: JobId::new("j1"),
+            from: crate::value::Priority::Normal,
+            to: crate::value::Priority::High,
+        };
+        let json = serde_json::to_string(&ev).unwrap();
+        assert!(json.contains("\"kind\":\"job_priority_changed\""));
+        let back: DomainEvent = serde_json::from_str(&json).unwrap();
+        assert_eq!(ev, back);
+        assert_eq!(ev.job_id().map(JobId::as_str), Some("j1"));
     }
 
     #[test]

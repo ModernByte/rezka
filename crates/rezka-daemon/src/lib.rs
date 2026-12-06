@@ -152,6 +152,7 @@ pub async fn run(options: DaemonOptions) -> Result<(), DaemonError> {
             "cancel".to_string(),
             "retry".to_string(),
             "subscribe".to_string(),
+            "set_priority".to_string(),
             "doctor".to_string(),
         ]);
 

@@ -3,6 +3,27 @@
 Формат основан на [Keep a Changelog](https://keepachangelog.com/ru/1.1.0/).
 Версионирование — [SemVer](https://semver.org/lang/ru/).
 
+## [0.30.0] - 2026-12-06
+
+### Added
+
+- **`set_priority`** (FR-134): смена приоритета задачи в очереди —
+  `{ "id": "...", "priority": "low|normal|high" }`; ответ
+  `{affected, ids, priority}` (`affected: 0`, если приоритет не изменился).
+  Разрешено в `pending`/`ready`/`paused`/`interrupted`, иначе `conflict`.
+- `DomainEvent::JobPriorityChanged` (event log) и событие `job.priority`
+  для подписчиков `subscribe`.
+- CLI: `rezka priority <id> low|normal|high [--json]`.
+- TUI: `+`/`-` меняет приоритет выбранной задачи, приоритет виден в очереди
+  (`· high`/`· low`), строка помощи обновлена.
+- `PROTOCOL_VERSION = 6`; capability `set_priority`.
+
+### Changed
+
+- SPEC 003/008/011, architecture/ipc-protocol и domain-model, roadmap,
+  `STATUS.md`.
+- Тесты: всего 263 (событие, парсинг параметров, хендлер, шаг приоритета в TUI).
+
 ## [0.29.0] - 2026-12-06
 
 ### Added

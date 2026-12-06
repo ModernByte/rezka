@@ -473,6 +473,8 @@ fn handle_queue_key(key: KeyEvent, app: &mut App, tx: &mpsc::UnboundedSender<Msg
         KeyCode::Char(' ') => toggle_pause(app, tx, socket),
         KeyCode::Char('c') => control(app, tx, socket, "cancel"),
         KeyCode::Char('r') => control(app, tx, socket, "retry"),
+        KeyCode::Char('+') | KeyCode::Char('=') => shift_priority(app, tx, socket, 1),
+        KeyCode::Char('-') | KeyCode::Char('_') => shift_priority(app, tx, socket, -1),
         _ => {}
     }
 }
@@ -491,6 +493,44 @@ fn toggle_pause(app: &mut App, tx: &mpsc::UnboundedSender<Msg>, socket: &Path) {
         }
     };
     control(app, tx, socket, cmd);
+}
+
+/// Меняет приоритет выбранной задачи на шаг.
+fn shift_priority(app: &mut App, tx: &mpsc::UnboundedSender<Msg>, socket: &Path, delta: i32) {
+    let Some(job) = app.jobs.get(app.job_selected) else {
+        app.status = "в очереди нет задач".to_string();
+        return;
+    };
+    let Some(next) = shifted_priority(&job["priority"], delta) else {
+        app.status = "приоритет уже на границе (low/high)".to_string();
+        return;
+    };
+    let Some(id) = job["id"].as_str().map(str::to_string) else {
+        app.status = "у задачи нет id".to_string();
+        return;
+    };
+    app.status = format!("приоритет {id}: {next}");
+    spawn_call(
+        socket,
+        "set_priority",
+        json!({ "id": id, "priority": next }),
+        tx.clone(),
+        Msg::Control,
+    );
+}
+
+/// Новый приоритет после шага (`low`/`normal`/`high`); `None` — граница.
+fn shifted_priority(current: &Value, delta: i32) -> Option<&'static str> {
+    let current = current.as_i64().unwrap_or(1).clamp(0, 2) as i32;
+    let next = (current + delta).clamp(0, 2);
+    if next == current {
+        return None;
+    }
+    Some(match next {
+        0 => "low",
+        1 => "normal",
+        _ => "high",
+    })
 }
 
 fn control(app: &mut App, tx: &mpsc::UnboundedSender<Msg>, socket: &Path, cmd: &'static str) {
@@ -566,6 +606,15 @@ mod tests {
             "quality": "1080p",
             "progress": { "downloaded_bytes": 0, "total_bytes": 100 },
         })
+    }
+
+    #[test]
+    fn shifted_priority_steps_and_stops_at_bounds() {
+        assert_eq!(shifted_priority(&json!(1), 1), Some("high"));
+        assert_eq!(shifted_priority(&json!(1), -1), Some("low"));
+        assert_eq!(shifted_priority(&json!(2), 1), None);
+        assert_eq!(shifted_priority(&json!(0), -1), None);
+        assert_eq!(shifted_priority(&Value::Null, 1), Some("high"));
     }
 
     #[test]

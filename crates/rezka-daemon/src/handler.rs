@@ -9,7 +9,7 @@ use rezka_core::{
 };
 use rezka_ipc::{
     AddParams, ErrorBody, ErrorCode, GetParams, Handler, JobCmdParams, Request, ResolveParams,
-    Response, SearchParams,
+    Response, SearchParams, SetPriorityParams,
 };
 use rezka_resolver::{
     ResolveError, ResolveOpts, ResolvedTitle, ResolvedVoice, Resolver, Selection,
@@ -250,6 +250,86 @@ impl DaemonHandler {
         tracing::info!(job = %job.id, title = %job.title.title, "задача добавлена");
         self.notify.notify_one();
         Response::ok(request.id, json!({ "job": job_detail(&job) }))
+    }
+
+    /// `set_priority`: меняет приоритет задачи в очереди.
+    ///
+    /// Приоритет влияет только на выбор следующей задачи, поэтому менять его
+    /// можно для задач, которые ещё не выполняются.
+    fn set_priority(&self, request: Request) -> Response {
+        let params: SetPriorityParams = match serde_json::from_value(request.params.clone()) {
+            Ok(params) => params,
+            Err(err) => {
+                return bad_request(
+                    request.id,
+                    format!("некорректные параметры set_priority: {err}"),
+                );
+            }
+        };
+        let id = JobId::new(params.id);
+        let mut job = match self.store.lock() {
+            Ok(store) => match store.get_job(&id) {
+                Ok(Some(job)) => job,
+                Ok(None) => return not_found(request.id, format!("задача не найдена: {id}")),
+                Err(err) => {
+                    tracing::error!(error = %err, job = %id, "не удалось прочитать задачу");
+                    return internal_error(request.id);
+                }
+            },
+            Err(_) => return internal_error(request.id),
+        };
+
+        if !matches!(
+            job.status,
+            JobStatus::Pending | JobStatus::Ready | JobStatus::Paused | JobStatus::Interrupted
+        ) {
+            return Response::err(
+                request.id,
+                ErrorBody::new(
+                    ErrorCode::Conflict,
+                    format!("приоритет нельзя менять в статусе {}", job.status.as_str()),
+                    false,
+                ),
+            );
+        }
+
+        let from = job.priority;
+        if from == params.priority {
+            return Response::ok(
+                request.id,
+                json!({
+                    "affected": 0,
+                    "ids": [],
+                    "priority": params.priority,
+                }),
+            );
+        }
+        job.priority = params.priority;
+        job.touch();
+        let event = DomainEvent::JobPriorityChanged {
+            job_id: job.id.clone(),
+            from,
+            to: job.priority,
+        };
+        let result = match self.store.lock() {
+            Ok(store) => store.persist(&job, std::slice::from_ref(&event)),
+            Err(_) => return internal_error(request.id),
+        };
+        if let Err(err) = result {
+            tracing::error!(error = %err, job = %job.id, "не удалось сохранить приоритет");
+            return internal_error(request.id);
+        }
+        self.events.publish(&event);
+        self.notify.notify_one();
+
+        Response::ok(
+            request.id,
+            json!({
+                "affected": 1,
+                "ids": [job.id.as_str()],
+                "priority": job.priority,
+            }),
+        )
     }
 
     fn doctor(&self, request: Request) -> Response {
@@ -497,6 +577,7 @@ impl Handler for DaemonHandler {
             "resume" => self.control(request, JobAction::Resume),
             "cancel" => self.control(request, JobAction::Cancel),
             "retry" => self.control(request, JobAction::Retry),
+            "set_priority" => self.set_priority(request),
             "doctor" => self.doctor(request),
             _ => Response::err(
                 request.id,
@@ -1255,6 +1336,59 @@ mod tests {
         let response = call(&handler, "pause", json!({})).await;
         assert!(!response.ok);
         assert_eq!(response.error.unwrap().code, "bad_request");
+    }
+
+    #[tokio::test]
+    async fn set_priority_updates_pending_job() {
+        let (handler, store) = shared_handler();
+        let id = add_movie(&handler).await;
+        let result = ok_result(
+            call(
+                &handler,
+                "set_priority",
+                json!({ "id": id, "priority": "high" }),
+            )
+            .await,
+        );
+        assert_eq!(result["affected"], 1);
+        assert_eq!(result["priority"], "high");
+        let job = store
+            .lock()
+            .unwrap()
+            .get_job(&JobId::new(id))
+            .unwrap()
+            .unwrap();
+        assert_eq!(job.priority, rezka_core::Priority::High);
+    }
+
+    #[tokio::test]
+    async fn set_priority_same_value_reports_zero() {
+        let (handler, _store) = shared_handler();
+        let id = add_movie(&handler).await;
+        let result = ok_result(
+            call(
+                &handler,
+                "set_priority",
+                json!({ "id": id, "priority": "normal" }),
+            )
+            .await,
+        );
+        assert_eq!(result["affected"], 0);
+    }
+
+    #[tokio::test]
+    async fn set_priority_conflicts_for_cancelled_job() {
+        let (handler, _store) = shared_handler();
+        let id = add_movie(&handler).await;
+        ok_result(call(&handler, "cancel", json!({ "id": id })).await);
+        let response = call(
+            &handler,
+            "set_priority",
+            json!({ "id": id, "priority": "low" }),
+        )
+        .await;
+        assert!(!response.ok);
+        assert_eq!(response.error.unwrap().code, "conflict");
     }
 
     #[tokio::test]

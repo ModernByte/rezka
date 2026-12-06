@@ -61,6 +61,7 @@ pub fn event_name(event: &DomainEvent) -> &'static str {
     match event {
         DomainEvent::JobCreated { .. } => "job.created",
         DomainEvent::JobStatusChanged { .. } => "job.status",
+        DomainEvent::JobPriorityChanged { .. } => "job.priority",
         DomainEvent::ArtifactProgress { .. } => "job.progress",
         DomainEvent::ArtifactCompleted { .. } => "artifact.completed",
         DomainEvent::ArtifactFailed { .. } => "artifact.failed",

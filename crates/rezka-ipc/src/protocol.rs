@@ -12,7 +12,8 @@ use rezka_core::Priority;
 /// v3: аддитивное поле `files` в ответе `add`/`get`.
 /// v4: аддитивные `progress.skipped_files` и статус артефакта `skipped`.
 /// v5: команда `subscribe` — поток событий в том же соединении.
-pub const PROTOCOL_VERSION: u32 = 5;
+/// v6: команда `set_priority` и событие `job.priority`.
+pub const PROTOCOL_VERSION: u32 = 6;
 
 /// Входящий запрос от клиента.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -222,6 +223,15 @@ pub struct SearchParams {
     pub page: u32,
 }
 
+/// Параметры команды `set_priority`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SetPriorityParams {
+    /// Идентификатор задачи.
+    pub id: String,
+    /// Новый приоритет (`low`/`normal`/`high`).
+    pub priority: Priority,
+}
+
 /// Параметры команд управления (`pause`/`resume`/`cancel`/`retry`).
 ///
 /// Нужно указать ровно одно из полей: `id` или `all = true`.
@@ -333,6 +343,14 @@ mod tests {
         assert_eq!(params.category.as_deref(), Some("film"));
         assert_eq!(params.year, Some(1999));
         assert_eq!(params.page, 0);
+    }
+
+    #[test]
+    fn set_priority_params_parse() {
+        let params: SetPriorityParams =
+            serde_json::from_str(r#"{"id":"job-1","priority":"high"}"#).unwrap();
+        assert_eq!(params.id, "job-1");
+        assert_eq!(params.priority, Priority::High);
     }
 
     #[test]
