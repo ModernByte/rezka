@@ -11,7 +11,8 @@ use rezka_core::Priority;
 /// `get`; обработчик команд стал асинхронным (resolve внутри демона).
 /// v3: аддитивное поле `files` в ответе `add`/`get`.
 /// v4: аддитивные `progress.skipped_files` и статус артефакта `skipped`.
-pub const PROTOCOL_VERSION: u32 = 4;
+/// v5: команда `subscribe` — поток событий в том же соединении.
+pub const PROTOCOL_VERSION: u32 = 5;
 
 /// Входящий запрос от клиента.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

@@ -178,6 +178,8 @@ enum Msg {
     Added(Result<Value, String>),
     Jobs(Result<Value, String>),
     Control(Result<Value, String>),
+    /// Событие демона (подписка `subscribe`).
+    Daemon(rezka_ipc::Event),
 }
 
 /// Запускает TUI и работает до `q`/Ctrl-C.
@@ -192,9 +194,12 @@ pub async fn run(socket: PathBuf) -> Result<(), TuiError> {
 
     let (tx, mut rx) = mpsc::unbounded_channel::<Msg>();
     spawn_input_thread(tx.clone());
+    spawn_subscription(socket.clone(), tx.clone());
 
     let mut app = App::new();
     let mut jobs_inflight = false;
+    // Подписка ускоряет обновление очереди; опрос — резервный путь, если
+    // событий нет (старый демон, переподключение).
     let mut refresh = tokio::time::interval(Duration::from_secs(1));
 
     loop {
@@ -216,6 +221,18 @@ pub async fn run(socket: PathBuf) -> Result<(), TuiError> {
                         app.apply_jobs(result);
                     }
                     Msg::Control(result) => app.apply_control(result),
+                    Msg::Daemon(event) => {
+                        if matches!(
+                            event.event.as_str(),
+                            "job.status" | "artifact.failed" | "episode.skipped"
+                        ) {
+                            app.status = format!("событие: {}", event.event);
+                        }
+                        if app.screen == Screen::Queue && !jobs_inflight {
+                            jobs_inflight = true;
+                            spawn_call(&socket, "list", json!({}), tx.clone(), Msg::Jobs);
+                        }
+                    }
                 }
             }
             _ = refresh.tick() => {
@@ -241,6 +258,42 @@ impl Drop for ScreenGuard {
 }
 
 /// Читает клавиатуру в отдельном потоке и отправляет события в цикл.
+/// Подписывается на события демона и переподключается после разрыва.
+fn spawn_subscription(socket: PathBuf, tx: mpsc::UnboundedSender<Msg>) {
+    tokio::spawn(async move {
+        loop {
+            match subscribe_once(&socket, &tx).await {
+                Ok(()) => {}
+                Err(_) => {
+                    // Демон может быть не запущен; не спамим переподключением.
+                    tokio::time::sleep(Duration::from_secs(2)).await;
+                }
+            }
+        }
+    });
+}
+
+async fn subscribe_once(socket: &Path, tx: &mpsc::UnboundedSender<Msg>) -> Result<(), String> {
+    let mut client = Client::connect(socket)
+        .await
+        .map_err(|err| err.to_string())?;
+    client
+        .hello("rezka-tui")
+        .await
+        .map_err(|err| err.to_string())?;
+    let mut subscription = client.subscribe().await.map_err(|err| err.to_string())?;
+    loop {
+        match subscription.recv().await.map_err(|err| err.to_string())? {
+            Some(event) => {
+                if tx.send(Msg::Daemon(event)).is_err() {
+                    return Ok(());
+                }
+            }
+            None => return Ok(()),
+        }
+    }
+}
+
 fn spawn_input_thread(tx: mpsc::UnboundedSender<Msg>) {
     std::thread::spawn(move || {
         loop {

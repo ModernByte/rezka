@@ -3,6 +3,30 @@
 Формат основан на [Keep a Changelog](https://keepachangelog.com/ru/1.1.0/).
 Версионирование — [SemVer](https://semver.org/lang/ru/).
 
+## [0.29.0] - 2026-12-06
+
+### Added
+
+- **`subscribe`** (FR-101): поток доменных событий в IPC-соединении —
+  `job.created`, `job.status`, `job.progress`, `artifact.completed`,
+  `artifact.failed`, `quality.downgraded`, `episode.skipped`,
+  `config.updated`, `daemon.started`, `daemon.stopped`.
+  - `rezka-daemon::EventBus` (broadcast, ёмкость 256) публикует события
+    после успешной записи в event log; при отставании подписчик получает
+    `stream.lagged` и должен перечитать состояние.
+  - `Server::with_events` + `Event` в протоколе; `Client::subscribe` и
+    `Subscription::recv`.
+  - TUI обновляет очередь по событиям (резервный опрос `list` раз в секунду).
+- `PROTOCOL_VERSION = 5`; capability `subscribe`.
+
+### Changed
+
+- Подписка занимает соединение до разрыва: команды в нём не обрабатываются.
+- SPEC 003/011, architecture/ipc-protocol, roadmap, backlog (FR-101 → Done),
+  `STATUS.md`.
+- Тесты: всего 257 (шина событий, подписка сервер/клиент, публикация после
+  persist).
+
 ## [0.28.0] - 2026-12-06
 
 ### Added

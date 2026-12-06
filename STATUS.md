@@ -4,8 +4,8 @@
 > Детали — в [roadmap](docs/plans/roadmap.md) и [backlog](docs/plans/backlog.md).
 
 - **Текущая фаза:** Phase 1 — Resolve + Download MVP (ядро)
-- **Текущая версия:** `0.28.0`
-- **Последний PR:** лимит одновременных resolve
+- **Текущая версия:** `0.29.0`
+- **Последний PR:** `subscribe` и прогресс в реальном времени
 - **Обновлено:** 2026-12-05
 
 ---
@@ -72,6 +72,8 @@
       (семафор на хост, permit до конца тела) — 248 тестов.
 - [x] **Лимит resolve**: `LimitedResolver` + `max_concurrent_resolves` —
       250 тестов.
+- [x] **`subscribe`**: `EventBus` (broadcast) + `Client::subscribe`;
+      TUI обновляет очередь по событиям; IPC v5 — 257 тестов.
 
 ## Следующее (ближайшие PR)
 
@@ -80,6 +82,7 @@
       `skip`/`retry`/`fail`; загрузка субтитров.
 - [ ] **Постеры в TUI** (FR-137): Sixel/Kitty/half-block + fallback
       (сейчас — URL постера).
+- [ ] **`set_priority` и `config.get/set` в IPC** (SPEC 003): сейчас только CLI.
 - [ ] **Phase 2.5** — `PKGBUILD`, подпись, собственный pacman-репозиторий.
 
 ## Follow-ups

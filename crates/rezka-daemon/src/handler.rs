@@ -19,6 +19,8 @@ use serde_json::{Value, json};
 use tokio::sync::Notify;
 use url::Url;
 
+use crate::events::EventBus;
+
 use crate::download::JobControl;
 
 /// Действие над задачей.
@@ -53,6 +55,7 @@ pub struct DaemonHandler {
     failure_policy: FailurePolicy,
     control: JobControl,
     search: Arc<dyn SearchProvider>,
+    events: EventBus,
 }
 
 impl DaemonHandler {
@@ -105,7 +108,14 @@ impl DaemonHandler {
             failure_policy,
             control,
             search: Arc::new(StaticSearchProvider::new()),
+            events: EventBus::default(),
         }
+    }
+
+    /// Подключает шину событий для подписчиков IPC (`subscribe`).
+    pub fn with_events(mut self, events: EventBus) -> Self {
+        self.events = events;
+        self
     }
 
     /// Подключает провайдера поиска (в демоне — HTTP + кэш).
@@ -235,6 +245,7 @@ impl DaemonHandler {
             tracing::error!(error = %err, job = %job.id, "не удалось сохранить задачу");
             return internal_error(request.id);
         }
+        self.events.publish(&event);
 
         tracing::info!(job = %job.id, title = %job.title.title, "задача добавлена");
         self.notify.notify_one();
@@ -401,13 +412,14 @@ impl DaemonHandler {
                     to: job.status,
                 };
                 let result = match self.store.lock() {
-                    Ok(store) => store.persist(&job, &[event]),
+                    Ok(store) => store.persist(&job, std::slice::from_ref(&event)),
                     Err(_) => return internal_error(request.id),
                 };
                 if let Err(err) = result {
                     tracing::error!(error = %err, job = %job.id, "не удалось сохранить статус");
                     return internal_error(request.id);
                 }
+                self.events.publish(&event);
             }
             match action {
                 JobAction::Pause | JobAction::Cancel => {

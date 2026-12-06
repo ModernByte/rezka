@@ -1,6 +1,6 @@
 # SPEC 003: IPC-протокол
 
-- **Статус:** accepted (v0.25.0, protocol v4)
+- **Статус:** accepted (v0.29.0, protocol v5)
 - **Дата:** 2026-12-03
 - **Требования:** FR-070, FR-071, FR-072
 - **Связанные:** ADR-0002, ADR-0014, [`../architecture/ipc-protocol.md`](../architecture/ipc-protocol.md)
@@ -67,10 +67,10 @@
 | `subscribe` | подписка на поток событий |
 | `doctor` | диагностика |
 
-> **Реализация v0.25:** работают `hello`, `ping`, `add`, `search`, `resolve`,
-> `list`, `get`, `pause`, `resume`, `cancel`, `retry`, `doctor`; загрузчик в
-> демоне обновляет статусы и прогресс, `get` отдаёт `files`. Остальные
-> команды — контракт на будущее.
+> **Реализация v0.29:** работают `hello`, `ping`, `add`, `search`, `resolve`,
+> `list`, `get`, `pause`, `resume`, `cancel`, `retry`, `subscribe`, `doctor`;
+> загрузчик в демоне обновляет статусы и прогресс, `get` отдаёт `files`.
+> Остальные команды — контракт на будущее.
 
 ### Карточка тайтла (`resolve`)
 
@@ -182,12 +182,38 @@
 `list` отдаёт компактную форму: `id`, `title`, `status`, `priority`,
 `progress` (доля `0..1` или `null`), `quality`.
 
+### Подписка (`subscribe`)
+
+```json
+{ "id": "3", "cmd": "subscribe", "params": {} }
+```
+
+Ответ: `{ "subscribed": true }`, после чего сервер шлёт события того же
+соединения:
+
+```json
+{ "event": "job.progress", "data": { "kind": "artifact_progress",
+  "job_id": "...", "artifact_id": "...", "downloaded_bytes": 123,
+  "total_bytes": 456 } }
+```
+
+Имена событий: `job.created`, `job.status`, `job.progress`,
+`artifact.completed`, `artifact.failed`, `quality.downgraded`,
+`episode.skipped`, `config.updated`, `daemon.started`, `daemon.stopped`.
+Поле `data` — сериализованное доменное событие (`kind` + поля, SPEC 001).
+
+- Подписка занимает соединение до разрыва: команды в нём больше не
+  обрабатываются — клиент открывает отдельное соединение на каждый запрос.
+- При переполнении буфера приходит `{"event":"stream.lagged","data":{"skipped":N}}`:
+  клиент должен перечитать состояние через `list`.
+- Закрытие сокета клиентом завершает подписку; демон не копит события.
+
 ## Версионирование
 
 Первое сообщение соединения:
 
 ```json
-{ "cmd": "hello", "params": { "protocol_version": 4, "client": "noctalia-plugin/0.1" } }
+{ "cmd": "hello", "params": { "protocol_version": 5, "client": "noctalia-plugin/0.1" } }
 ```
 
 Сервер отвечает поддерживаемой версией и списком capabilities. Несовместимость
@@ -197,7 +223,8 @@
 История: v1 — каркас (`ping`/`list`); v2 — `get`, `add.from`/`add.to` вместо
 `episodes` (ADR-0014); v3 — аддитивное поле `files` в ответе `add`/`get`
 (статусы и прогресс по каждому файлу, FR-102); v4 — аддитивные
-`progress.skipped_files` и статус файла `skipped` (SPEC 007).
+`progress.skipped_files` и статус файла `skipped` (SPEC 007); v5 — команда
+`subscribe` и capability `subscribe` (FR-101).
 
 ## Ошибки
 
@@ -205,7 +232,7 @@
 `search_failed`, `conflict`, `internal`, `unsupported_version`. Флаг
 `retryable` указывает клиенту, имеет ли смысл повторить.
 
-## Реализация сервера (v4)
+## Реализация сервера (v5)
 
 - `rezka-ipc::Server::bind(path)` создаёт Unix-сокет и выставляет права `0600`.
 - Устаревший сокет удаляется **только** если это действительно сокет; если на
@@ -217,7 +244,11 @@
 - `Handler` асинхронный (`async-trait`) — `add` ходит в сеть; см.
   [ADR-0014](../adr/0014-async-ipc-handler.md).
 - Демон (`rezka-daemon`) реализует `add`, `get`, `list`, `doctor`; capabilities:
-  `ping`, `list`, `get`, `add`, `doctor`.
+  `ping`, `list`, `get`, `add`, `search`, `resolve`, `pause`, `resume`, `cancel`,
+  `retry`, `subscribe`, `doctor`.
+- `subscribe`: сервер отвечает ack и пересылает события из
+  `rezka-daemon::EventBus` (broadcast); доменные события публикуются после
+  успешной записи в event log.
 - `add`: resolve страницы → выбор озвучки → разбор диапазона/качества → probe
   одной серии через AJAX → задача `pending` + событие `JobCreated` в event log.
   `job.id` — UUID v4; источник (`Source`) выводится из хоста страницы.
@@ -229,7 +260,8 @@
 
 - [x] Contract-тесты параметров `add`/`get` и кодов ошибок.
 - [ ] Contract-тесты: golden request/response для каждой команды.
-- [ ] `subscribe` доставляет события без потери порядка.
+- [x] `subscribe` доставляет события без потери порядка (broadcast; отставший
+  подписчик получает `stream.lagged`).
 - [x] Сокет недоступен для других пользователей (тест прав).
 - [x] Неизвестная команда → `bad_request`, соединение не падает.
 
