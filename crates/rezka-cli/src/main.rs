@@ -19,19 +19,30 @@ async fn main() -> ExitCode {
     let socket = cli::resolve_socket_path(cli.socket);
     let config_path = cli.config.unwrap_or_else(Config::config_path);
     let data_dir = cli.data_dir.unwrap_or_else(Config::data_dir);
+    let cache_dir = cli.cache_dir.unwrap_or_else(Config::cache_dir);
 
     match cli.command.unwrap_or(Command::Tui) {
-        Command::Tui => match rezka_tui::run(socket.clone()).await {
-            Ok(()) => ExitCode::from(exit_code::OK),
-            Err(err) => {
-                eprintln!("rezka: {err}");
-                ExitCode::from(exit_code::ERROR)
+        Command::Tui => {
+            // Конфиг нужен только для вида TUI: если он битый, интерфейс всё
+            // равно стартует (демон сообщит об ошибке отдельно).
+            let config = Config::load_or_default(&config_path).unwrap_or_default();
+            let options = rezka_tui::TuiOptions {
+                socket: socket.clone(),
+                posters: poster_mode(config.tui.posters),
+            };
+            match rezka_tui::run(options).await {
+                Ok(()) => ExitCode::from(exit_code::OK),
+                Err(err) => {
+                    eprintln!("rezka: {err}");
+                    ExitCode::from(exit_code::ERROR)
+                }
             }
-        },
+        }
         Command::Daemon { .. } => {
             run_daemon(DaemonOptions {
                 config_path,
                 data_dir,
+                cache_dir,
                 socket_path: socket,
             })
             .await
@@ -88,6 +99,15 @@ async fn run_daemon(options: DaemonOptions) -> ExitCode {
             eprintln!("rezka: демон остановлен с ошибкой: {err}");
             ExitCode::from(exit_code::ERROR)
         }
+    }
+}
+
+/// Переводит режим постеров из конфига в режим TUI.
+fn poster_mode(mode: rezka_core::PosterMode) -> rezka_tui::PosterMode {
+    match mode {
+        rezka_core::PosterMode::Auto => rezka_tui::PosterMode::Auto,
+        rezka_core::PosterMode::Off => rezka_tui::PosterMode::Off,
+        rezka_core::PosterMode::Ascii => rezka_tui::PosterMode::Ascii,
     }
 }
 

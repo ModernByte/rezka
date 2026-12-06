@@ -25,7 +25,10 @@ pub mod value;
 
 pub use artifact::{ArtifactError, ArtifactKind, FileArtifact};
 pub use cache::TtlCache;
-pub use config::{Config, ConfigError, DownloadConfig, NamingConfig};
+pub use config::{
+    Config, ConfigError, DownloadConfig, LogFormat, NamingConfig, PosterMode, SearchConfig,
+    TuiConfig,
+};
 pub use event::DomainEvent;
 pub use failure::{
     EpisodeFailAction, FailurePolicy, MissingQualityAction, MissingSubsAction, SubFailAction,
