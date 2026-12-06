@@ -66,6 +66,21 @@ pub struct ResolvedTitle {
     pub original_title: Option<String>,
     /// Год.
     pub year: Option<u16>,
+    /// Рейтинг сайта.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rating: Option<f32>,
+    /// Рейтинг IMDb.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub imdb_rating: Option<f32>,
+    /// Жанры.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub genres: Vec<String>,
+    /// Страна.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub country: Option<String>,
+    /// Возрастное ограничение (например, `18+`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub age: Option<String>,
     /// URL постера.
     pub poster_url: Option<String>,
     /// Описание.
@@ -107,8 +122,8 @@ impl ResolvedTitle {
             year: self.year,
             poster_url: self.poster_url.clone(),
             description: self.description.clone(),
-            rating: None,
-            genres: Vec::new(),
+            rating: self.rating,
+            genres: self.genres.clone(),
             voices: self.voices.iter().map(ResolvedVoice::to_voice).collect(),
             seasons: self.seasons.clone(),
         }

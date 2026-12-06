@@ -600,6 +600,7 @@ fn draw_card(frame: &mut Frame<'_>, area: Rect, app: &mut App) {
     let rating = title["rating"]
         .as_f64()
         .or_else(|| search.and_then(|s| s["rating"].as_f64()));
+    let imdb_rating = title["imdb_rating"].as_f64();
     let description = title["description"]
         .as_str()
         .or_else(|| search.and_then(|s| s["description"].as_str()));
@@ -626,6 +627,20 @@ fn draw_card(frame: &mut Frame<'_>, area: Rect, app: &mut App) {
             Style::default()
                 .fg(theme::ACCENT)
                 .add_modifier(Modifier::BOLD),
+        ));
+    }
+    if let Some(imdb) = imdb_rating {
+        meta.push(Span::styled("  ", Style::default().fg(theme::DIM)));
+        meta.push(Span::styled(
+            " IMDb ",
+            Style::default()
+                .bg(theme::ACCENT)
+                .fg(ratatui::style::Color::Rgb(20, 12, 4))
+                .add_modifier(Modifier::BOLD),
+        ));
+        meta.push(Span::styled(
+            format!(" {imdb:.1}"),
+            Style::default().fg(theme::TEXT),
         ));
     }
     if let Some(year) = year {

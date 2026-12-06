@@ -56,9 +56,12 @@ pub fn parse_title_page(html: &str, page_url: &Url) -> Result<ResolvedTitle, Res
         .filter(|text| !text.is_empty())
         .or_else(|| meta_content(&doc, "itemprop", "description"));
 
-    let year = meta_content(&doc, "property", "og:title")
-        .as_deref()
-        .and_then(parse_year);
+    let info = parse_info(&doc);
+    let year = info.year.or_else(|| {
+        meta_content(&doc, "property", "og:title")
+            .as_deref()
+            .and_then(parse_year)
+    });
 
     let voices = parse_voices(&doc)?;
 
@@ -93,6 +96,11 @@ pub fn parse_title_page(html: &str, page_url: &Url) -> Result<ResolvedTitle, Res
         title,
         original_title,
         year,
+        rating: info.rating,
+        imdb_rating: info.imdb_rating,
+        genres: info.genres,
+        country: info.country,
+        age: info.age,
         poster_url,
         description,
         voices,
@@ -130,6 +138,137 @@ pub fn parse_streams(raw: &str) -> Vec<StreamEntry> {
     }
 
     entries
+}
+
+/// Метаданные из инфо-блока страницы (рейтинг, жанры, страна, возраст).
+#[derive(Debug, Default)]
+struct InfoMeta {
+    rating: Option<f32>,
+    imdb_rating: Option<f32>,
+    genres: Vec<String>,
+    country: Option<String>,
+    age: Option<String>,
+    year: Option<u16>,
+}
+
+/// Извлекает метаданные из `.b-post__info` и `.b-post__rating`.
+///
+/// Разметка неофициальная; парсер «мягкий»: отсутствующие поля просто `None`.
+fn parse_info(doc: &Html) -> InfoMeta {
+    let mut meta = InfoMeta::default();
+
+    // Рейтинг сайта в отдельном блоке.
+    if let Some(element) = selector(".b-post__rating .num")
+        .ok()
+        .and_then(|sel| doc.select(&sel).next())
+        && let Some(value) = parse_rating(&text_of(&element))
+    {
+        meta.rating = Some(value);
+    }
+
+    // Таблица характеристик: <tr><td>Метка</td><td>Значение</td></tr>.
+    if let Ok(rows) = selector(".b-post__info tr") {
+        for row in doc.select(&rows) {
+            let cells: Vec<String> = match selector("td") {
+                Ok(cell) => row
+                    .select(&cell)
+                    .map(|td| normalize(&text_of(&td)))
+                    .collect(),
+                Err(_) => continue,
+            };
+            if cells.len() < 2 {
+                continue;
+            }
+            let label = cells[0].trim_end_matches(':').trim().to_lowercase();
+            let value = cells[1].trim();
+            match label.as_str() {
+                "год" => {
+                    if meta.year.is_none() {
+                        meta.year = parse_year_text(value);
+                    }
+                }
+                "страна" => {
+                    if meta.country.is_none() && !value.is_empty() {
+                        meta.country = Some(value.to_string());
+                    }
+                }
+                "жанр" | "жанры" => {
+                    if meta.genres.is_empty() {
+                        meta.genres = split_list(value);
+                    }
+                }
+                "возраст" | "возрастное ограничение" => {
+                    if meta.age.is_none() && !value.is_empty() {
+                        meta.age = Some(value.to_string());
+                    }
+                }
+                "рейтинг" => {
+                    if let Some(rating) = parse_rating(value) {
+                        if value.to_lowercase().contains("imdb") {
+                            if meta.imdb_rating.is_none() {
+                                meta.imdb_rating = Some(rating);
+                            }
+                        } else if meta.rating.is_none() {
+                            meta.rating = Some(rating);
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    // Fallback: микроразметка.
+    if meta.rating.is_none()
+        && let Some(element) = selector("[itemprop=\"ratingValue\"]")
+            .ok()
+            .and_then(|sel| doc.select(&sel).next())
+    {
+        meta.rating = element
+            .value()
+            .attr("content")
+            .and_then(parse_rating)
+            .or_else(|| parse_rating(&text_of(&element)));
+    }
+
+    meta
+}
+
+/// Извлекает первое число в диапазоне `0.0..=10.0` (рейтинг).
+fn parse_rating(text: &str) -> Option<f32> {
+    let mut current = String::new();
+    let mut candidates = Vec::new();
+    for ch in text.chars() {
+        if ch.is_ascii_digit() || ch == '.' || ch == ',' {
+            current.push(if ch == ',' { '.' } else { ch });
+        } else if !current.is_empty() {
+            candidates.push(std::mem::take(&mut current));
+        }
+    }
+    if !current.is_empty() {
+        candidates.push(current);
+    }
+    candidates.iter().find_map(|raw| {
+        let value: f32 = raw.parse().ok()?;
+        (0.0..=10.0).contains(&value).then_some(value)
+    })
+}
+
+/// Извлекает год из строки `1999` / `2023`.
+fn parse_year_text(text: &str) -> Option<u16> {
+    let digits: String = text.chars().filter(char::is_ascii_digit).collect();
+    let year: u16 = digits.get(0..4)?.parse().ok()?;
+    (1900..=2100).contains(&year).then_some(year)
+}
+
+/// Разбивает список («Драма, Фантастика») на элементы.
+fn split_list(value: &str) -> Vec<String> {
+    value
+        .split([',', '&', '/'])
+        .map(str::trim)
+        .filter(|part| !part.is_empty())
+        .map(str::to_string)
+        .collect()
 }
 
 fn parse_voices(doc: &Html) -> Result<Vec<ResolvedVoice>, ResolveError> {

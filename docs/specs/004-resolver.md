@@ -85,6 +85,18 @@ pub trait Resolver: Send + Sync {
 11. Failover (`MirrorResolver`): `Transient`/`Challenge` → следующее зеркало;
     `Permanent`/`Parse`/`NoMatch` возвращаются сразу.
 
+## Метаданные карточки
+
+`ResolvedTitle` дополнительно содержит:
+
+- `rating` — рейтинг сайта (например, `8.8` из `.b-post__rating .num`);
+- `imdb_rating` — рейтинг IMDb (из инфо-блока, если есть);
+- `genres` — список жанров;
+- `country` — страна;
+- `age` — возрастное ограничение (`18+`).
+
+Парсер «мягкий»: отсутствующие поля — `None`/пусто.
+
 ## Ошибки
 
 | Ситуация | Категория | Действие |

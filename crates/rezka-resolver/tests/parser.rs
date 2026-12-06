@@ -52,6 +52,14 @@ fn parses_movie_page() {
             .contains("Нео"),
         "описание должно содержать текст страницы"
     );
+    assert_eq!(title.rating, Some(8.8));
+    assert_eq!(title.imdb_rating, Some(8.7));
+    assert_eq!(
+        title.genres,
+        vec!["Фантастика".to_string(), "Боевик".to_string()]
+    );
+    assert_eq!(title.country.as_deref(), Some("США"));
+    assert_eq!(title.age.as_deref(), Some("18+"));
 }
 
 #[test]
@@ -88,6 +96,14 @@ fn parses_series_page() {
     assert_eq!(title.title, "Луис Мигель: Сериал");
     assert_eq!(title.year, Some(2018));
     assert!(title.is_series());
+    assert_eq!(title.rating, Some(8.2));
+    assert_eq!(title.imdb_rating, Some(8.1));
+    assert_eq!(
+        title.genres,
+        vec!["Драма".to_string(), "Биография".to_string()]
+    );
+    assert_eq!(title.country.as_deref(), Some("Мексика"));
+    assert_eq!(title.age.as_deref(), Some("16+"));
 }
 
 #[test]
