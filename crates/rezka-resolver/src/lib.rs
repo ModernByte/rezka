@@ -22,6 +22,9 @@ mod types;
 
 pub use error::ResolveError;
 pub use parser::{StreamEntry, parse_streams, parse_title_page};
+mod limit;
+
+pub use limit::LimitedResolver;
 pub use resolver::{
     DEFAULT_BASE_URL, DEFAULT_MIRRORS, MirrorResolver, Resolver, RezkaHttpResolver,
 };

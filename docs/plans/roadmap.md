@@ -46,6 +46,7 @@
 - [x] Фоновый загрузчик в демоне: очередь, прогресс, recovery — [ADR-0015](../adr/0015-daemon-download-runner.md)
 - [x] Concurrency: `max_concurrent_downloads` (global) + `max_concurrent_episodes_per_series` — FR-022/023
 - [x] Per-host лимит (`resolver.per_host_limit`) в HTTP-клиенте — FR-028
+- [x] Лимит одновременных resolve (`LimitedResolver`) — FR-027
 - [x] Retry + `start_timeout` (заголовки ответа) — FR-024/025/026
 - [x] FailurePolicy для качества и серий (downgrade/skip/retry/fail) — FR-030/033; субтитры — FR-031/032 [SPEC 007](../specs/007-failure-policies.md)
 - [x] Шаблоны имён + папки + replace spaces — FR-040..043, [SPEC 006](../specs/006-naming-and-filesystem.md)

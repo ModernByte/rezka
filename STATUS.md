@@ -4,8 +4,8 @@
 > Детали — в [roadmap](docs/plans/roadmap.md) и [backlog](docs/plans/backlog.md).
 
 - **Текущая фаза:** Phase 1 — Resolve + Download MVP (ядро)
-- **Текущая версия:** `0.27.0`
-- **Последний PR:** per-host лимит HTTP-клиента
+- **Текущая версия:** `0.28.0`
+- **Последний PR:** лимит одновременных resolve
 - **Обновлено:** 2026-12-05
 
 ---
@@ -70,13 +70,16 @@
       прогрессом и управлением (`Space`/`c`/`r`), офлайн-баннер — 246 тестов.
 - [x] **Per-host лимит**: `resolver.per_host_limit` в `HttpClient`
       (семафор на хост, permit до конца тела) — 248 тестов.
+- [x] **Лимит resolve**: `LimitedResolver` + `max_concurrent_resolves` —
+      250 тестов.
 
 ## Следующее (ближайшие PR)
 
 - [ ] **Постеры в TUI** (FR-137): Sixel/Kitty/half-block + fallback.
 - [ ] **Субтитры и политики для них** (FR-031/032): `ignore`/`skip` и
       `skip`/`retry`/`fail`; загрузка субтитров.
-- [ ] **Отдельный лимит resolve** (FR-027): `max_concurrent_resolves`.
+- [ ] **Постеры в TUI** (FR-137): Sixel/Kitty/half-block + fallback
+      (сейчас — URL постера).
 - [ ] **Phase 2.5** — `PKGBUILD`, подпись, собственный pacman-репозиторий.
 
 ## Follow-ups
