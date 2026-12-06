@@ -130,21 +130,9 @@ pub(crate) enum SidebarItem {
 }
 
 impl SidebarItem {
-    /// Отображаемая метка (иконка + текст) для полного режима.
+    /// Отображаемая метка (без иконки: иконки рисуются отдельно).
     pub(crate) fn label(self) -> &'static str {
-        match self {
-            SidebarItem::Search => "🔍 Поиск",
-            SidebarItem::Popular => "⭐ Популярное",
-            SidebarItem::Series => "📺 Сериалы",
-            SidebarItem::Films => "🎬 Фильмы",
-            SidebarItem::Cartoons => "🎨 Мультфильмы",
-            SidebarItem::Anime => "👾 Аниме",
-            SidebarItem::Downloads => "⬇ Мои загрузки",
-            SidebarItem::History => "⏰ История",
-            SidebarItem::Settings => "⚙ Настройки",
-            SidebarItem::Diagnostics => "🩺 Диагностика",
-            SidebarItem::About => "ℹ О программе",
-        }
+        self.label_text()
     }
 
     /// Текст пункта без иконки.

@@ -57,7 +57,7 @@ fn draw_full(frame: &mut Frame<'_>, area: Rect, app: &mut App) {
 
 fn draw_header_full(frame: &mut Frame<'_>, area: Rect, app: &mut App) {
     let [logo_area, search_area, status_area] = Layout::horizontal([
-        Constraint::Length(16),
+        Constraint::Length(22),
         Constraint::Min(20),
         Constraint::Length(30),
     ])
@@ -77,7 +77,7 @@ fn draw_logo(frame: &mut Frame<'_>, area: Rect, app: &App) {
     };
     let line = Line::from(vec![
         Span::styled(
-            "▶ ",
+            "\u{f04b} ",
             Style::default().fg(marker).add_modifier(Modifier::BOLD),
         ),
         Span::styled(
@@ -138,7 +138,7 @@ fn draw_search_box(frame: &mut Frame<'_>, area: Rect, app: &mut App) {
     let (x, y) = (inner.x, inner.y);
     frame.render_widget(
         Paragraph::new(Line::from(vec![
-            Span::styled("⌕ ", Style::default().fg(theme::ACCENT)),
+            Span::styled("\u{f002} ", Style::default().fg(theme::ACCENT)),
             text,
         ])),
         Rect {
@@ -152,9 +152,13 @@ fn draw_search_box(frame: &mut Frame<'_>, area: Rect, app: &mut App) {
 
 fn draw_status(frame: &mut Frame<'_>, area: Rect, app: &App) {
     let (dot, label, color) = if app.online {
-        ("●", "Онлайн", theme::GREEN)
+        ("\u{f111}", "Онлайн", theme::GREEN)
     } else {
-        ("●", "Офлайн", ratatui::style::Color::Rgb(239, 68, 68))
+        (
+            "\u{f111}",
+            "Офлайн",
+            ratatui::style::Color::Rgb(239, 68, 68),
+        )
     };
     let mut spans = vec![
         Span::styled(dot, Style::default().fg(color)),
@@ -293,24 +297,24 @@ fn nav_line(item: SidebarItem, selected: bool, app: &App) -> Line<'static> {
         ));
     }
     if selected {
-        spans.push(Span::styled("  ↳", Style::default().fg(theme::DIM)));
+        spans.push(Span::styled("  \u{f105}", Style::default().fg(theme::DIM)));
     }
     Line::from(spans)
 }
 
 fn icon(item: SidebarItem) -> &'static str {
     match item {
-        SidebarItem::Search => "🔍",
-        SidebarItem::Popular => "★",
-        SidebarItem::Series => "🎬",
-        SidebarItem::Films => "🎞",
-        SidebarItem::Cartoons => "🎨",
-        SidebarItem::Anime => "◕",
-        SidebarItem::Downloads => "⬇",
-        SidebarItem::History => "🕘",
-        SidebarItem::Settings => "⚙",
-        SidebarItem::Diagnostics => "⌁",
-        SidebarItem::About => "ⓘ",
+        SidebarItem::Search => "\u{f002}",
+        SidebarItem::Popular => "\u{f006}",
+        SidebarItem::Series => "\u{f26c}",
+        SidebarItem::Films => "\u{f008}",
+        SidebarItem::Cartoons => "\u{f1fc}",
+        SidebarItem::Anime => "\u{f0d0}",
+        SidebarItem::Downloads => "\u{f019}",
+        SidebarItem::History => "\u{f1da}",
+        SidebarItem::Settings => "\u{f013}",
+        SidebarItem::Diagnostics => "\u{f21e}",
+        SidebarItem::About => "\u{f05a}",
     }
 }
 
@@ -403,7 +407,7 @@ fn draw_narrow(frame: &mut Frame<'_>, area: Rect, app: &mut App) {
     frame.render_widget(
         Paragraph::new(Line::from(vec![
             Span::styled(
-                "▶ ",
+                "\u{f04b} ",
                 Style::default()
                     .fg(theme::ACCENT_BRIGHT)
                     .add_modifier(Modifier::BOLD),
@@ -530,7 +534,7 @@ fn result_line(item: &Value) -> Line<'static> {
     }
     if let Some(rating) = item["rating"].as_f64() {
         spans.push(Span::styled(
-            format!("  ★ {rating:.1}"),
+            format!("  \u{f005} {rating:.1}"),
             Style::default().fg(theme::ACCENT),
         ));
     }
@@ -579,12 +583,18 @@ fn draw_card(frame: &mut Frame<'_>, area: Rect, app: &mut App) {
     } else {
         0
     };
-    let [poster_area, text_area] =
-        Layout::horizontal([Constraint::Length(poster_w), Constraint::Min(10)]).areas(inner);
-
-    if poster_w > 0 {
+    let text_area = if poster_w > 0 {
+        let [poster_area, _gap, text_area] = Layout::horizontal([
+            Constraint::Length(poster_w),
+            Constraint::Length(2),
+            Constraint::Min(10),
+        ])
+        .areas(inner);
         draw_poster(frame, poster_area, app);
-    }
+        text_area
+    } else {
+        inner
+    };
 
     let search = app.results.get(app.selected);
     let name = title["title"]
@@ -623,7 +633,7 @@ fn draw_card(frame: &mut Frame<'_>, area: Rect, app: &mut App) {
     let mut meta = Vec::new();
     if let Some(rating) = rating {
         meta.push(Span::styled(
-            format!("★ {rating:.1}"),
+            format!("\u{f005} {rating:.1}"),
             Style::default()
                 .fg(theme::ACCENT)
                 .add_modifier(Modifier::BOLD),
@@ -799,10 +809,10 @@ fn draw_subtitles(frame: &mut Frame<'_>, area: Rect, app: &mut App) {
     frame.render_widget(block, area);
 
     let rows = [
-        (theme::checkbox(app.subtitles_ru), "Субтитры (RU)"),
-        (theme::checkbox(app.subtitles_en), "Субтитры (EN)"),
+        (app.subtitles_ru, "Субтитры (RU)"),
+        (app.subtitles_en, "Субтитры (EN)"),
     ];
-    for (index, (mark, label)) in rows.iter().enumerate() {
+    for (index, (checked, label)) in rows.iter().enumerate() {
         if inner.y + index as u16 >= inner.y + inner.height {
             break;
         }
@@ -820,8 +830,8 @@ fn draw_subtitles(frame: &mut Frame<'_>, area: Rect, app: &mut App) {
                 width: inner.width,
                 height: 1,
             },
-            false,
-            mark,
+            *checked,
+            theme::checkbox(*checked),
             label,
             None,
         );
@@ -838,7 +848,7 @@ fn draw_add_button(frame: &mut Frame<'_>, area: Rect, app: &mut App) {
     frame.render_widget(block, area);
     frame.render_widget(
         Paragraph::new(Line::from(vec![
-            Span::raw("⭳ "),
+            Span::raw("\u{f019} "),
             Span::styled(
                 "Добавить загрузку",
                 Style::default()
@@ -1037,11 +1047,11 @@ fn draw_queue_row(frame: &mut Frame<'_>, area: Rect, job: &Value, selected: bool
 
 fn status_icon(status: &str) -> (&'static str, ratatui::style::Color) {
     match status {
-        "completed" => ("✓", theme::GREEN),
-        "failed" => ("✗", ratatui::style::Color::Rgb(239, 68, 68)),
-        "paused" | "interrupted" => ("❚❚", theme::MUTED),
-        "downloading" | "resolving" => ("▶", theme::ACCENT),
-        _ => ("○", theme::MUTED),
+        "completed" => ("\u{f00c}", theme::GREEN),
+        "failed" => ("\u{f00d}", ratatui::style::Color::Rgb(239, 68, 68)),
+        "paused" | "interrupted" => ("\u{f04c}", theme::MUTED),
+        "downloading" | "resolving" => ("\u{f04b}", theme::ACCENT),
+        _ => ("\u{f10c}", theme::MUTED),
     }
 }
 
@@ -1233,8 +1243,14 @@ mod tests {
             "original_title": "The Last of Us",
             "year": 2023,
             "rating": 8.8,
+            "country": "США",
+            "age": "18+",
             "description": "Действие разворачивается через двадцать лет после пандемии.",
             "genres": ["Драма", "Триллер"],
+            "qualities": [
+                { "label": "1080p", "size_bytes": 2_237_804_479u64 },
+                { "label": "720p", "size_bytes": 931_858_597u64 }
+            ],
             "voices": [
                 { "id": "1", "name": "Русский (LostFilm)", "is_default": true },
                 { "id": "2", "name": "Оригинал (EN)", "is_default": false }
@@ -1282,6 +1298,45 @@ mod tests {
         assert!(text.contains("Выбор качества"));
         assert!(text.contains("Очередь загрузок"));
         assert!(!text.contains("Диагностика"), "в узком режиме нет сайдбара");
+    }
+
+    #[test]
+    fn search_box_fits_central_column() {
+        let mut app = sample_app();
+        let _ = buffer_text(&mut app, 140, 45);
+        let search = app.hits.search_box.expect("search box rendered");
+        assert!(
+            search.x >= 22,
+            "поиск должен начинаться после сайдбара, x={}",
+            search.x
+        );
+        assert!(
+            search.x + search.width <= 140,
+            "поиск не должен выходить за экран"
+        );
+    }
+
+    #[test]
+    fn checked_subtitle_uses_accent() {
+        let mut app = sample_app();
+        app.subtitles_ru = true;
+        app.subtitles_en = false;
+        let backend = TestBackend::new(140, 45);
+        let mut terminal = Terminal::new(backend).unwrap();
+        terminal.draw(|frame| draw(frame, &mut app)).unwrap();
+        let buffer = terminal.backend().buffer();
+        let checked = buffer
+            .content()
+            .iter()
+            .find(|cell| cell.symbol() == theme::checkbox(true))
+            .expect("checked checkbox rendered");
+        assert_eq!(checked.fg, theme::ACCENT);
+        let unchecked = buffer
+            .content()
+            .iter()
+            .find(|cell| cell.symbol() == theme::checkbox(false))
+            .expect("unchecked checkbox rendered");
+        assert_eq!(unchecked.fg, theme::MUTED);
     }
 
     #[test]

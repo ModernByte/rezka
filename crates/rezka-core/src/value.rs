@@ -100,7 +100,7 @@ impl Quality {
             Quality::Q1080 => 1080,
             Quality::Q1080Ultra => 1081,
             Quality::Q2160 => 2160,
-            Quality::Custom(s) => leading_number(s).unwrap_or(0),
+            Quality::Custom(s) => custom_rank(s),
         }
     }
 
@@ -161,6 +161,18 @@ fn leading_number(s: &str) -> Option<u32> {
     }
 }
 
+/// Ранг произвольного качества: `2K`/`4K` трактуются как тысячи.
+fn custom_rank(s: &str) -> u32 {
+    let value = s.trim().to_ascii_lowercase();
+    if let Some(number) = value
+        .strip_suffix('k')
+        .and_then(|digits| digits.trim().parse::<u32>().ok())
+    {
+        return number.saturating_mul(1000);
+    }
+    leading_number(s).unwrap_or(0)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -176,6 +188,7 @@ mod tests {
     #[test]
     fn custom_quality_rank() {
         assert_eq!(Quality::Custom("1080p".into()).rank(), 1080);
+        assert_eq!(Quality::Custom("2K".into()).rank(), 2000);
         assert_eq!(Quality::Custom("неизвестно".into()).rank(), 0);
     }
 

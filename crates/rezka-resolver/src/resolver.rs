@@ -148,7 +148,9 @@ impl RezkaHttpResolver {
         let entries = ordered_quality_entries(streams);
 
         let sizes = if opts.probe_sizes {
-            self.probe_sizes(&entries).await
+            let mut sizes = self.probe_sizes(&entries).await;
+            sanitize_sizes(&mut sizes);
+            sizes
         } else {
             vec![None; entries.len()]
         };
@@ -174,11 +176,11 @@ impl RezkaHttpResolver {
             };
             let client = self.client.clone();
             tasks.spawn(async move {
-                let size = client
-                    .head(&url)
-                    .await
-                    .ok()
-                    .and_then(|info| info.content_length);
+                let size = client.head(&url).await.ok().and_then(|info| {
+                    is_media_content_type(info.content_type.as_deref())
+                        .then_some(info.content_length)
+                        .flatten()
+                });
                 (index, size)
             });
         }
@@ -413,6 +415,56 @@ fn ordered_quality_entries(streams: Vec<StreamEntry>) -> Vec<(Quality, String)> 
     entries
 }
 
+/// Отбрасывает размеры, которые не могут быть видеопотоком качества.
+///
+/// Две эвристики (SPEC 004):
+/// 1. одинаковый размер у разных качеств — почти наверняка заглушка/ошибка;
+/// 2. старшее качество не может быть меньше младшего.
+fn sanitize_sizes(sizes: &mut [Option<u64>]) {
+    let mut seen: Vec<(u64, usize)> = Vec::new();
+    for size in sizes.iter().flatten() {
+        match seen.iter_mut().find(|(value, _)| value == size) {
+            Some((_, count)) => *count += 1,
+            None => seen.push((*size, 1)),
+        }
+    }
+    for slot in sizes.iter_mut() {
+        let Some(size) = *slot else {
+            continue;
+        };
+        if seen
+            .iter()
+            .any(|(value, count)| *value == size && *count > 1)
+        {
+            *slot = None;
+        }
+    }
+
+    // `sizes` идёт от лучшего качества к худшему: размер не должен убывать
+    // при движении вверх.
+    let mut floor = 0u64;
+    for index in (0..sizes.len()).rev() {
+        match sizes[index] {
+            Some(size) if size >= floor => floor = size,
+            _ => sizes[index] = None,
+        }
+    }
+}
+
+/// Похож ли `Content-Type` на медиафайл (а не на HTML-заглушку).
+fn is_media_content_type(content_type: Option<&str>) -> bool {
+    match content_type {
+        None => true,
+        Some(raw) => {
+            let value = raw.to_ascii_lowercase();
+            !(value.starts_with("text/")
+                || value.contains("html")
+                || value.contains("json")
+                || value.contains("xml"))
+        }
+    }
+}
+
 fn first_episode(seasons: &[Season]) -> Option<EpisodeRef> {
     seasons
         .iter()
@@ -562,6 +614,28 @@ mod tests {
         );
         // Дубликат качества не появляется второй раз: остаётся первый поток.
         assert_eq!(entries[0].1, "https://x/1080.mp4");
+    }
+
+    #[test]
+    fn sanitize_sizes_drops_duplicates() {
+        let mut sizes = vec![
+            Some(7_949_309),
+            Some(7_949_309),
+            Some(2_237_804_479),
+            Some(931_858_597),
+        ];
+        sanitize_sizes(&mut sizes);
+        assert_eq!(
+            sizes,
+            vec![None, None, Some(2_237_804_479), Some(931_858_597)]
+        );
+    }
+
+    #[test]
+    fn sanitize_sizes_drops_non_monotonic() {
+        let mut sizes = vec![Some(100), Some(2_000), Some(1_000)];
+        sanitize_sizes(&mut sizes);
+        assert_eq!(sizes, vec![None, Some(2_000), Some(1_000)]);
     }
 
     #[test]
