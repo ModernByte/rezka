@@ -8,3 +8,9 @@ license.workspace = true
 repository.workspace = true
 
 [dependencies]
+crossterm = { workspace = true }
+ratatui = { workspace = true }
+rezka-ipc = { path = "../rezka-ipc" }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+tokio = { workspace = true }

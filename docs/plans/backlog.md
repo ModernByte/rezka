@@ -86,11 +86,11 @@
 | FR-120 | Поиск по HDrezka по запросу | [010](../specs/010-search-and-metadata.md) | Done |
 | FR-121 | Результаты: постер, название, год, рейтинг | [010](../specs/010-search-and-metadata.md) | Done |
 | FR-122 | Карточка тайтла: описание, постер | [010](../specs/010-search-and-metadata.md) | Done |
-| FR-123 | Выбор из поиска → resolve → add | [010](../specs/010-search-and-metadata.md) | Todo |
+| FR-123 | Выбор из поиска → resolve → add | [010](../specs/010-search-and-metadata.md) | Done |
 | FR-124 | API-first, иначе HTML-парсинг | [ADR-0009](../adr/0009-api-first-data-access.md) | Doing |
-| FR-130 | TUI как основной интерфейс | [011](../specs/011-tui.md) | Todo |
-| FR-131 | Экран поиска с результатами | [011](../specs/011-tui.md) | Todo |
-| FR-132 | Экран очереди с прогрессом | [011](../specs/011-tui.md) | Todo |
+| FR-130 | TUI как основной интерфейс | [011](../specs/011-tui.md) | Done |
+| FR-131 | Экран поиска с результатами | [011](../specs/011-tui.md) | Done |
+| FR-132 | Экран очереди с прогрессом | [011](../specs/011-tui.md) | Done |
 | FR-015 | Предпросмотр постера в форме | [011](../specs/011-tui.md) | Todo |
 
 ## P2 — Паритет и дистрибуция (Фазы 2.5–3)
@@ -113,10 +113,10 @@
 | FR-125 | Пагинация результатов поиска | [010](../specs/010-search-and-metadata.md) | Done |
 | FR-127 | Кэш поиска и метаданных | [002](../specs/002-state-store-and-recovery.md) | Done |
 | FR-133 | Экран деталей job/тайтла | [011](../specs/011-tui.md) | Todo |
-| FR-134 | Управление в TUI | [011](../specs/011-tui.md) | Todo |
+| FR-134 | Управление в TUI | [011](../specs/011-tui.md) | Done |
 | FR-135 | Настройки в TUI | [011](../specs/011-tui.md) | Todo |
 | FR-137 | Постер в терминале | [011](../specs/011-tui.md) | Todo |
-| FR-138 | Горячие клавиши + справка | [011](../specs/011-tui.md) | Todo |
+| FR-138 | Горячие клавиши + справка | [011](../specs/011-tui.md) | Done |
 | FR-103 | Фильтры очереди | [011](../specs/011-tui.md) | Todo |
 | FR-140 | `PKGBUILD` + `.SRCINFO`, `makepkg -si` | [013](../specs/013-distribution.md) | Todo |
 | FR-141 | GPG-подпись пакетов и базы | [013](../specs/013-distribution.md) | Todo |

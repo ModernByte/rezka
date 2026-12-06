@@ -63,13 +63,14 @@
 
 - [x] SearchProvider: поиск (HTTP + кэш), фильтры категория/год, пагинация, IPC `search` + CLI — FR-120/121/125/126/127, [SPEC 010](../specs/010-search-and-metadata.md)
 - [x] Карточка тайтла по URL: IPC `resolve` + CLI `rezka resolve` — FR-122
-- [ ] TUI-каркас (ratatui + crossterm) — FR-130, [SPEC 011](../specs/011-tui.md)
-- [ ] Экран поиска с результатами — FR-121/131
-- [ ] Экран карточки в TUI: постер + описание + выбор озвучки/качества/диапазона — FR-122/015
+- [x] TUI-каркас (ratatui + crossterm): Search / Title / Queue + помощь — FR-130, [SPEC 011](../specs/011-tui.md)
+- [x] Экран поиска с результатами — FR-121/131
+- [x] Экран карточки в TUI: описание + выбор озвучки (качество/диапазон — позже) — FR-122
 - [ ] Отображение постера в терминале (sixel/kitty/half-block/ASCII) — FR-137
-- [ ] Экран очереди с прогрессом — FR-132
-- [ ] Управление (pause/resume/cancel/retry) — FR-134
-- [ ] Поток «поиск → resolve → add» — FR-123
+- [x] Экран очереди с прогрессом — FR-132
+- [x] Управление (pause/resume/cancel/retry) — FR-134
+- [x] Поток «поиск → resolve → add» — FR-123
+- [x] Горячие клавиши + справка (`?`) — FR-138
 
 **Exit criteria (готовность MVP):**
 Можно запустить daemon, найти тайтл поиском в TUI (постер + описание), выбрать
