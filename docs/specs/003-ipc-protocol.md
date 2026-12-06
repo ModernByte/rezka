@@ -1,6 +1,6 @@
 # SPEC 003: IPC-протокол
 
-- **Статус:** accepted (v0.24.0, protocol v4)
+- **Статус:** accepted (v0.25.0, protocol v4)
 - **Дата:** 2026-12-03
 - **Требования:** FR-070, FR-071, FR-072
 - **Связанные:** ADR-0002, ADR-0014, [`../architecture/ipc-protocol.md`](../architecture/ipc-protocol.md)
@@ -67,10 +67,25 @@
 | `subscribe` | подписка на поток событий |
 | `doctor` | диагностика |
 
-> **Реализация v0.24:** работают `hello`, `ping`, `add`, `search`, `list`,
-> `get`, `pause`, `resume`, `cancel`, `retry`, `doctor`; загрузчик в демоне
-> обновляет статусы и прогресс, `get` отдаёт `files`. Остальные команды —
-> контракт на будущее.
+> **Реализация v0.25:** работают `hello`, `ping`, `add`, `search`, `resolve`,
+> `list`, `get`, `pause`, `resume`, `cancel`, `retry`, `doctor`; загрузчик в
+> демоне обновляет статусы и прогресс, `get` отдаёт `files`. Остальные
+> команды — контракт на будущее.
+
+### Карточка тайтла (`resolve`)
+
+```json
+{ "id": "1", "cmd": "resolve", "params": { "url": "https://rezka.ag/films/..." } }
+```
+
+Ответ: `{ "title": ResolvedTitle }` — `url`, `item_id`, `kind`
+(`movie`/`series`), `title`, `original_title`, `year`, `poster_url`,
+`description`, `voices` (id, name, флаги), `seasons` (номер + список серий).
+Задача в очередь не ставится — это чтение для карточки/TUI.
+
+- Пустой `url` → `bad_request`.
+- Ошибки resolver'а маппятся как в `add`: `not_found` (нет варианта),
+  `resolver_failed` (сеть/разметка), `internal`.
 
 ### Поиск (`search`)
 

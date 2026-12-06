@@ -198,6 +198,13 @@ pub struct GetParams {
     pub id: String,
 }
 
+/// Параметры `resolve`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ResolveParams {
+    /// URL страницы тайтла.
+    pub url: String,
+}
+
 /// Параметры поиска (`search`).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SearchParams {
@@ -308,6 +315,13 @@ mod tests {
     fn get_params_parse() {
         let params: GetParams = serde_json::from_str(r#"{"id":"job-1"}"#).unwrap();
         assert_eq!(params.id, "job-1");
+    }
+
+    #[test]
+    fn resolve_params_parse() {
+        let params: ResolveParams =
+            serde_json::from_str(r#"{"url":"https://rezka.ag/films/x"}"#).unwrap();
+        assert_eq!(params.url, "https://rezka.ag/films/x");
     }
 
     #[test]

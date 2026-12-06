@@ -8,8 +8,8 @@ use rezka_core::{
     SearchQuery, Source, Store, TitleKind, VoiceId,
 };
 use rezka_ipc::{
-    AddParams, ErrorBody, ErrorCode, GetParams, Handler, JobCmdParams, Request, Response,
-    SearchParams,
+    AddParams, ErrorBody, ErrorCode, GetParams, Handler, JobCmdParams, Request, ResolveParams,
+    Response, SearchParams,
 };
 use rezka_resolver::{
     ResolveError, ResolveOpts, ResolvedTitle, ResolvedVoice, Resolver, Selection,
@@ -259,6 +259,27 @@ impl DaemonHandler {
 }
 
 impl DaemonHandler {
+    /// `resolve`: метаданные тайтла без постановки в очередь (карточка).
+    async fn resolve(&self, request: Request) -> Response {
+        let params: ResolveParams = match serde_json::from_value(request.params.clone()) {
+            Ok(params) => params,
+            Err(err) => {
+                return bad_request(request.id, format!("некорректные параметры: {err}"));
+            }
+        };
+        if params.url.trim().is_empty() {
+            return bad_request(request.id, "пустой URL".to_string());
+        }
+        match self
+            .resolver
+            .resolve(params.url.trim(), &ResolveOpts::default())
+            .await
+        {
+            Ok(title) => Response::ok(request.id, json!({ "title": title })),
+            Err(err) => resolve_error(request.id, err),
+        }
+    }
+
     /// `search`: ищет тайтлы через провайдера и возвращает нормализованную страницу.
     async fn search(&self, request: Request) -> Response {
         let params: SearchParams = match serde_json::from_value(request.params.clone()) {
@@ -459,6 +480,7 @@ impl Handler for DaemonHandler {
             "get" => self.get(request),
             "add" => self.add(request).await,
             "search" => self.search(request).await,
+            "resolve" => self.resolve(request).await,
             "pause" => self.control(request, JobAction::Pause),
             "resume" => self.control(request, JobAction::Resume),
             "cancel" => self.control(request, JobAction::Cancel),
@@ -1258,6 +1280,31 @@ mod tests {
         assert_eq!(job_status(&handler, &second).await, "ready");
         assert_eq!(job_status(&handler, &first).await, "pending");
     }
+
+    #[tokio::test]
+    async fn resolve_returns_title_card() {
+        let (handler, _store) = shared_handler();
+        let result = ok_result(
+            call(
+                &handler,
+                "resolve",
+                json!({ "url": "https://rezka.ag/films/x" }),
+            )
+            .await,
+        );
+        assert_eq!(result["title"]["title"], "Матрица");
+        assert_eq!(result["title"]["kind"], "movie");
+        assert_eq!(result["title"]["voices"][0]["name"], "LostFilm");
+    }
+
+    #[tokio::test]
+    async fn resolve_rejects_empty_url() {
+        let (handler, _store) = shared_handler();
+        let response = call(&handler, "resolve", json!({ "url": "  " })).await;
+        assert!(!response.ok);
+        assert_eq!(response.error.unwrap().code, "bad_request");
+    }
+
     fn search_handler() -> DaemonHandler {
         let page = rezka_core::SearchPage {
             results: vec![
