@@ -45,14 +45,14 @@ pub fn panel(title: impl Into<Line<'static>>) -> Block<'static> {
         .style(Style::default().bg(PANEL_BG))
 }
 
-/// Радио-индикатор.
+/// Радио-индикатор (Nerd Font, моноширинный).
 pub fn radio(selected: bool) -> &'static str {
-    if selected { "◉" } else { "○" }
+    if selected { "\u{f192}" } else { "\u{f10c}" }
 }
 
-/// Чекбокс.
+/// Чекбокс (Nerd Font, тот же размер, что и радио-индикатор).
 pub fn checkbox(checked: bool) -> &'static str {
-    if checked { "☑" } else { "☐" }
+    if checked { "\u{f046}" } else { "\u{f096}" }
 }
 
 /// Заголовок раздела.
