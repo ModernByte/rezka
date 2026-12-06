@@ -3,6 +3,21 @@
 Формат основан на [Keep a Changelog](https://keepachangelog.com/ru/1.1.0/).
 Версионирование — [SemVer](https://semver.org/lang/ru/).
 
+## [0.28.0] - 2026-12-06
+
+### Added
+
+- **Лимит одновременных resolve** (FR-027): декоратор
+  `LimitedResolver` — общий `tokio::sync::Semaphore` для `resolve` и
+  `resolve_files`; слот удерживается до завершения сетевых запросов.
+  Демон оборачивает `MirrorResolver` лимитом
+  `resolver.max_concurrent_resolves`; `0` отвергается.
+
+### Changed
+
+- SPEC 004/012, roadmap, backlog (FR-027 → Done), `STATUS.md`.
+- Тесты: всего 250 (лимит под нагрузкой, отказ `0`).
+
 ## [0.27.0] - 2026-12-06
 
 ### Added

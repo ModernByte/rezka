@@ -46,7 +46,7 @@ on_episode_fail = "skip_episode"    # skip_episode | retry | fail_job
 
 [resolver]
 mirrors = []                 # пусто — встроенные
-max_concurrent_resolves = 2
+max_concurrent_resolves = 2  # одновременных resolve (декоратор LimitedResolver)
 per_host_limit = 1           # макс. одновременных запросов к одному хосту
 cache_ttl_secs = 300
 headless_fallback = false

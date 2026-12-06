@@ -18,7 +18,9 @@ use rezka_downloader::{
     DownloadError, Downloader, LimitedDownloader, PureRustDownloader, PureRustOptions,
 };
 use rezka_ipc::{Server, ServerError};
-use rezka_resolver::{DEFAULT_MIRRORS, HttpOptions, MirrorResolver, ResolveError, Resolver};
+use rezka_resolver::{
+    DEFAULT_MIRRORS, HttpOptions, LimitedResolver, MirrorResolver, ResolveError, Resolver,
+};
 use rezka_search::{
     CachedSearchProvider, HttpSearchProvider, SearchProvider, StaticSearchProvider,
 };
@@ -74,12 +76,16 @@ pub fn build_resolver(config: &Config) -> Result<Arc<dyn Resolver>, ResolveError
     } else {
         config.resolver.mirrors.iter().map(String::as_str).collect()
     };
-    Ok(Arc::new(MirrorResolver::with_options(
+    let resolver = MirrorResolver::with_options(
         &mirrors,
         HttpOptions {
             per_host_limit: config.resolver.per_host_limit.max(1) as usize,
             ..HttpOptions::default()
         },
+    )?;
+    Ok(Arc::new(LimitedResolver::new(
+        resolver,
+        config.resolver.max_concurrent_resolves.max(1) as usize,
     )?))
 }
 
