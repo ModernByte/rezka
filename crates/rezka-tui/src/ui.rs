@@ -11,7 +11,7 @@ use ratatui_image::StatefulImage;
 use serde_json::Value;
 
 use crate::theme;
-use crate::{App, LayoutMode, Screen, SidebarItem};
+use crate::{App, Focus, LayoutMode, Screen, SidebarItem, TitleBlock, quality_count, voice_count};
 
 /// Рисует текущий экран.
 pub fn draw(frame: &mut Frame<'_>, app: &mut App) {
@@ -236,9 +236,14 @@ fn draw_sidebar(frame: &mut Frame<'_>, area: Rect, app: &mut App) {
         .saturating_add(selected_line as u16)
         .saturating_sub(1);
     if box_y + 3 <= nav_area.y + nav_area.height {
+        let border = if app.focus == Focus::Sidebar {
+            theme::ACCENT
+        } else {
+            theme::BORDER
+        };
         let selected = Block::bordered()
             .border_type(ratatui::widgets::BorderType::Rounded)
-            .border_style(Style::default().fg(theme::ACCENT));
+            .border_style(Style::default().fg(border));
         frame.render_widget(
             selected,
             Rect {
@@ -552,11 +557,13 @@ fn draw_title(frame: &mut Frame<'_>, area: Rect, app: &mut App) {
         draw_options(frame, options_area, app);
         draw_queue_panel(frame, queue_area, app);
     } else {
-        // Одноколоночный стек.
+        // Одноколоночный стек: высота панелей выбора зависит от контента.
+        let desired = options_desired_height(quality_count(app), voice_count(app));
+        let options_height = desired.min(area.height.saturating_sub(12)).max(7);
         let [card_area, options_area, queue_area] = Layout::vertical([
-            Constraint::Min(10),
-            Constraint::Length(15),
-            Constraint::Min(5),
+            Constraint::Min(8),
+            Constraint::Length(options_height),
+            Constraint::Min(4),
         ])
         .areas(area);
         draw_card(frame, card_area, app);
@@ -713,13 +720,8 @@ fn draw_card(frame: &mut Frame<'_>, area: Rect, app: &mut App) {
 }
 
 fn draw_options(frame: &mut Frame<'_>, area: Rect, app: &mut App) {
-    let [quality_area, voice_area, subs_area, button_area] = Layout::vertical([
-        Constraint::Length(6),
-        Constraint::Length(6),
-        Constraint::Length(4),
-        Constraint::Length(3),
-    ])
-    .areas(area);
+    let [quality_area, voice_area, subs_area, button_area] =
+        split_options(area, quality_count(app), voice_count(app));
 
     draw_qualities(frame, quality_area, app);
     draw_voices(frame, voice_area, app);
@@ -727,18 +729,78 @@ fn draw_options(frame: &mut Frame<'_>, area: Rect, app: &mut App) {
     draw_add_button(frame, button_area, app);
 }
 
+/// Желаемая высота блока опций с учётом числа строк контента.
+fn options_desired_height(quality_rows: usize, voice_rows: usize) -> u16 {
+    // Рамки двух списков (по 2), субтитры (2 строки + рамка) и кнопка (3).
+    let quality = quality_rows.max(1) as u16 + 2;
+    let voices = voice_rows.max(1) as u16 + 2;
+    quality + voices + 4 + 3
+}
+
+/// Делит колонку опций: списки качества и озвучки растягиваются под контент.
+///
+/// Если места хватает — обе панели показывают все строки, а лишняя высота
+/// распределяется между ними. Если не хватает — сжимаются пропорционально
+/// (не ниже трёх строк), а списки прокручиваются, удерживая выбранную строку.
+fn split_options(area: Rect, quality_rows: usize, voice_rows: usize) -> [Rect; 4] {
+    let button_h = 3u16.min(area.height);
+    let subs_h = 4u16.min(area.height.saturating_sub(button_h));
+    let remaining = area.height.saturating_sub(button_h + subs_h);
+
+    let quality_want = quality_rows.max(1) as u16 + 2;
+    let voice_want = voice_rows.max(1) as u16 + 2;
+    let (quality_h, voice_h) = if quality_want + voice_want <= remaining {
+        let extra = remaining - quality_want - voice_want;
+        let quality_extra = extra / 2;
+        (
+            quality_want + quality_extra,
+            voice_want + extra - quality_extra,
+        )
+    } else {
+        let total = quality_want + voice_want;
+        let min = 3u16.min(remaining);
+        let quality_h = ((remaining as u32 * quality_want as u32) / total.max(1) as u32) as u16;
+        let quality_h = quality_h.clamp(min, remaining.saturating_sub(min).max(min));
+        (quality_h, remaining.saturating_sub(quality_h))
+    };
+
+    Layout::vertical([
+        Constraint::Length(quality_h),
+        Constraint::Length(voice_h),
+        Constraint::Length(subs_h),
+        Constraint::Length(button_h),
+    ])
+    .areas(area)
+}
+
+/// Смещение списка, при котором выбранная строка остаётся видимой.
+fn list_offset(selected: usize, len: usize, visible: usize) -> usize {
+    if visible == 0 || len <= visible {
+        return 0;
+    }
+    let selected = selected.min(len.saturating_sub(1));
+    (selected + 1).saturating_sub(visible)
+}
+
 fn draw_qualities(frame: &mut Frame<'_>, area: Rect, app: &mut App) {
-    let block = theme::panel(" Выбор качества ");
+    let focused = app.focus == Focus::Content && app.title_block == TitleBlock::Quality;
+    let block = theme::panel_focused(" Выбор качества ", focused);
     let inner = block.inner(area);
     frame.render_widget(block, area);
 
     let options = quality_options(app.title.as_ref());
-    let mut y = inner.y;
-    for (index, (label, size)) in options.iter().enumerate() {
-        if y >= inner.y + inner.height {
-            break;
-        }
+    let visible = inner.height as usize;
+    let offset = list_offset(
+        app.quality_selected.min(options.len().saturating_sub(1)),
+        options.len(),
+        visible,
+    );
+    app.hits.quality_offset = offset;
+
+    for (slot, index) in (offset..options.len()).take(visible).enumerate() {
+        let (label, size) = &options[index];
         let selected = index == app.quality_selected.min(options.len().saturating_sub(1));
+        let y = inner.y + slot as u16;
         app.hits.quality.push(Rect {
             x: inner.x,
             y,
@@ -754,16 +816,17 @@ fn draw_qualities(frame: &mut Frame<'_>, area: Rect, app: &mut App) {
                 height: 1,
             },
             selected,
+            focused && selected,
             theme::radio(selected),
             label,
             size.as_deref(),
         );
-        y = y.saturating_add(1);
     }
 }
 
 fn draw_voices(frame: &mut Frame<'_>, area: Rect, app: &mut App) {
-    let block = theme::panel(" Озвучка ");
+    let focused = app.focus == Focus::Content && app.title_block == TitleBlock::Voice;
+    let block = theme::panel_focused(" Озвучка ", focused);
     let inner = block.inner(area);
     frame.render_widget(block, area);
 
@@ -773,13 +836,19 @@ fn draw_voices(frame: &mut Frame<'_>, area: Rect, app: &mut App) {
         .and_then(|title| title["voices"].as_array())
         .cloned()
         .unwrap_or_default();
-    let mut y = inner.y;
-    for (index, voice) in voices.iter().enumerate() {
-        if y >= inner.y + inner.height {
-            break;
-        }
+    let visible = inner.height as usize;
+    let offset = list_offset(
+        app.voice_selected.min(voices.len().saturating_sub(1)),
+        voices.len(),
+        visible,
+    );
+    app.hits.voice_offset = offset;
+
+    for (slot, index) in (offset..voices.len()).take(visible).enumerate() {
+        let voice = &voices[index];
         let selected = index == app.voice_selected.min(voices.len().saturating_sub(1));
         let name = voice["name"].as_str().unwrap_or("?");
+        let y = inner.y + slot as u16;
         app.hits.voices.push(Rect {
             x: inner.x,
             y,
@@ -795,16 +864,17 @@ fn draw_voices(frame: &mut Frame<'_>, area: Rect, app: &mut App) {
                 height: 1,
             },
             selected,
+            focused && selected,
             theme::radio(selected),
             name,
             None,
         );
-        y = y.saturating_add(1);
     }
 }
 
 fn draw_subtitles(frame: &mut Frame<'_>, area: Rect, app: &mut App) {
-    let block = theme::panel(" Субтитры ");
+    let focused = app.focus == Focus::Content && app.title_block == TitleBlock::Subtitles;
+    let block = theme::panel_focused(" Субтитры ", focused);
     let inner = block.inner(area);
     frame.render_widget(block, area);
 
@@ -831,6 +901,7 @@ fn draw_subtitles(frame: &mut Frame<'_>, area: Rect, app: &mut App) {
                 height: 1,
             },
             *checked,
+            focused && app.subtitle_selected == index,
             theme::checkbox(*checked),
             label,
             None,
@@ -839,15 +910,23 @@ fn draw_subtitles(frame: &mut Frame<'_>, area: Rect, app: &mut App) {
 }
 
 fn draw_add_button(frame: &mut Frame<'_>, area: Rect, app: &mut App) {
+    let focused = app.focus == Focus::Content && app.title_block == TitleBlock::AddButton;
     app.hits.add_button = Some(area);
+    let border = if focused {
+        theme::ACCENT_BRIGHT
+    } else {
+        theme::ACCENT
+    };
     let block = Block::bordered()
         .border_type(ratatui::widgets::BorderType::Rounded)
-        .border_style(Style::default().fg(theme::ACCENT_BRIGHT))
+        .border_style(Style::default().fg(border))
         .style(Style::default().bg(theme::ACCENT));
     let inner = block.inner(area);
     frame.render_widget(block, area);
+    let prefix = if focused { "\u{f105} " } else { "" };
     frame.render_widget(
         Paragraph::new(Line::from(vec![
+            Span::raw(prefix),
             Span::raw("\u{f019} "),
             Span::styled(
                 "Добавить загрузку",
@@ -866,28 +945,25 @@ fn draw_add_button(frame: &mut Frame<'_>, area: Rect, app: &mut App) {
 fn draw_choice_row(
     frame: &mut Frame<'_>,
     area: Rect,
-    selected: bool,
+    marked: bool,
+    active: bool,
     marker: &str,
     label: &str,
     right: Option<&str>,
 ) {
-    let base = if selected {
+    let base = if active {
         Style::default().bg(theme::ACCENT_TINT)
     } else {
         Style::default()
     };
-    let fg = if selected { theme::ACCENT } else { theme::TEXT };
+    let fg = if marked { theme::ACCENT } else { theme::TEXT };
     let [left, right_area] =
         Layout::horizontal([Constraint::Min(10), Constraint::Length(12)]).areas(area);
     frame.render_widget(
         Paragraph::new(Line::from(vec![
             Span::styled(
                 format!(" {marker} "),
-                base.fg(if selected {
-                    theme::ACCENT
-                } else {
-                    theme::MUTED
-                }),
+                base.fg(if marked { theme::ACCENT } else { theme::MUTED }),
             ),
             Span::styled(label.to_string(), base.fg(fg)),
         ])),
@@ -1289,6 +1365,65 @@ mod tests {
         assert!(text.contains("Очередь загрузок"), "очередь");
         assert!(text.contains("Одни из нас"), "название тайтла");
         assert!(text.contains("Онлайн"), "статус демона");
+    }
+
+    #[test]
+    fn options_split_shows_all_rows_when_space_allows() {
+        let areas = split_options(Rect::new(0, 0, 38, 32), 7, 8);
+        assert!(areas[0].height >= 9, "качество: {}", areas[0].height);
+        assert!(areas[1].height >= 10, "озвучка: {}", areas[1].height);
+        let total: u16 = areas.iter().map(|area| area.height).sum();
+        assert_eq!(total, 32, "высота опций должна заполнять колонку");
+    }
+
+    #[test]
+    fn options_split_compresses_without_overflow() {
+        let areas = split_options(Rect::new(0, 0, 38, 20), 7, 10);
+        let total: u16 = areas.iter().map(|area| area.height).sum();
+        assert_eq!(total, 20);
+        assert!(areas[0].height >= 3);
+        assert!(areas[1].height >= 3);
+    }
+
+    #[test]
+    fn long_quality_and_voice_lists_render_all_rows() {
+        let mut app = sample_app();
+        let qualities: Vec<Value> = (0..7)
+            .map(|index| json!({ "label": format!("Q{index}"), "size_bytes": 100u64 }))
+            .collect();
+        let voices: Vec<Value> = (0..8)
+            .map(|index| json!({ "id": index.to_string(), "name": format!("Голос {index}") }))
+            .collect();
+        app.title = Some(json!({
+            "title": "Длинный список",
+            "qualities": qualities,
+            "voices": voices,
+            "seasons": []
+        }));
+        let text = buffer_text(&mut app, 140, 60);
+        for index in 0..7 {
+            assert!(text.contains(&format!("Q{index}")), "качество Q{index}");
+        }
+        for index in 0..8 {
+            assert!(text.contains(&format!("Голос {index}")), "озвучка {index}");
+        }
+    }
+
+    #[test]
+    fn focused_block_highlights_border() {
+        let mut app = sample_app();
+        app.focus = Focus::Content;
+        app.title_block = TitleBlock::Quality;
+        let backend = TestBackend::new(140, 45);
+        let mut terminal = Terminal::new(backend).unwrap();
+        terminal.draw(|frame| draw(frame, &mut app)).unwrap();
+        let quality_border = terminal.backend().buffer()[(102, 3)].fg;
+        assert_eq!(quality_border, theme::ACCENT);
+
+        app.title_block = TitleBlock::Voice;
+        terminal.draw(|frame| draw(frame, &mut app)).unwrap();
+        let quality_border = terminal.backend().buffer()[(102, 3)].fg;
+        assert_eq!(quality_border, theme::BORDER, "невыбранный блок приглушён");
     }
 
     #[test]
