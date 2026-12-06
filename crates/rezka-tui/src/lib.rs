@@ -6,19 +6,24 @@
 
 #![forbid(unsafe_code)]
 
+mod theme;
 mod ui;
 
 use std::io::{self, stdout};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
+use crossterm::event::{
+    self, DisableMouseCapture, EnableMouseCapture, Event, KeyCode, KeyEvent, KeyEventKind,
+    KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
+};
 use crossterm::execute;
 use crossterm::terminal::{
     EnterAlternateScreen, LeaveAlternateScreen, disable_raw_mode, enable_raw_mode,
 };
 use ratatui::Terminal;
 use ratatui::backend::CrosstermBackend;
+use ratatui::layout::Rect;
 use ratatui_image::picker::{Picker, ProtocolType};
 use ratatui_image::protocol::StatefulProtocol;
 use rezka_ipc::{Client, Request};
@@ -142,8 +147,8 @@ impl SidebarItem {
         }
     }
 
-    /// Сокращенная метка для компактного режима (без иконок, краткий текст).
-    pub(crate) fn compact_label(self) -> &'static str {
+    /// Текст пункта без иконки.
+    pub(crate) fn label_text(self) -> &'static str {
         match self {
             SidebarItem::Search => "Поиск",
             SidebarItem::Popular => "Популярное",
@@ -151,7 +156,7 @@ impl SidebarItem {
             SidebarItem::Films => "Фильмы",
             SidebarItem::Cartoons => "Мультфильмы",
             SidebarItem::Anime => "Аниме",
-            SidebarItem::Downloads => "Загрузки",
+            SidebarItem::Downloads => "Мои загрузки",
             SidebarItem::History => "История",
             SidebarItem::Settings => "Настройки",
             SidebarItem::Diagnostics => "Диагностика",
@@ -175,6 +180,19 @@ impl SidebarItem {
             SidebarItem::About,
         ]
     }
+}
+
+/// Прямоугольные области интерфейса для обработки мыши.
+#[derive(Debug, Default, Clone)]
+pub(crate) struct HitAreas {
+    pub(crate) search_box: Option<Rect>,
+    pub(crate) sidebar: Vec<Rect>,
+    pub(crate) results: Vec<Rect>,
+    pub(crate) quality: Vec<Rect>,
+    pub(crate) voices: Vec<Rect>,
+    pub(crate) subtitles: Vec<Rect>,
+    pub(crate) add_button: Option<Rect>,
+    pub(crate) queue: Vec<Rect>,
 }
 
 /// Состояние интерфейса.
@@ -227,6 +245,18 @@ pub(crate) struct App {
     pub(crate) terminal_width: u16,
     /// Высота терминала в строках (обновляется перед каждой отрисовкой).
     pub(crate) terminal_height: u16,
+    /// Демон доступен (индикатор онлайна).
+    pub(crate) online: bool,
+    /// Время последнего обновления (HH:MM).
+    pub(crate) updated: String,
+    /// Выбранное качество в карточке.
+    pub(crate) quality_selected: usize,
+    /// Субтитры RU.
+    pub(crate) subtitles_ru: bool,
+    /// Субтитры EN.
+    pub(crate) subtitles_en: bool,
+    /// Кликабельные области (обновляются при отрисовке).
+    pub(crate) hits: HitAreas,
 }
 
 impl App {
@@ -256,6 +286,12 @@ impl App {
             poster_error: None,
             terminal_width: 120,
             terminal_height: 40,
+            online: false,
+            updated: String::new(),
+            quality_selected: 0,
+            subtitles_ru: true,
+            subtitles_en: false,
+            hits: HitAreas::default(),
         }
     }
 
@@ -378,8 +414,11 @@ impl App {
                     self.job_selected = self.jobs.len() - 1;
                 }
                 self.daemon_error = None;
+                self.online = true;
+                self.updated = now_hhmm();
             }
             Err(error) => {
+                self.online = false;
                 self.daemon_error = Some(error);
             }
         }
@@ -421,7 +460,7 @@ enum Msg {
 
 /// Запускает TUI и работает до `q`/Ctrl-C.
 pub async fn run(options: TuiOptions) -> Result<(), TuiError> {
-    execute!(stdout(), EnterAlternateScreen)?;
+    execute!(stdout(), EnterAlternateScreen, EnableMouseCapture)?;
     let _guard = ScreenGuard;
 
     // Пикер опрашивает терминал и сам временно включает/выключает raw-режим,
@@ -498,7 +537,12 @@ struct ScreenGuard;
 impl Drop for ScreenGuard {
     fn drop(&mut self) {
         let _ = disable_raw_mode();
-        let _ = execute!(stdout(), LeaveAlternateScreen, crossterm::cursor::Show);
+        let _ = execute!(
+            stdout(),
+            LeaveAlternateScreen,
+            DisableMouseCapture,
+            crossterm::cursor::Show
+        );
     }
 }
 
@@ -688,6 +732,7 @@ fn spawn_input_thread(tx: mpsc::UnboundedSender<Msg>) {
 fn handle_event(event: Event, app: &mut App, tx: &mpsc::UnboundedSender<Msg>, socket: &Path) {
     match event {
         Event::Key(key) => handle_key(key, app, tx, socket),
+        Event::Mouse(mouse) => handle_mouse(mouse, app, tx, socket),
         Event::Resize(_, _) => {}
         _ => {}
     }
@@ -743,27 +788,174 @@ fn handle_sidebar_key(
         KeyCode::Char('k') | KeyCode::Up => {
             app.sidebar_selected = clamp_move(app.sidebar_selected, -1, SidebarItem::all().len());
         }
-        KeyCode::Enter => {
-            let item = app.sidebar_item();
-            match item {
-                SidebarItem::Search => {
-                    app.screen = Screen::Search;
-                    app.focus = Focus::Content;
-                    app.input_mode = true;
-                    app.status.clear();
-                }
-                SidebarItem::Downloads => {
-                    app.screen = Screen::Queue;
-                    app.focus = Focus::Content;
-                    app.job_selected = 0;
-                }
-                _ => {
-                    app.status = format!("раздел {} в разработке", item.label());
-                }
-            }
-        }
+        KeyCode::Enter => activate_sidebar_item(app),
         _ => {}
     }
+}
+
+/// Активирует выбранный пункт сайдбара (общая логика для клавиатуры и мыши).
+fn activate_sidebar_item(app: &mut App) {
+    let item = app.sidebar_item();
+    match item {
+        SidebarItem::Search => {
+            app.screen = Screen::Search;
+            app.focus = Focus::Content;
+            app.input_mode = true;
+            app.status.clear();
+        }
+        SidebarItem::Downloads => {
+            app.screen = Screen::Queue;
+            app.focus = Focus::Content;
+            app.job_selected = 0;
+        }
+        _ => {
+            app.status = format!("раздел {} в разработке", item.label());
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Мышь
+// ---------------------------------------------------------------------------
+
+fn handle_mouse(mouse: MouseEvent, app: &mut App, tx: &mpsc::UnboundedSender<Msg>, socket: &Path) {
+    let (column, row) = (mouse.column, mouse.row);
+    match mouse.kind {
+        MouseEventKind::Down(MouseButton::Left) => handle_click(column, row, app, tx, socket),
+        MouseEventKind::ScrollDown => scroll(app, 1, column, row),
+        MouseEventKind::ScrollUp => scroll(app, -1, column, row),
+        _ => {}
+    }
+}
+
+fn handle_click(
+    column: u16,
+    row: u16,
+    app: &mut App,
+    tx: &mpsc::UnboundedSender<Msg>,
+    socket: &Path,
+) {
+    // Копируем области, чтобы не держать заимствование `app.hits`
+    // во время изменения состояния.
+    let hits = app.hits.clone();
+
+    for (index, rect) in hits.sidebar.iter().enumerate() {
+        if hit(rect, column, row) {
+            app.sidebar_selected = index;
+            app.focus = Focus::Sidebar;
+            activate_sidebar_item(app);
+            return;
+        }
+    }
+
+    if let Some(rect) = hits.search_box
+        && hit(&rect, column, row)
+    {
+        app.focus = Focus::Content;
+        app.input_mode = true;
+        app.status.clear();
+        return;
+    }
+
+    for (index, rect) in hits.results.iter().enumerate() {
+        if hit(rect, column, row) {
+            if app.selected == index {
+                open_title(app, tx, socket);
+            } else {
+                app.selected = index;
+            }
+            return;
+        }
+    }
+
+    for (index, rect) in hits.quality.iter().enumerate() {
+        if hit(rect, column, row) {
+            app.quality_selected = index;
+            return;
+        }
+    }
+
+    for (index, rect) in hits.voices.iter().enumerate() {
+        if hit(rect, column, row) {
+            app.voice_selected = index;
+            return;
+        }
+    }
+
+    for (index, rect) in hits.subtitles.iter().enumerate() {
+        if hit(rect, column, row) {
+            match index {
+                0 => app.subtitles_ru = !app.subtitles_ru,
+                1 => app.subtitles_en = !app.subtitles_en,
+                _ => {}
+            }
+            return;
+        }
+    }
+
+    if let Some(rect) = hits.add_button
+        && hit(&rect, column, row)
+    {
+        add_job(app, tx, socket);
+        return;
+    }
+
+    for (index, rect) in hits.queue.iter().enumerate() {
+        if hit(rect, column, row) {
+            if app.job_selected == index {
+                toggle_pause(app, tx, socket);
+            } else {
+                app.job_selected = index;
+                app.selected = index;
+            }
+            return;
+        }
+    }
+}
+
+fn scroll(app: &mut App, delta: isize, column: u16, row: u16) {
+    if app.hits.results.iter().any(|rect| hit(rect, column, row)) {
+        app.selected = clamp_move(app.selected, delta, app.results.len());
+        return;
+    }
+    if app.hits.queue.iter().any(|rect| hit(rect, column, row)) {
+        app.job_selected = clamp_move(app.job_selected, delta, app.jobs.len());
+        return;
+    }
+    if app.hits.quality.iter().any(|rect| hit(rect, column, row)) {
+        app.quality_selected = clamp_move(app.quality_selected, delta, quality_count(app));
+        return;
+    }
+    if app.hits.voices.iter().any(|rect| hit(rect, column, row)) {
+        app.voice_selected = clamp_move(app.voice_selected, delta, voice_count(app));
+        return;
+    }
+    match app.screen {
+        Screen::Search => app.selected = clamp_move(app.selected, delta, app.results.len()),
+        Screen::Queue => app.job_selected = clamp_move(app.job_selected, delta, app.jobs.len()),
+        Screen::Title => {}
+    }
+}
+
+fn quality_count(app: &App) -> usize {
+    app.title
+        .as_ref()
+        .and_then(|title| title["qualities"].as_array())
+        .map(Vec::len)
+        .filter(|len| *len > 0)
+        .unwrap_or(1)
+}
+
+fn voice_count(app: &App) -> usize {
+    app.title
+        .as_ref()
+        .and_then(|title| title["voices"].as_array())
+        .map(Vec::len)
+        .unwrap_or(0)
+}
+
+fn hit(rect: &Rect, column: u16, row: u16) -> bool {
+    column >= rect.x && column < rect.x + rect.width && row >= rect.y && row < rect.y + rect.height
 }
 
 fn handle_input_key(key: KeyEvent, app: &mut App, tx: &mpsc::UnboundedSender<Msg>, socket: &Path) {
@@ -975,6 +1167,16 @@ fn clamp_move(current: usize, delta: isize, len: usize) -> usize {
     }
     let current = current.min(len - 1) as isize;
     (current + delta).clamp(0, len as isize - 1) as usize
+}
+
+/// Текущее локальное время в формате `HH:MM` (для индикатора «Обновлено»).
+fn now_hhmm() -> String {
+    use std::time::{SystemTime, UNIX_EPOCH};
+    let secs = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|duration| duration.as_secs())
+        .unwrap_or(0);
+    format!("{:02}:{:02}", (secs / 3600) % 24, (secs / 60) % 60)
 }
 
 fn spawn_call(

@@ -1,218 +1,470 @@
-//! Отрисовка экранов TUI (SPEC 011). Макет следует прототипу:
-//! левая боковая навигация, центральная область и очередь снизу.
+//! Отрисовка TUI по дизайн-прототипу: тёмная тема, оранжевый акцент,
+//! верхняя панель с логотипом/поиском/статусом, сайдбар с навигацией,
+//! карточка тайтла, панель выбора качества/озвучки/субтитров, очередь и футер.
 
 use ratatui::Frame;
-use ratatui::layout::{Constraint, Layout, Rect};
-use ratatui::style::{Color, Modifier, Style};
+use ratatui::layout::{Alignment, Constraint, Layout, Rect};
+use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span, Text};
-use ratatui::widgets::{Block, Clear, List, ListItem, ListState, Paragraph, Wrap};
+use ratatui::widgets::{Block, Clear, Gauge, List, ListItem, ListState, Paragraph, Wrap};
 use ratatui_image::StatefulImage;
 use serde_json::Value;
 
-use crate::{App, Focus, LayoutMode, Screen, SidebarItem};
+use crate::theme;
+use crate::{App, LayoutMode, Screen, SidebarItem};
 
-/// Рисует текущий экран и оверлеи. Layout пересчитывается от area при каждом redraw.
+/// Рисует текущий экран.
 pub fn draw(frame: &mut Frame<'_>, app: &mut App) {
     let area = frame.area();
     app.set_terminal_size(area.width, area.height);
     let mode = app.layout_mode();
+    app.hits = crate::HitAreas::default();
 
-    let [header, body, footer] = Layout::vertical([
-        Constraint::Length(1),
-        Constraint::Min(1),
-        Constraint::Length(1),
-    ])
-    .areas(area);
-
-    draw_header(frame, header, app);
+    // Общий фон.
+    frame.render_widget(Block::default().style(theme::base()), area);
 
     match mode {
-        LayoutMode::Full => {
-            let [sidebar_area, content_area] =
-                Layout::horizontal([Constraint::Length(22), Constraint::Min(10)]).areas(body);
-            draw_sidebar(frame, sidebar_area, app);
-            match app.screen {
-                Screen::Search => draw_search(frame, content_area, app, mode),
-                Screen::Title => draw_title(frame, content_area, app, mode),
-                Screen::Queue => draw_queue(frame, content_area, app, mode),
-            }
-        }
-        LayoutMode::Compact => {
-            let [sidebar_area, content_area] =
-                Layout::horizontal([Constraint::Length(14), Constraint::Min(10)]).areas(body);
-            draw_sidebar_compact(frame, sidebar_area, app);
-            match app.screen {
-                Screen::Search => draw_search(frame, content_area, app, mode),
-                Screen::Title => draw_title(frame, content_area, app, mode),
-                Screen::Queue => draw_queue(frame, content_area, app, mode),
-            }
-        }
-        LayoutMode::Minimal => match app.screen {
-            Screen::Search => draw_search(frame, body, app, mode),
-            Screen::Title => draw_title(frame, body, app, mode),
-            Screen::Queue => draw_queue(frame, body, app, mode),
-        },
+        LayoutMode::Full => draw_full(frame, area, app),
+        LayoutMode::Compact | LayoutMode::Minimal => draw_narrow(frame, area, app),
     }
 
-    draw_footer(frame, footer, app, mode);
     if app.help {
         draw_help(frame, area);
     }
 }
 
-fn draw_header(frame: &mut Frame<'_>, area: Rect, app: &App) {
-    let screen = match app.screen {
-        Screen::Search => "поиск",
-        Screen::Title => "карточка",
-        Screen::Queue => "очередь",
-    };
-    let focus = match app.focus {
-        Focus::Sidebar => " [sidebar]",
-        Focus::Content => "",
-    };
-    let mut spans = vec![
-        Span::styled(
-            " Rezka ",
-            Style::default()
-                .fg(Color::Black)
-                .bg(Color::Cyan)
-                .add_modifier(Modifier::BOLD),
-        ),
-        Span::raw(" "),
-        Span::styled(screen, Style::default().add_modifier(Modifier::BOLD)),
-        Span::styled(focus, Style::default().fg(Color::DarkGray)),
-    ];
-    if app.loading {
-        spans.push(Span::styled(
-            " · загрузка…",
-            Style::default().fg(Color::Yellow),
-        ));
-    }
-    if let Some(error) = &app.daemon_error {
-        spans.push(Span::styled(
-            format!(" · {error}"),
-            Style::default().fg(Color::Red),
-        ));
-    }
-    frame.render_widget(Paragraph::new(Line::from(spans)), area);
-}
+// ---------------------------------------------------------------------------
+// Полный макет: header + sidebar + контент + футер
+// ---------------------------------------------------------------------------
 
-fn draw_sidebar(frame: &mut Frame<'_>, area: Rect, app: &App) {
-    let items: Vec<ListItem<'_>> = SidebarItem::all()
-        .iter()
-        .enumerate()
-        .map(|(i, item)| {
-            let selected = i == app.sidebar_selected;
-            let label = item.label();
-            let mut text = if selected {
-                format!("▶ {label}")
-            } else {
-                format!("  {label}")
-            };
-            let mut style = Style::default();
-            if selected {
-                style = style.bg(Color::Blue).fg(Color::White);
-            }
-            if item == &SidebarItem::Downloads && !app.jobs.is_empty() {
-                text.push_str(&format!(" ({})", app.jobs.len()));
-            }
-            ListItem::new(Line::from(Span::styled(text, style)))
-        })
-        .collect();
-
-    frame.render_stateful_widget(
-        List::new(items)
-            .block(Block::bordered().title(" Навигация "))
-            .highlight_style(
-                Style::default()
-                    .bg(Color::Blue)
-                    .fg(Color::White)
-                    .add_modifier(Modifier::BOLD),
-            )
-            .highlight_symbol("▶ "),
-        area,
-        &mut ListState::default().with_selected(Some(app.sidebar_selected)),
-    );
-}
-
-/// Сокращенная боковая панель для компактного режима.
-fn draw_sidebar_compact(frame: &mut Frame<'_>, area: Rect, app: &App) {
-    let items: Vec<ListItem<'_>> = SidebarItem::all()
-        .iter()
-        .enumerate()
-        .map(|(i, item)| {
-            let selected = i == app.sidebar_selected;
-            let label = item.compact_label();
-            let text = if selected {
-                format!("▶{label}")
-            } else {
-                format!(" {label}")
-            };
-            let style = if selected {
-                Style::default().bg(Color::Blue).fg(Color::White)
-            } else {
-                Style::default()
-            };
-            ListItem::new(Line::from(Span::styled(text, style)))
-        })
-        .collect();
-
-    frame.render_stateful_widget(
-        List::new(items)
-            .block(Block::bordered().title(" Нав. "))
-            .highlight_symbol("▶ "),
-        area,
-        &mut ListState::default().with_selected(Some(app.sidebar_selected)),
-    );
-}
-
-fn draw_search(frame: &mut Frame<'_>, area: Rect, app: &mut App, mode: LayoutMode) {
-    let (input_h, list_min, details_h) = match mode {
-        LayoutMode::Full => (3, 4, 12),
-        LayoutMode::Compact => (3, 3, 8),
-        LayoutMode::Minimal => (3, 2, 6),
-    };
-    let [input, list, details] = Layout::vertical([
-        Constraint::Length(input_h),
-        Constraint::Min(list_min),
-        Constraint::Length(details_h),
+fn draw_full(frame: &mut Frame<'_>, area: Rect, app: &mut App) {
+    let [header, body, footer] = Layout::vertical([
+        Constraint::Length(3),
+        Constraint::Min(1),
+        Constraint::Length(1),
     ])
     .areas(area);
 
-    let input_style = if app.input_mode {
-        Style::default().fg(Color::Yellow)
+    draw_header_full(frame, header, app);
+
+    let [sidebar_area, content] =
+        Layout::horizontal([Constraint::Length(22), Constraint::Min(20)]).areas(body);
+    draw_sidebar(frame, sidebar_area, app);
+    draw_content(frame, content, app);
+
+    draw_footer(frame, footer, app, LayoutMode::Full);
+}
+
+fn draw_header_full(frame: &mut Frame<'_>, area: Rect, app: &mut App) {
+    let [logo_area, search_area, status_area] = Layout::horizontal([
+        Constraint::Length(16),
+        Constraint::Min(20),
+        Constraint::Length(30),
+    ])
+    .areas(area);
+
+    draw_logo(frame, logo_area, app);
+    draw_search_box(frame, search_area, app);
+    draw_status(frame, status_area, app);
+}
+
+fn draw_logo(frame: &mut Frame<'_>, area: Rect, app: &App) {
+    let y = area.y + 1;
+    let marker = if app.online {
+        theme::GREEN
     } else {
-        Style::default()
+        theme::ACCENT
     };
-    let prompt = if app.input_mode { ">" } else { "/" };
-    let input_text = if app.query.is_empty() && !app.input_mode {
-        Line::from(Span::styled(
-            "нажмите / чтобы ввести запрос",
-            Style::default().fg(Color::DarkGray),
-        ))
-    } else {
-        Line::from(format!("{prompt} {}", app.query))
-    };
+    let line = Line::from(vec![
+        Span::styled(
+            "▶ ",
+            Style::default().fg(marker).add_modifier(Modifier::BOLD),
+        ),
+        Span::styled(
+            "Rezka",
+            Style::default()
+                .fg(theme::TEXT)
+                .add_modifier(Modifier::BOLD),
+        ),
+    ]);
     frame.render_widget(
-        Paragraph::new(input_text)
-            .style(input_style)
-            .block(Block::bordered().title(" Поиск ")),
-        input,
+        Paragraph::new(line).style(Style::default().bg(theme::BG)),
+        Rect {
+            x: area.x,
+            y,
+            width: area.width,
+            height: 1,
+        },
     );
+    // Вертикальный разделитель после логотипа.
+    for row in area.y..area.y + area.height {
+        frame.render_widget(
+            Paragraph::new(Line::from(Span::styled(
+                "│",
+                Style::default().fg(theme::BORDER),
+            ))),
+            Rect {
+                x: area.x + area.width - 1,
+                y: row,
+                width: 1,
+                height: 1,
+            },
+        );
+    }
+}
+
+fn draw_search_box(frame: &mut Frame<'_>, area: Rect, app: &mut App) {
+    app.hits.search_box = Some(area);
+    let style = if app.input_mode {
+        Style::default().fg(theme::ACCENT)
+    } else {
+        Style::default().fg(theme::BORDER)
+    };
+    let block = Block::bordered()
+        .border_type(ratatui::widgets::BorderType::Rounded)
+        .border_style(style)
+        .style(Style::default().bg(theme::BG));
+    let inner = block.inner(area);
+    frame.render_widget(block, area);
+
+    let text = if app.query.is_empty() && !app.input_mode {
+        Span::styled(
+            "Поиск фильмов и сериалов...",
+            Style::default().fg(theme::MUTED),
+        )
+    } else {
+        Span::styled(app.query.clone(), Style::default().fg(theme::TEXT))
+    };
+    let (x, y) = (inner.x, inner.y);
+    frame.render_widget(
+        Paragraph::new(Line::from(vec![
+            Span::styled("⌕ ", Style::default().fg(theme::ACCENT)),
+            text,
+        ])),
+        Rect {
+            x,
+            y,
+            width: inner.width,
+            height: 1,
+        },
+    );
+}
+
+fn draw_status(frame: &mut Frame<'_>, area: Rect, app: &App) {
+    let (dot, label, color) = if app.online {
+        ("●", "Онлайн", theme::GREEN)
+    } else {
+        ("●", "Офлайн", ratatui::style::Color::Rgb(239, 68, 68))
+    };
+    let mut spans = vec![
+        Span::styled(dot, Style::default().fg(color)),
+        Span::raw(" "),
+        Span::styled(label, Style::default().fg(theme::TEXT)),
+    ];
+    if !app.updated.is_empty() {
+        spans.push(Span::styled(
+            format!("  •  Обновлено: {}", app.updated),
+            Style::default().fg(theme::MUTED),
+        ));
+    }
+    frame.render_widget(
+        Paragraph::new(Line::from(spans)).alignment(Alignment::Right),
+        Rect {
+            x: area.x,
+            y: area.y + 1,
+            width: area.width,
+            height: 1,
+        },
+    );
+}
+
+// ---------------------------------------------------------------------------
+// Сайдбар
+// ---------------------------------------------------------------------------
+
+fn draw_sidebar(frame: &mut Frame<'_>, area: Rect, app: &mut App) {
+    let width = area.width.saturating_sub(1);
+    let branding_h = 5;
+    let nav_h = area.height.saturating_sub(branding_h);
+    let nav_area = Rect {
+        x: area.x,
+        y: area.y,
+        width,
+        height: nav_h,
+    };
+
+    let mut lines: Vec<Line<'static>> = Vec::new();
+    let mut selected_line = 0usize;
+    // Верхний отступ, чтобы рамка выделения не выходила за границы.
+    lines.push(Line::from(""));
+
+    for (index, item) in SidebarItem::all().iter().enumerate() {
+        let line_index = lines.len();
+        if index == app.sidebar_selected {
+            selected_line = line_index;
+        }
+        lines.push(nav_line(*item, index == app.sidebar_selected, app));
+        app.hits.sidebar.push(Rect {
+            x: nav_area.x,
+            y: nav_area.y + line_index as u16,
+            width,
+            height: 1,
+        });
+        if matches!(item, SidebarItem::Anime | SidebarItem::History) {
+            lines.push(theme::divider(width));
+        }
+        lines.push(Line::from(""));
+    }
+
+    frame.render_widget(
+        Paragraph::new(Text::from(lines)),
+        Rect {
+            x: nav_area.x,
+            y: nav_area.y,
+            width: nav_area.width,
+            height: nav_area.height,
+        },
+    );
+
+    // Рамка вокруг выбранного пункта.
+    let box_y = nav_area
+        .y
+        .saturating_add(selected_line as u16)
+        .saturating_sub(1);
+    if box_y + 3 <= nav_area.y + nav_area.height {
+        let selected = Block::bordered()
+            .border_type(ratatui::widgets::BorderType::Rounded)
+            .border_style(Style::default().fg(theme::ACCENT));
+        frame.render_widget(
+            selected,
+            Rect {
+                x: nav_area.x,
+                y: box_y,
+                width,
+                height: 3,
+            },
+        );
+    }
+
+    // Вертикальный разделитель между сайдбаром и контентом.
+    for row in area.y..area.y + area.height {
+        frame.render_widget(
+            Paragraph::new(Line::from(Span::styled(
+                "│",
+                Style::default().fg(theme::BORDER),
+            ))),
+            Rect {
+                x: area.x + area.width - 1,
+                y: row,
+                width: 1,
+                height: 1,
+            },
+        );
+    }
+
+    draw_branding(frame, area);
+}
+
+fn nav_line(item: SidebarItem, selected: bool, app: &App) -> Line<'static> {
+    let fg = if selected { theme::ACCENT } else { theme::TEXT };
+    let mut spans = vec![
+        Span::raw(" "),
+        Span::styled(
+            format!("{} ", icon(item)),
+            Style::default().fg(if selected {
+                theme::ACCENT
+            } else {
+                theme::MUTED
+            }),
+        ),
+        Span::styled(
+            item.label_text().to_string(),
+            Style::default().fg(fg).add_modifier(if selected {
+                Modifier::BOLD
+            } else {
+                Modifier::empty()
+            }),
+        ),
+    ];
+    if item == SidebarItem::Downloads && !app.jobs.is_empty() {
+        spans.push(Span::styled(
+            format!("  {}", app.jobs.len()),
+            Style::default().fg(theme::MUTED),
+        ));
+    }
+    if selected {
+        spans.push(Span::styled("  ↳", Style::default().fg(theme::DIM)));
+    }
+    Line::from(spans)
+}
+
+fn icon(item: SidebarItem) -> &'static str {
+    match item {
+        SidebarItem::Search => "🔍",
+        SidebarItem::Popular => "★",
+        SidebarItem::Series => "🎬",
+        SidebarItem::Films => "🎞",
+        SidebarItem::Cartoons => "🎨",
+        SidebarItem::Anime => "◕",
+        SidebarItem::Downloads => "⬇",
+        SidebarItem::History => "🕘",
+        SidebarItem::Settings => "⚙",
+        SidebarItem::Diagnostics => "⌁",
+        SidebarItem::About => "ⓘ",
+    }
+}
+
+fn draw_branding(frame: &mut Frame<'_>, area: Rect) {
+    let width = area.width.saturating_sub(1);
+    let y = area.y + area.height.saturating_sub(5);
+    // Оранжевая линия.
+    frame.render_widget(
+        Paragraph::new(Line::from(Span::styled(
+            "─".repeat(width as usize),
+            Style::default().fg(theme::ACCENT),
+        ))),
+        Rect {
+            x: area.x,
+            y,
+            width,
+            height: 1,
+        },
+    );
+    let version = Line::from(vec![
+        Span::styled(
+            "Rezka ",
+            Style::default()
+                .fg(theme::ACCENT)
+                .add_modifier(Modifier::BOLD),
+        ),
+        Span::styled(
+            "TUI ",
+            Style::default()
+                .fg(theme::TEXT)
+                .add_modifier(Modifier::BOLD),
+        ),
+        Span::styled(
+            format!("v{}", env!("CARGO_PKG_VERSION")),
+            Style::default().fg(theme::TEAL),
+        ),
+    ]);
+    frame.render_widget(
+        Paragraph::new(version),
+        Rect {
+            x: area.x,
+            y: y + 1,
+            width,
+            height: 1,
+        },
+    );
+    frame.render_widget(
+        Paragraph::new(Line::from(Span::styled(
+            "Скачивай. Смотри.",
+            Style::default().fg(theme::ACCENT),
+        ))),
+        Rect {
+            x: area.x,
+            y: y + 2,
+            width,
+            height: 1,
+        },
+    );
+    frame.render_widget(
+        Paragraph::new(Line::from(Span::styled(
+            "Наслаждайся.",
+            Style::default().fg(theme::MUTED),
+        ))),
+        Rect {
+            x: area.x,
+            y: y + 3,
+            width,
+            height: 1,
+        },
+    );
+}
+
+// ---------------------------------------------------------------------------
+// Узкий макет (одна колонка) — прототип 2
+// ---------------------------------------------------------------------------
+
+fn draw_narrow(frame: &mut Frame<'_>, area: Rect, app: &mut App) {
+    let [header, body, footer] = Layout::vertical([
+        Constraint::Length(4),
+        Constraint::Min(1),
+        Constraint::Length(1),
+    ])
+    .areas(area);
+
+    // Шапка: логотип+статус, затем поиск на всю ширину.
+    let [status_row, search_area] =
+        Layout::vertical([Constraint::Length(1), Constraint::Length(3)]).areas(header);
+    let [logo_area, status_area] =
+        Layout::horizontal([Constraint::Length(16), Constraint::Min(10)]).areas(status_row);
+    frame.render_widget(
+        Paragraph::new(Line::from(vec![
+            Span::styled(
+                "▶ ",
+                Style::default()
+                    .fg(theme::ACCENT_BRIGHT)
+                    .add_modifier(Modifier::BOLD),
+            ),
+            Span::styled(
+                "Rezka",
+                Style::default()
+                    .fg(theme::TEXT)
+                    .add_modifier(Modifier::BOLD),
+            ),
+        ])),
+        logo_area,
+    );
+    draw_status(frame, status_area, app);
+    draw_search_box(frame, search_area, app);
+
+    draw_content(frame, body, app);
+
+    draw_footer(frame, footer, app, LayoutMode::Compact);
+}
+
+// ---------------------------------------------------------------------------
+// Контент
+// ---------------------------------------------------------------------------
+
+fn draw_content(frame: &mut Frame<'_>, area: Rect, app: &mut App) {
+    match app.screen {
+        Screen::Search => draw_search(frame, area, app),
+        Screen::Title => draw_title(frame, area, app),
+        Screen::Queue => draw_queue_screen(frame, area, app),
+    }
+}
+
+fn draw_search(frame: &mut Frame<'_>, area: Rect, app: &mut App) {
+    let [list_area, detail_area] =
+        Layout::vertical([Constraint::Min(3), Constraint::Length(12)]).areas(area);
+
+    let list_inner = theme::panel(" Результаты ").inner(list_area);
+    app.hits.results = (0..app.results.len())
+        .map(|index| Rect {
+            x: list_inner.x,
+            y: list_inner.y + index as u16,
+            width: list_inner.width,
+            height: 1,
+        })
+        .filter(|rect| rect.y < list_inner.y + list_inner.height)
+        .collect();
 
     let items: Vec<ListItem<'_>> = app
         .results
         .iter()
         .map(|item| ListItem::new(result_line(item)))
         .collect();
-    let list_widget = if items.is_empty() {
+    let list = if items.is_empty() {
         List::new(vec![ListItem::new(Line::from(Span::styled(
             if app.loading {
                 "идёт поиск…"
             } else {
-                "нет результатов — нажмите / и введите запрос"
+                "нажмите / и введите запрос"
             },
-            Style::default().fg(Color::DarkGray),
+            Style::default().fg(theme::MUTED),
         )))])
     } else {
         List::new(items)
@@ -222,73 +474,589 @@ fn draw_search(frame: &mut Frame<'_>, area: Rect, app: &mut App, mode: LayoutMod
         state.select(Some(app.selected.min(app.results.len() - 1)));
     }
     frame.render_stateful_widget(
-        list_widget
-            .block(Block::bordered().title(" Результаты "))
-            .highlight_style(Style::default().add_modifier(Modifier::REVERSED))
-            .highlight_symbol("> "),
-        list,
+        list.block(theme::panel(" Результаты "))
+            .highlight_style(
+                Style::default()
+                    .bg(theme::ACCENT_TINT)
+                    .fg(theme::ACCENT)
+                    .add_modifier(Modifier::BOLD),
+            )
+            .highlight_symbol("▸ "),
+        list_area,
         &mut state,
     );
 
-    // Блок описания + постер снизу: постер слева, текст справа.
-    let poster_h = match mode {
-        LayoutMode::Full => 10,
-        LayoutMode::Compact => 6,
-        LayoutMode::Minimal => 4,
-    };
-    let [desc_top, poster_row] =
-        Layout::vertical([Constraint::Min(1), Constraint::Length(poster_h)]).areas(details);
-
-    let detail = app
-        .results
-        .get(app.selected)
-        .map(|item| {
-            let mut lines = vec![
-                Line::from(Span::styled(
-                    item["title"].as_str().unwrap_or("?").to_string(),
-                    Style::default().add_modifier(Modifier::BOLD),
-                )),
-                Line::from(item["url"].as_str().unwrap_or("?").to_string()),
-            ];
-            if let Some(description) = item["description"].as_str()
-                && !description.is_empty()
-            {
-                lines.push(Line::from(""));
-                lines.push(Line::from(description.to_string()));
-            }
-            Text::from(lines)
-        })
-        .unwrap_or_else(|| {
-            Text::from(Line::from(Span::styled(
-                "Enter — открыть карточку выбранного тайтла",
-                Style::default().fg(Color::DarkGray),
-            )))
-        });
-    frame.render_widget(
-        Paragraph::new(detail)
-            .wrap(Wrap { trim: true })
-            .block(Block::bordered().title(" Описание ")),
-        desc_top,
-    );
-
-    // Постер занимает всю ширину нижней полосы.
-    draw_poster(frame, poster_row, app);
+    // Превью выбранного результата.
+    let block = theme::panel(" Предпросмотр ");
+    let inner = block.inner(detail_area);
+    frame.render_widget(block, detail_area);
+    if let Some(item) = app.results.get(app.selected) {
+        let mut lines = vec![Line::from(Span::styled(
+            item["title"].as_str().unwrap_or("?").to_string(),
+            Style::default()
+                .fg(theme::TEXT)
+                .add_modifier(Modifier::BOLD),
+        ))];
+        if let Some(original) = item["original_title"].as_str() {
+            lines.push(Line::from(Span::styled(
+                original.to_string(),
+                Style::default().fg(theme::MUTED),
+            )));
+        }
+        lines.push(Line::from(""));
+        if let Some(description) = item["description"].as_str() {
+            lines.push(Line::from(Span::styled(
+                description.to_string(),
+                Style::default().fg(theme::MUTED),
+            )));
+        }
+        frame.render_widget(
+            Paragraph::new(Text::from(lines)).wrap(Wrap { trim: true }),
+            inner,
+        );
+    }
 }
 
-/// Рисует постер (Sixel/Kitty/полублоки) или плейсхолдер с причиной.
-fn draw_poster(frame: &mut Frame<'_>, area: Rect, app: &mut App) {
-    let block = Block::bordered().title(" Постер ");
+fn result_line(item: &Value) -> Line<'static> {
+    let mut spans = vec![Span::styled(
+        item["title"].as_str().unwrap_or("?").to_string(),
+        Style::default().fg(theme::TEXT),
+    )];
+    if let Some(year) = item["year"].as_u64() {
+        spans.push(Span::styled(
+            format!("  {year}"),
+            Style::default().fg(theme::MUTED),
+        ));
+    }
+    if let Some(rating) = item["rating"].as_f64() {
+        spans.push(Span::styled(
+            format!("  ★ {rating:.1}"),
+            Style::default().fg(theme::ACCENT),
+        ));
+    }
+    Line::from(spans)
+}
+
+fn draw_title(frame: &mut Frame<'_>, area: Rect, app: &mut App) {
+    let mode = app.layout_mode();
+    if mode == LayoutMode::Full {
+        let [main_area, queue_area] =
+            Layout::vertical([Constraint::Min(10), Constraint::Length(9)]).areas(area);
+        let [card_area, options_area] =
+            Layout::horizontal([Constraint::Min(30), Constraint::Length(38)]).areas(main_area);
+        draw_card(frame, card_area, app);
+        draw_options(frame, options_area, app);
+        draw_queue_panel(frame, queue_area, app);
+    } else {
+        // Одноколоночный стек.
+        let [card_area, options_area, queue_area] = Layout::vertical([
+            Constraint::Min(10),
+            Constraint::Length(15),
+            Constraint::Min(5),
+        ])
+        .areas(area);
+        draw_card(frame, card_area, app);
+        draw_options(frame, options_area, app);
+        draw_queue_panel(frame, queue_area, app);
+    }
+}
+
+fn draw_card(frame: &mut Frame<'_>, area: Rect, app: &mut App) {
+    let Some(title) = app.title.clone() else {
+        frame.render_widget(
+            Paragraph::new("карточка не загружена").block(theme::panel(" Тайтл ")),
+            area,
+        );
+        return;
+    };
+    let block = theme::panel(" ");
     let inner = block.inner(area);
     frame.render_widget(block, area);
-    if inner.width == 0 || inner.height == 0 {
+
+    let has_poster = app.picker.is_some() && title["poster_url"].as_str().is_some();
+    let poster_w = if has_poster {
+        26.min(inner.width / 2)
+    } else {
+        0
+    };
+    let [poster_area, text_area] =
+        Layout::horizontal([Constraint::Length(poster_w), Constraint::Min(10)]).areas(inner);
+
+    if poster_w > 0 {
+        draw_poster(frame, poster_area, app);
+    }
+
+    let search = app.results.get(app.selected);
+    let name = title["title"]
+        .as_str()
+        .or_else(|| search.and_then(|s| s["title"].as_str()))
+        .unwrap_or("?");
+    let original = title["original_title"]
+        .as_str()
+        .or_else(|| search.and_then(|s| s["original_title"].as_str()));
+    let year = title["year"]
+        .as_u64()
+        .or_else(|| search.and_then(|s| s["year"].as_u64()));
+    let rating = title["rating"]
+        .as_f64()
+        .or_else(|| search.and_then(|s| s["rating"].as_f64()));
+    let description = title["description"]
+        .as_str()
+        .or_else(|| search.and_then(|s| s["description"].as_str()));
+
+    let mut lines = vec![Line::from(Span::styled(
+        name.to_string(),
+        Style::default()
+            .fg(theme::TEXT)
+            .add_modifier(Modifier::BOLD),
+    ))];
+    if let Some(original) = original {
+        lines.push(Line::from(Span::styled(
+            original.to_string(),
+            Style::default().fg(theme::MUTED),
+        )));
+    }
+    lines.push(Line::from(""));
+
+    // Строка метаданных: ★ рейтинг · год · страна · возраст.
+    let mut meta = Vec::new();
+    if let Some(rating) = rating {
+        meta.push(Span::styled(
+            format!("★ {rating:.1}"),
+            Style::default()
+                .fg(theme::ACCENT)
+                .add_modifier(Modifier::BOLD),
+        ));
+    }
+    if let Some(year) = year {
+        if !meta.is_empty() {
+            meta.push(Span::styled("  •  ", Style::default().fg(theme::DIM)));
+        }
+        meta.push(Span::styled(
+            year.to_string(),
+            Style::default().fg(theme::TEXT),
+        ));
+    }
+    if let Some(country) = title["country"].as_str() {
+        meta.push(Span::styled("  •  ", Style::default().fg(theme::DIM)));
+        meta.push(Span::styled(
+            country.to_string(),
+            Style::default().fg(theme::TEXT),
+        ));
+    }
+    if let Some(age) = title["age"].as_str() {
+        meta.push(Span::styled("  •  ", Style::default().fg(theme::DIM)));
+        meta.push(Span::styled(
+            age.to_string(),
+            Style::default().fg(theme::TEXT),
+        ));
+    }
+    if !meta.is_empty() {
+        lines.push(Line::from(meta));
+        lines.push(Line::from(""));
+    }
+
+    if let Some(description) = description {
+        for chunk in wrap_text(description, text_area.width.saturating_sub(2) as usize) {
+            lines.push(Line::from(Span::styled(
+                chunk,
+                Style::default().fg(theme::MUTED),
+            )));
+        }
+    }
+
+    // Жанры — «чипсы».
+    if let Some(genres) = title["genres"].as_array()
+        && !genres.is_empty()
+    {
+        lines.push(Line::from(""));
+        let mut chips = vec![Span::raw(" ")];
+        for genre in genres.iter().filter_map(|g| g.as_str()) {
+            chips.push(Span::styled(
+                format!(" {genre} "),
+                Style::default().fg(theme::TEXT),
+            ));
+            chips.push(Span::raw("  "));
+        }
+        lines.push(Line::from(chips));
+    }
+
+    frame.render_widget(
+        Paragraph::new(Text::from(lines)).wrap(Wrap { trim: false }),
+        text_area,
+    );
+}
+
+fn draw_options(frame: &mut Frame<'_>, area: Rect, app: &mut App) {
+    let [quality_area, voice_area, subs_area, button_area] = Layout::vertical([
+        Constraint::Length(6),
+        Constraint::Length(6),
+        Constraint::Length(4),
+        Constraint::Length(3),
+    ])
+    .areas(area);
+
+    draw_qualities(frame, quality_area, app);
+    draw_voices(frame, voice_area, app);
+    draw_subtitles(frame, subs_area, app);
+    draw_add_button(frame, button_area, app);
+}
+
+fn draw_qualities(frame: &mut Frame<'_>, area: Rect, app: &mut App) {
+    let block = theme::panel(" Выбор качества ");
+    let inner = block.inner(area);
+    frame.render_widget(block, area);
+
+    let options = quality_options(app.title.as_ref());
+    let mut y = inner.y;
+    for (index, (label, size)) in options.iter().enumerate() {
+        if y >= inner.y + inner.height {
+            break;
+        }
+        let selected = index == app.quality_selected.min(options.len().saturating_sub(1));
+        app.hits.quality.push(Rect {
+            x: inner.x,
+            y,
+            width: inner.width,
+            height: 1,
+        });
+        draw_choice_row(
+            frame,
+            Rect {
+                x: inner.x,
+                y,
+                width: inner.width,
+                height: 1,
+            },
+            selected,
+            theme::radio(selected),
+            label,
+            size.as_deref(),
+        );
+        y = y.saturating_add(1);
+    }
+}
+
+fn draw_voices(frame: &mut Frame<'_>, area: Rect, app: &mut App) {
+    let block = theme::panel(" Озвучка ");
+    let inner = block.inner(area);
+    frame.render_widget(block, area);
+
+    let voices = app
+        .title
+        .as_ref()
+        .and_then(|title| title["voices"].as_array())
+        .cloned()
+        .unwrap_or_default();
+    let mut y = inner.y;
+    for (index, voice) in voices.iter().enumerate() {
+        if y >= inner.y + inner.height {
+            break;
+        }
+        let selected = index == app.voice_selected.min(voices.len().saturating_sub(1));
+        let name = voice["name"].as_str().unwrap_or("?");
+        app.hits.voices.push(Rect {
+            x: inner.x,
+            y,
+            width: inner.width,
+            height: 1,
+        });
+        draw_choice_row(
+            frame,
+            Rect {
+                x: inner.x,
+                y,
+                width: inner.width,
+                height: 1,
+            },
+            selected,
+            theme::radio(selected),
+            name,
+            None,
+        );
+        y = y.saturating_add(1);
+    }
+}
+
+fn draw_subtitles(frame: &mut Frame<'_>, area: Rect, app: &mut App) {
+    let block = theme::panel(" Субтитры ");
+    let inner = block.inner(area);
+    frame.render_widget(block, area);
+
+    let rows = [
+        (theme::checkbox(app.subtitles_ru), "Субтитры (RU)"),
+        (theme::checkbox(app.subtitles_en), "Субтитры (EN)"),
+    ];
+    for (index, (mark, label)) in rows.iter().enumerate() {
+        if inner.y + index as u16 >= inner.y + inner.height {
+            break;
+        }
+        app.hits.subtitles.push(Rect {
+            x: inner.x,
+            y: inner.y + index as u16,
+            width: inner.width,
+            height: 1,
+        });
+        draw_choice_row(
+            frame,
+            Rect {
+                x: inner.x,
+                y: inner.y + index as u16,
+                width: inner.width,
+                height: 1,
+            },
+            false,
+            mark,
+            label,
+            None,
+        );
+    }
+}
+
+fn draw_add_button(frame: &mut Frame<'_>, area: Rect, app: &mut App) {
+    app.hits.add_button = Some(area);
+    let block = Block::bordered()
+        .border_type(ratatui::widgets::BorderType::Rounded)
+        .border_style(Style::default().fg(theme::ACCENT_BRIGHT))
+        .style(Style::default().bg(theme::ACCENT));
+    let inner = block.inner(area);
+    frame.render_widget(block, area);
+    frame.render_widget(
+        Paragraph::new(Line::from(vec![
+            Span::raw("⭳ "),
+            Span::styled(
+                "Добавить загрузку",
+                Style::default()
+                    .fg(ratatui::style::Color::Rgb(20, 12, 4))
+                    .add_modifier(Modifier::BOLD),
+            ),
+            Span::raw("  ↵"),
+        ]))
+        .alignment(Alignment::Center)
+        .style(Style::default().fg(ratatui::style::Color::Rgb(20, 12, 4))),
+        inner,
+    );
+}
+
+fn draw_choice_row(
+    frame: &mut Frame<'_>,
+    area: Rect,
+    selected: bool,
+    marker: &str,
+    label: &str,
+    right: Option<&str>,
+) {
+    let base = if selected {
+        Style::default().bg(theme::ACCENT_TINT)
+    } else {
+        Style::default()
+    };
+    let fg = if selected { theme::ACCENT } else { theme::TEXT };
+    let [left, right_area] =
+        Layout::horizontal([Constraint::Min(10), Constraint::Length(12)]).areas(area);
+    frame.render_widget(
+        Paragraph::new(Line::from(vec![
+            Span::styled(
+                format!(" {marker} "),
+                base.fg(if selected {
+                    theme::ACCENT
+                } else {
+                    theme::MUTED
+                }),
+            ),
+            Span::styled(label.to_string(), base.fg(fg)),
+        ])),
+        left,
+    );
+    if let Some(right) = right {
+        frame.render_widget(
+            Paragraph::new(Line::from(Span::styled(
+                format!("{right} "),
+                Style::default().fg(theme::MUTED),
+            )))
+            .alignment(Alignment::Right),
+            right_area,
+        );
+    }
+}
+
+/// Список качеств из карточки; при отсутствии — одна строка «Лучшее доступное».
+fn quality_options(title: Option<&Value>) -> Vec<(String, Option<String>)> {
+    if let Some(items) = title.and_then(|title| title["qualities"].as_array())
+        && !items.is_empty()
+    {
+        return items
+            .iter()
+            .map(|item| {
+                let label = item["quality"]
+                    .as_str()
+                    .or_else(|| item["label"].as_str())
+                    .unwrap_or("?")
+                    .to_string();
+                let size = item["size_bytes"].as_u64().map(format_bytes);
+                (label, size)
+            })
+            .collect();
+    }
+    vec![("Лучшее доступное".to_string(), None)]
+}
+
+// ---------------------------------------------------------------------------
+// Очередь
+// ---------------------------------------------------------------------------
+
+fn draw_queue_screen(frame: &mut Frame<'_>, area: Rect, app: &mut App) {
+    draw_queue_panel(frame, area, app);
+}
+
+fn draw_queue_panel(frame: &mut Frame<'_>, area: Rect, app: &mut App) {
+    let block = theme::panel(format!(" Очередь загрузок ({}) ", app.jobs.len()));
+    let inner = block.inner(area);
+    frame.render_widget(block, area);
+
+    if app.jobs.is_empty() {
+        frame.render_widget(
+            Paragraph::new(Line::from(Span::styled(
+                "очередь пуста",
+                Style::default().fg(theme::MUTED),
+            ))),
+            inner,
+        );
+        return;
+    }
+
+    let rows = app.jobs.len() as u16;
+    let row_h = (inner.height / rows.max(1)).max(2);
+    for index in 0..app.jobs.len() {
+        let y = inner.y + index as u16 * row_h;
+        if y + 1 >= inner.y + inner.height {
+            break;
+        }
+        let selected = index == app.job_selected;
+        let job = app.jobs[index].clone();
+        let height = row_h.min(inner.y + inner.height - y);
+        app.hits.queue.push(Rect {
+            x: inner.x,
+            y,
+            width: inner.width,
+            height,
+        });
+        draw_queue_row(
+            frame,
+            Rect {
+                x: inner.x,
+                y,
+                width: inner.width,
+                height,
+            },
+            &job,
+            selected,
+        );
+    }
+}
+
+fn draw_queue_row(frame: &mut Frame<'_>, area: Rect, job: &Value, selected: bool) {
+    let status = job["status"].as_str().unwrap_or("?");
+    let (icon, color) = status_icon(status);
+    let title = job["title"].as_str().unwrap_or("?");
+    let fraction = job["progress"].as_f64().unwrap_or(0.0);
+
+    let prefix = if selected { "▌" } else { " " };
+    let row_bg = if selected {
+        Style::default().bg(theme::SELECT_BG)
+    } else {
+        Style::default()
+    };
+
+    let title_line = Line::from(vec![
+        Span::styled(prefix, Style::default().fg(theme::ACCENT)),
+        Span::styled(format!(" {icon} "), Style::default().fg(color)),
+        Span::styled(
+            title.to_string(),
+            Style::default()
+                .fg(theme::TEXT)
+                .add_modifier(Modifier::BOLD),
+        ),
+        Span::styled(
+            format!("  ·  {}", status_label(status)),
+            Style::default().fg(color),
+        ),
+    ]);
+    frame.render_widget(
+        Paragraph::new(title_line).style(row_bg),
+        Rect {
+            x: area.x,
+            y: area.y,
+            width: area.width,
+            height: 1,
+        },
+    );
+
+    if area.height >= 2 {
+        let bar_width = area.width.saturating_sub(16);
+        let [bar_area, pct_area] =
+            Layout::horizontal([Constraint::Length(bar_width), Constraint::Min(6)]).areas(Rect {
+                x: area.x,
+                y: area.y + 1,
+                width: area.width,
+                height: 1,
+            });
+        frame.render_widget(
+            Gauge::default()
+                .ratio(fraction.clamp(0.0, 1.0))
+                .gauge_style(Style::default().fg(color).bg(theme::TRACK))
+                .label(""),
+            bar_area,
+        );
+        frame.render_widget(
+            Paragraph::new(Line::from(Span::styled(
+                format!("{:>3.0}%", fraction * 100.0),
+                Style::default().fg(theme::MUTED),
+            ))),
+            pct_area,
+        );
+    }
+}
+
+fn status_icon(status: &str) -> (&'static str, ratatui::style::Color) {
+    match status {
+        "completed" => ("✓", theme::GREEN),
+        "failed" => ("✗", ratatui::style::Color::Rgb(239, 68, 68)),
+        "paused" | "interrupted" => ("❚❚", theme::MUTED),
+        "downloading" | "resolving" => ("▶", theme::ACCENT),
+        _ => ("○", theme::MUTED),
+    }
+}
+
+fn status_label(status: &str) -> &'static str {
+    match status {
+        "completed" => "Завершено",
+        "failed" => "Ошибка",
+        "paused" => "Пауза",
+        "interrupted" => "Прервано",
+        "downloading" => "Загрузка",
+        "resolving" => "Resolve",
+        "ready" => "Готово",
+        "pending" => "Ожидание",
+        "cancelled" => "Отменено",
+        _ => "—",
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Постер, футер, помощь, утилиты
+// ---------------------------------------------------------------------------
+
+fn draw_poster(frame: &mut Frame<'_>, area: Rect, app: &mut App) {
+    if area.width == 0 || area.height == 0 {
         return;
     }
     if let Some(protocol) = app.poster.as_mut() {
-        frame.render_stateful_widget(StatefulImage::new(), inner, protocol);
+        frame.render_stateful_widget(StatefulImage::new(), area, protocol);
         return;
     }
     let text = if let Some(error) = &app.poster_error {
-        format!("нет изображения: {error}")
+        format!("нет постера: {error}")
     } else if app.poster_requested.is_some() {
         "загрузка постера…".to_string()
     } else {
@@ -297,378 +1065,85 @@ fn draw_poster(frame: &mut Frame<'_>, area: Rect, app: &mut App) {
     frame.render_widget(
         Paragraph::new(text)
             .wrap(Wrap { trim: true })
-            .style(Style::default().fg(Color::DarkGray)),
-        inner,
-    );
-}
-
-fn result_line(item: &Value) -> Line<'static> {
-    let title = item["title"].as_str().unwrap_or("?");
-    let mut line = title.to_string();
-    if let Some(year) = item["year"].as_u64() {
-        line.push_str(&format!(" ({year})"));
-    }
-    if let Some(category) = item["category"].as_str() {
-        line.push_str(&format!(" · {}", category_label(category)));
-    }
-    if let Some(rating) = item["rating"].as_f64() {
-        line.push_str(&format!(" · {rating:.1}"));
-    }
-    Line::from(line)
-}
-
-fn draw_title(frame: &mut Frame<'_>, area: Rect, app: &mut App, mode: LayoutMode) {
-    let Some(title) = app.title.as_ref() else {
-        frame.render_widget(
-            Paragraph::new("карточка не загружена").block(Block::bordered().title(" Тайтл ")),
-            area,
-        );
-        return;
-    };
-
-    // Извлекаем все данные из title в owned переменные, чтобы immutable borrow
-    // закончился перед mutable borrow app в draw_poster.
-    let poster_url = title["poster_url"].as_str().map(str::to_string);
-    let poster_width = if app.picker.is_some() && poster_url.is_some() {
-        match mode {
-            LayoutMode::Full => 24,
-            LayoutMode::Compact => 16,
-            LayoutMode::Minimal => 0,
-        }
-    } else {
-        0
-    };
-    let [poster_area, right_area] =
-        Layout::horizontal([Constraint::Length(poster_width), Constraint::Min(10)]).areas(area);
-
-    // Правая колонка: заголовок, описание, озвучки, диапазон серий, кнопка скачать.
-    let (head_h, voices_h, bottom_min) = match mode {
-        LayoutMode::Full => (6, 6, 4),
-        LayoutMode::Compact => (5, 4, 3),
-        LayoutMode::Minimal => (4, 3, 2),
-    };
-    let [head_area, voices_area, bottom_area] = Layout::vertical([
-        Constraint::Length(head_h),
-        Constraint::Length(voices_h),
-        Constraint::Min(bottom_min),
-    ])
-    .areas(right_area);
-
-    let title_text = title["title"].as_str().unwrap_or("?").to_string();
-    let kind = kind_label(title["kind"].as_str());
-    let url = title["url"].as_str().unwrap_or("?").to_string();
-    let description: Option<String> = title["description"].as_str().map(str::to_string);
-
-    let mut lines = vec![
-        Line::from(Span::styled(
-            title_text,
-            Style::default()
-                .fg(Color::Cyan)
-                .add_modifier(Modifier::BOLD),
-        )),
-        Line::from(title_with_year(title)),
-        Line::from(format!("{} · {}", kind, url)),
-    ];
-    lines.push(Line::from(""));
-    if let Some(desc) = description {
-        if !desc.is_empty() {
-            lines.push(Line::from(desc));
-        }
-    }
-    frame.render_widget(
-        Paragraph::new(Text::from(lines))
-            .wrap(Wrap { trim: true })
-            .block(Block::bordered().title(" Карточка ")),
-        head_area,
-    );
-
-    // Озвучки.
-    let voices: Vec<String> = title["voices"]
-        .as_array()
-        .map(|voices| {
-            voices
-                .iter()
-                .map(|voice| {
-                    let mut line = voice["name"].as_str().unwrap_or("?").to_string();
-                    if voice["is_default"].as_bool() == Some(true) {
-                        line.push_str(" (по умолчанию)");
-                    }
-                    line
-                })
-                .collect()
-        })
-        .unwrap_or_default();
-    let voice_count = voices.len();
-    let items: Vec<ListItem<'_>> = if voices.is_empty() {
-        vec![ListItem::new("нет озвучек")]
-    } else {
-        voices.into_iter().map(ListItem::new).collect()
-    };
-    let mut state = ListState::default();
-    if voice_count > 0 {
-        state.select(Some(app.voice_selected.min(voice_count - 1)));
-    }
-    frame.render_stateful_widget(
-        List::new(items)
-            .block(Block::bordered().title(" Озвучки "))
-            .highlight_style(Style::default().add_modifier(Modifier::REVERSED))
-            .highlight_symbol("> "),
-        voices_area,
-        &mut state,
-    );
-
-    // Нижняя часть: сезоны + кнопка скачать.
-    let mut bottom_lines = vec![];
-    if !title["seasons"]
-        .as_array()
-        .map(Vec::is_empty)
-        .unwrap_or(true)
-    {
-        bottom_lines.push(Line::from(""));
-        for season in title["seasons"].as_array().into_iter().flatten() {
-            let number = season["number"].as_u64().unwrap_or(0);
-            let episodes = season["episodes"].as_array().map(Vec::len).unwrap_or(0);
-            bottom_lines.push(Line::from(format!("сезон {number}: {episodes} серий")));
-        }
-    }
-    bottom_lines.push(Line::from(""));
-    bottom_lines.push(Line::from(
-        "Enter — скачать с выбранной озвучкой · Esc — назад",
-    ));
-    frame.render_widget(
-        Paragraph::new(Text::from(bottom_lines))
-            .wrap(Wrap { trim: true })
-            .block(Block::bordered().title(" Серии · действие ")),
-        bottom_area,
-    );
-
-    // Постер отрисовываем последним, когда все immutable borrow’ы title уже
-    // завершены и app можно borrowing mutably.
-    if poster_width > 0 {
-        if let Some(url) = poster_url {
-            app.poster_url = Some(url);
-            draw_poster(frame, poster_area, app);
-        }
-    }
-}
-
-fn draw_queue(frame: &mut Frame<'_>, area: Rect, app: &App, mode: LayoutMode) {
-    let details_h = match mode {
-        LayoutMode::Full => 6,
-        LayoutMode::Compact => 5,
-        LayoutMode::Minimal => 4,
-    };
-    let [list_area, details] =
-        Layout::vertical([Constraint::Min(6), Constraint::Length(details_h)]).areas(area);
-
-    if app.jobs.is_empty() {
-        frame.render_widget(
-            Paragraph::new(Line::from(Span::styled(
-                "очередь пуста",
-                Style::default().fg(Color::DarkGray),
-            )))
-            .block(Block::bordered().title(" Очередь ")),
-            list_area,
-        );
-        return;
-    }
-
-    // Каждая задача — своя горизонтальная полоса: инфо + прогресс-бар.
-    let n = app.jobs.len();
-    let row_height = list_area.height.saturating_sub(2) / n as u16;
-    let mut y = list_area.top() + 1;
-    for (i, job) in app.jobs.iter().enumerate() {
-        let selected = i == app.job_selected;
-        let row_area = Rect {
-            x: list_area.left(),
-            y,
-            width: list_area.width,
-            height: row_height.max(1),
-        };
-        draw_job_row(frame, row_area, job, selected, i);
-        y = y.saturating_add(row_height);
-    }
-
-    let details_text = app
-        .jobs
-        .get(app.job_selected)
-        .map(|job| {
-            let mut lines = vec![
-                Line::from(format!(
-                    "id: {} · статус: {}",
-                    job["id"].as_str().unwrap_or("?"),
-                    job["status"].as_str().unwrap_or("?")
-                )),
-                Line::from(format!(
-                    "{} · {} · {}",
-                    title_with_year(job),
-                    kind_label(job["kind"].as_str()),
-                    job["quality"].as_str().unwrap_or("?")
-                )),
-            ];
-            if let Some(error) = job["error"].as_object() {
-                lines.push(Line::from(format!(
-                    "ошибка: {} — {}",
-                    error["code"].as_str().unwrap_or("?"),
-                    error["message"].as_str().unwrap_or("?")
-                )));
-            }
-            Text::from(lines)
-        })
-        .unwrap_or_else(|| Text::from("Space — pause/resume, c — cancel, r — retry"));
-    frame.render_widget(
-        Paragraph::new(details_text)
-            .wrap(Wrap { trim: true })
-            .block(Block::bordered().title(" Детали ")),
-        details,
-    );
-}
-
-fn draw_job_row(frame: &mut Frame<'_>, area: Rect, job: &Value, selected: bool, index: usize) {
-    let status = job["status"].as_str().unwrap_or("?");
-    let title = title_with_year(job);
-    let quality = job["quality"].as_str().unwrap_or("?");
-    let progress_pct = format_progress_pct(&job["progress"]);
-    let progress_bar = format_progress_bar(&job["progress"]);
-    let priority = match job["priority"].as_i64() {
-        Some(2) => "high",
-        Some(0) => "low",
-        _ => "normal",
-    };
-
-    let text = format!("[{status}] {title} [{quality}] {priority} — {progress_pct}",);
-    // Разбиваем строку задачи на инфо (верх) и прогресс-бар (низ).
-    let [info_area, bar_area] =
-        Layout::vertical([Constraint::Length(1), Constraint::Length(1)]).areas(area);
-
-    let main_style = if selected {
-        Style::default().bg(Color::Blue).fg(Color::White)
-    } else {
-        Style::default()
-    };
-    frame.render_widget(
-        Paragraph::new(Line::from(Span::styled(text, main_style)))
-            .block(Block::bordered().title(format!(" Задача {index} "))),
-        info_area,
-    );
-    // Прогресс-бар отдельной строкой под основной.
-    let bar_text = format!(" {} {}", progress_bar, progress_pct);
-    frame.render_widget(
-        Paragraph::new(Line::from(Span::styled(
-            bar_text,
-            Style::default().fg(Color::Cyan),
-        )))
-        .block(Block::new()),
-        bar_area,
-    );
-}
-
-/// Процент прогресса (целое число).
-fn format_progress_pct(progress: &Value) -> String {
-    let downloaded = progress["downloaded_bytes"].as_u64().unwrap_or(0);
-    match progress["total_bytes"].as_u64() {
-        Some(total) if total > 0 => format!("{:.0}%", downloaded as f64 / total as f64 * 100.0),
-        _ => "—".to_string(),
-    }
-}
-
-/// Текстовый прогресс-бар (█▓▒░).
-fn format_progress_bar(progress: &Value) -> String {
-    let downloaded = progress["downloaded_bytes"].as_u64().unwrap_or(0);
-    let total = progress["total_bytes"].as_u64().unwrap_or(0);
-    if total == 0 {
-        return "░░░░░░░░░░".to_string();
-    }
-    let filled = (downloaded as f64 / total as f64 * 10.0).round() as usize;
-    let mut bar = String::new();
-    for i in 0..10 {
-        if i < filled {
-            bar.push('█');
-        } else {
-            bar.push('░');
-        }
-    }
-    bar
-}
-
-fn draw_footer(frame: &mut Frame<'_>, area: Rect, app: &App, mode: LayoutMode) {
-    let hint = if app.input_mode {
-        "Enter — искать · Esc — отмена · Ctrl-C — выход"
-    } else {
-        match mode {
-            LayoutMode::Full => match app.screen {
-                Screen::Search => {
-                    "/ — ввод · Enter — карточка · j/k — выбор · g — очередь · ? — помощь · q — выход"
-                }
-                Screen::Title => {
-                    "j/k — озвучка · Enter — скачать · Esc — назад · ? — помощь · q — выход"
-                }
-                Screen::Queue => {
-                    "j/k — выбор · Space — pause/resume · c — cancel · r — retry · / — поиск · ? — помощь · q — выход"
-                }
-            },
-            LayoutMode::Compact => match app.screen {
-                Screen::Search => {
-                    "/ — ввод · Enter — карточка · j/k — выбор · g — очередь · q — выход"
-                }
-                Screen::Title => "j/k — озвучка · Enter — скачать · Esc — назад · q — выход",
-                Screen::Queue => {
-                    "j/k — выбор · Space — pause/resume · c — отмена · r — повтор · q — выход"
-                }
-            },
-            LayoutMode::Minimal => match app.screen {
-                Screen::Search => "/ — поиск · Enter — карточка · j/k — выбор · q — выход",
-                Screen::Title => "j/k — озвучка · Enter — скачать · Esc — назад · q — выход",
-                Screen::Queue => "j/k — выбор · Space — пауза/восст. · c — отмена · q — выход",
-            },
-        }
-    };
-    let status = if app.status.is_empty() {
-        hint
-    } else {
-        &app.status
-    };
-    frame.render_widget(
-        Paragraph::new(Line::from(Span::styled(
-            format!(" {status}"),
-            Style::default().fg(Color::DarkGray),
-        ))),
+            .style(Style::default().fg(theme::DIM)),
         area,
     );
 }
 
+fn draw_footer(frame: &mut Frame<'_>, area: Rect, app: &App, mode: LayoutMode) {
+    let status = if app.status.is_empty() {
+        None
+    } else {
+        Some(app.status.as_str())
+    };
+    let line = if app.input_mode {
+        key_hints(&[("Enter", "искать"), ("Esc", "отмена"), ("^C", "выход")])
+    } else if let Some(status) = status {
+        Line::from(Span::styled(
+            format!(" {status}"),
+            Style::default().fg(theme::MUTED),
+        ))
+    } else if mode == LayoutMode::Full {
+        key_hints(&[
+            ("↑↓", "Навигация"),
+            ("Enter", "Выбор"),
+            ("Space", "Пауза"),
+            ("c", "Отмена"),
+            ("r", "Повтор"),
+            ("/", "Поиск"),
+            ("?", "Помощь"),
+        ])
+    } else {
+        key_hints(&[("↑↓", "Навигация"), ("Enter", "Выбор"), ("Esc", "Выход")])
+    };
+    frame.render_widget(Paragraph::new(line), area);
+}
+
+fn key_hints(hints: &[(&str, &str)]) -> Line<'static> {
+    let mut spans = Vec::new();
+    for (index, (key, label)) in hints.iter().enumerate() {
+        if index > 0 {
+            spans.push(Span::styled("   ", Style::default().fg(theme::DIM)));
+        }
+        spans.push(Span::styled(
+            format!("[{key}]"),
+            Style::default()
+                .fg(theme::ACCENT)
+                .add_modifier(Modifier::BOLD),
+        ));
+        spans.push(Span::styled(
+            format!(" {label}"),
+            Style::default().fg(theme::MUTED),
+        ));
+    }
+    Line::from(spans)
+}
+
 fn draw_help(frame: &mut Frame<'_>, area: Rect) {
-    let popup = centered(area, 70, 60);
+    let popup = centered(area, 60, 60);
     frame.render_widget(Clear, popup);
     let help = Text::from(vec![
-        Line::from(Span::styled(
-            "Rezka — помощь",
-            Style::default()
-                .fg(Color::Cyan)
-                .add_modifier(Modifier::BOLD),
-        )),
+        theme::heading("Rezka — помощь"),
         Line::from(""),
         Line::from("/        поиск"),
         Line::from("Enter    открыть карточку / скачать"),
-        Line::from("j/k      перемещение по списку"),
-        Line::from("g        очередь"),
-        Line::from("Space    pause/resume выбранной задачи"),
+        Line::from("j/k ↑↓   перемещение"),
+        Line::from("Space    пауза / возобновить"),
         Line::from("c        отменить задачу"),
-        Line::from("r        повторить failed-задачу"),
-        Line::from("+/-      приоритет задачи (low/normal/high)"),
+        Line::from("r        повторить"),
+        Line::from("+/-      приоритет"),
         Line::from("Esc      назад"),
-        Line::from("?        закрыть помощь"),
-        Line::from("q        выход (демон продолжает работать)"),
+        Line::from("q        выход"),
         Line::from(""),
         Line::from(Span::styled(
             "любая клавиша — закрыть",
-            Style::default().fg(Color::DarkGray),
+            Style::default().fg(theme::MUTED),
         )),
     ]);
     frame.render_widget(
         Paragraph::new(help)
             .wrap(Wrap { trim: true })
-            .block(Block::bordered().title(" Помощь ")),
+            .block(theme::panel(" Помощь ")),
         popup,
     );
 }
@@ -689,28 +1164,120 @@ fn centered(area: Rect, percent_x: u16, percent_y: u16) -> Rect {
     popup
 }
 
-fn title_with_year(value: &Value) -> String {
-    let title = value["title"].as_str().unwrap_or("?");
-    match value["year"].as_u64() {
-        Some(year) => format!("{title} ({year})"),
-        None => title.to_string(),
+fn format_bytes(bytes: u64) -> String {
+    const MB: f64 = 1024.0 * 1024.0;
+    const GB: f64 = MB * 1024.0;
+    let value = bytes as f64;
+    if value >= GB {
+        format!("{:.1} ГБ", value / GB)
+    } else {
+        format!("{:.0} МБ", value / MB)
     }
 }
 
-fn category_label(category: &str) -> &'static str {
-    match category {
-        "film" => "фильм",
-        "series" => "сериал",
-        "cartoon" => "мультфильм",
-        "anime" => "аниме",
-        _ => "неизвестно",
+/// Переносит текст по словам под заданную ширину.
+fn wrap_text(text: &str, width: usize) -> Vec<String> {
+    if width == 0 {
+        return vec![text.to_string()];
     }
+    let mut lines = Vec::new();
+    let mut current = String::new();
+    for word in text.split_whitespace() {
+        if current.is_empty() {
+            current.push_str(word);
+        } else if current.len() + 1 + word.len() <= width {
+            current.push(' ');
+            current.push_str(word);
+        } else {
+            lines.push(std::mem::take(&mut current));
+            current.push_str(word);
+        }
+    }
+    if !current.is_empty() {
+        lines.push(current);
+    }
+    lines
 }
 
-fn kind_label(kind: Option<&str>) -> &'static str {
-    match kind {
-        Some("movie") => "фильм",
-        Some("series") => "сериал",
-        _ => "неизвестно",
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ratatui::Terminal;
+    use ratatui::backend::TestBackend;
+    use serde_json::json;
+
+    fn sample_app() -> App {
+        let mut app = App::new(None);
+        app.online = true;
+        app.updated = "16:42".into();
+        app.screen = crate::Screen::Title;
+        app.title = Some(json!({
+            "title": "Одни из нас",
+            "original_title": "The Last of Us",
+            "year": 2023,
+            "rating": 8.8,
+            "description": "Действие разворачивается через двадцать лет после пандемии.",
+            "genres": ["Драма", "Триллер"],
+            "voices": [
+                { "id": "1", "name": "Русский (LostFilm)", "is_default": true },
+                { "id": "2", "name": "Оригинал (EN)", "is_default": false }
+            ],
+            "seasons": []
+        }));
+        app.jobs = vec![json!({
+            "id": "job-1",
+            "title": "Одни из нас",
+            "status": "downloading",
+            "progress": 0.72,
+        })];
+        app
+    }
+
+    fn buffer_text(app: &mut App, width: u16, height: u16) -> String {
+        let backend = TestBackend::new(width, height);
+        let mut terminal = Terminal::new(backend).unwrap();
+        terminal.draw(|frame| draw(frame, app)).unwrap();
+        terminal
+            .backend()
+            .buffer()
+            .content()
+            .iter()
+            .map(|cell| cell.symbol())
+            .collect()
+    }
+
+    #[test]
+    fn full_layout_renders_key_sections() {
+        let mut app = sample_app();
+        let text = buffer_text(&mut app, 140, 45);
+        assert!(text.contains("Rezka"), "логотип");
+        assert!(text.contains("Выбор качества"), "панель качества");
+        assert!(text.contains("Озвучка"), "панель озвучки");
+        assert!(text.contains("Очередь загрузок"), "очередь");
+        assert!(text.contains("Одни из нас"), "название тайтла");
+        assert!(text.contains("Онлайн"), "статус демона");
+    }
+
+    #[test]
+    fn narrow_layout_renders_without_sidebar() {
+        let mut app = sample_app();
+        let text = buffer_text(&mut app, 70, 40);
+        assert!(text.contains("Выбор качества"));
+        assert!(text.contains("Очередь загрузок"));
+        assert!(!text.contains("Диагностика"), "в узком режиме нет сайдбара");
+    }
+
+    #[test]
+    fn hit_test_matches_rect() {
+        let rect = Rect {
+            x: 2,
+            y: 3,
+            width: 4,
+            height: 2,
+        };
+        assert!(crate::hit(&rect, 2, 3));
+        assert!(crate::hit(&rect, 5, 4));
+        assert!(!crate::hit(&rect, 6, 3));
+        assert!(!crate::hit(&rect, 2, 5));
     }
 }
