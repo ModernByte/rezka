@@ -113,6 +113,41 @@ pub(crate) enum Focus {
     Content,
 }
 
+/// Блок карточки тайтла, на котором находится фокус.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum TitleBlock {
+    /// Выбор качества.
+    Quality,
+    /// Выбор озвучки.
+    Voice,
+    /// Чекбоксы субтитров.
+    Subtitles,
+    /// Кнопка «Добавить загрузку».
+    AddButton,
+}
+
+impl TitleBlock {
+    /// Все блоки в порядке обхода.
+    pub(crate) fn all() -> [TitleBlock; 4] {
+        [
+            TitleBlock::Quality,
+            TitleBlock::Voice,
+            TitleBlock::Subtitles,
+            TitleBlock::AddButton,
+        ]
+    }
+
+    /// Позиция блока в списке.
+    fn index(self) -> usize {
+        match self {
+            TitleBlock::Quality => 0,
+            TitleBlock::Voice => 1,
+            TitleBlock::Subtitles => 2,
+            TitleBlock::AddButton => 3,
+        }
+    }
+}
+
 /// Пункт боковой навигации.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum SidebarItem {
@@ -177,7 +212,11 @@ pub(crate) struct HitAreas {
     pub(crate) sidebar: Vec<Rect>,
     pub(crate) results: Vec<Rect>,
     pub(crate) quality: Vec<Rect>,
+    /// Смещение первого видимого качества (для прокрутки списка).
+    pub(crate) quality_offset: usize,
     pub(crate) voices: Vec<Rect>,
+    /// Смещение первой видимой озвучки.
+    pub(crate) voice_offset: usize,
     pub(crate) subtitles: Vec<Rect>,
     pub(crate) add_button: Option<Rect>,
     pub(crate) queue: Vec<Rect>,
@@ -189,6 +228,10 @@ pub(crate) struct App {
     pub(crate) screen: Screen,
     /// Куда направлен фокус ввода.
     pub(crate) focus: Focus,
+    /// Блок карточки в фокусе (экран Title).
+    pub(crate) title_block: TitleBlock,
+    /// Выбранный чекбокс субтитров (0 — RU, 1 — EN).
+    pub(crate) subtitle_selected: usize,
     /// Выбранный пункт боковой навигации.
     pub(crate) sidebar_selected: usize,
     /// Режим ввода текста (поиск).
@@ -252,6 +295,8 @@ impl App {
         Self {
             screen: Screen::Search,
             focus: Focus::Content,
+            title_block: TitleBlock::Quality,
+            subtitle_selected: 0,
             sidebar_selected: 0,
             input_mode: false,
             query: String::new(),
@@ -365,7 +410,17 @@ impl App {
                     .unwrap_or(0);
                 self.title = Some(title);
                 self.screen = Screen::Title;
-                self.status = "Enter — скачать с выбранной озвучкой".to_string();
+                self.focus = Focus::Content;
+                self.title_block = TitleBlock::Quality;
+                self.quality_selected = 0;
+                self.subtitle_selected = 0;
+                self.status = format!(
+                    "{} — Tab: блоки · ↑↓: выбор · Space: чекбокс · Enter: скачать",
+                    self.title
+                        .as_ref()
+                        .and_then(|title| title["title"].as_str())
+                        .unwrap_or("карточка")
+                );
                 self.daemon_error = None;
             }
             Err(error) => {
@@ -742,12 +797,37 @@ fn handle_key(key: KeyEvent, app: &mut App, tx: &mpsc::UnboundedSender<Msg>, soc
         handle_input_key(key, app, tx, socket);
         return;
     }
-    // Tab переключает фокус между боковой навигацией и центральной областью.
-    if key.code == KeyCode::Tab {
-        app.focus = match app.focus {
-            Focus::Sidebar => Focus::Content,
-            Focus::Content => Focus::Sidebar,
-        };
+    // Tab/Shift+Tab: на карточке — обход блоков, иначе — sidebar ↔ контент.
+    if key.code == KeyCode::Tab || key.code == KeyCode::BackTab {
+        let back = key.code == KeyCode::BackTab || key.modifiers.contains(KeyModifiers::SHIFT);
+        if app.focus == Focus::Sidebar {
+            app.focus = Focus::Content;
+            if app.screen == Screen::Title {
+                app.title_block = if back {
+                    TitleBlock::AddButton
+                } else {
+                    TitleBlock::Quality
+                };
+            }
+            return;
+        }
+        if app.screen == Screen::Title {
+            let blocks = TitleBlock::all();
+            let position = app.title_block.index();
+            if back {
+                if position == 0 {
+                    app.focus = Focus::Sidebar;
+                } else {
+                    app.title_block = blocks[position - 1];
+                }
+            } else if position + 1 == blocks.len() {
+                app.focus = Focus::Sidebar;
+            } else {
+                app.title_block = blocks[position + 1];
+            }
+            return;
+        }
+        app.focus = Focus::Sidebar;
         return;
     }
     match app.focus {
@@ -858,20 +938,27 @@ fn handle_click(
 
     for (index, rect) in hits.quality.iter().enumerate() {
         if hit(rect, column, row) {
-            app.quality_selected = index;
+            app.focus = Focus::Content;
+            app.title_block = TitleBlock::Quality;
+            app.quality_selected = hits.quality_offset + index;
             return;
         }
     }
 
     for (index, rect) in hits.voices.iter().enumerate() {
         if hit(rect, column, row) {
-            app.voice_selected = index;
+            app.focus = Focus::Content;
+            app.title_block = TitleBlock::Voice;
+            app.voice_selected = hits.voice_offset + index;
             return;
         }
     }
 
     for (index, rect) in hits.subtitles.iter().enumerate() {
         if hit(rect, column, row) {
+            app.focus = Focus::Content;
+            app.title_block = TitleBlock::Subtitles;
+            app.subtitle_selected = index;
             match index {
                 0 => app.subtitles_ru = !app.subtitles_ru,
                 1 => app.subtitles_en = !app.subtitles_en,
@@ -884,6 +971,8 @@ fn handle_click(
     if let Some(rect) = hits.add_button
         && hit(&rect, column, row)
     {
+        app.focus = Focus::Content;
+        app.title_block = TitleBlock::AddButton;
         add_job(app, tx, socket);
         return;
     }
@@ -911,10 +1000,14 @@ fn scroll(app: &mut App, delta: isize, column: u16, row: u16) {
         return;
     }
     if app.hits.quality.iter().any(|rect| hit(rect, column, row)) {
+        app.focus = Focus::Content;
+        app.title_block = TitleBlock::Quality;
         app.quality_selected = clamp_move(app.quality_selected, delta, quality_count(app));
         return;
     }
     if app.hits.voices.iter().any(|rect| hit(rect, column, row)) {
+        app.focus = Focus::Content;
+        app.title_block = TitleBlock::Voice;
         app.voice_selected = clamp_move(app.voice_selected, delta, voice_count(app));
         return;
     }
@@ -1017,25 +1110,61 @@ fn open_title(app: &mut App, tx: &mpsc::UnboundedSender<Msg>, socket: &Path) {
 }
 
 fn handle_title_key(key: KeyEvent, app: &mut App, tx: &mpsc::UnboundedSender<Msg>, socket: &Path) {
-    let voices = app
-        .title
-        .as_ref()
-        .and_then(|title| title["voices"].as_array())
-        .map(Vec::len)
-        .unwrap_or(0);
+    let voices = voice_count(app);
+    let qualities = quality_count(app);
     match key.code {
         KeyCode::Char('q') => app.quit = true,
         KeyCode::Char('?') => app.help = true,
-        KeyCode::Esc => app.screen = Screen::Search,
-        KeyCode::Char('j') | KeyCode::Down => {
-            app.voice_selected = clamp_move(app.voice_selected, 1, voices);
+        KeyCode::Esc => {
+            app.screen = Screen::Search;
+            app.focus = Focus::Content;
         }
-        KeyCode::Char('k') | KeyCode::Up => {
-            app.voice_selected = clamp_move(app.voice_selected, -1, voices);
-        }
+        KeyCode::Left | KeyCode::Char('h') => cycle_title_block(app, -1),
+        KeyCode::Right | KeyCode::Char('l') => cycle_title_block(app, 1),
+        KeyCode::Char('j') | KeyCode::Down => match app.title_block {
+            TitleBlock::Quality => {
+                app.quality_selected = clamp_move(app.quality_selected, 1, qualities);
+            }
+            TitleBlock::Voice => {
+                app.voice_selected = clamp_move(app.voice_selected, 1, voices);
+            }
+            TitleBlock::Subtitles => {
+                app.subtitle_selected = clamp_move(app.subtitle_selected, 1, 2);
+            }
+            TitleBlock::AddButton => {}
+        },
+        KeyCode::Char('k') | KeyCode::Up => match app.title_block {
+            TitleBlock::Quality => {
+                app.quality_selected = clamp_move(app.quality_selected, -1, qualities);
+            }
+            TitleBlock::Voice => {
+                app.voice_selected = clamp_move(app.voice_selected, -1, voices);
+            }
+            TitleBlock::Subtitles => {
+                app.subtitle_selected = clamp_move(app.subtitle_selected, -1, 2);
+            }
+            TitleBlock::AddButton => {}
+        },
+        KeyCode::Char(' ') => match app.title_block {
+            TitleBlock::Subtitles => match app.subtitle_selected {
+                0 => app.subtitles_ru = !app.subtitles_ru,
+                _ => app.subtitles_en = !app.subtitles_en,
+            },
+            TitleBlock::AddButton => add_job(app, tx, socket),
+            _ => {}
+        },
         KeyCode::Enter | KeyCode::Char('a') => add_job(app, tx, socket),
         _ => {}
     }
+}
+
+/// Переключает блок карточки по кругу (без ухода в sidebar).
+fn cycle_title_block(app: &mut App, delta: i32) {
+    let blocks = TitleBlock::all();
+    let position = app.title_block.index() as i32;
+    let next = (position + delta).rem_euclid(blocks.len() as i32) as usize;
+    app.title_block = blocks[next];
+    app.focus = Focus::Content;
 }
 
 fn add_job(app: &mut App, tx: &mpsc::UnboundedSender<Msg>, socket: &Path) {
@@ -1324,6 +1453,64 @@ mod tests {
         })));
         assert_eq!(app.screen, Screen::Title);
         assert_eq!(app.voice_selected, 1);
+    }
+
+    #[test]
+    fn tab_cycles_title_blocks_and_returns_to_sidebar() {
+        let mut app = App::new(None);
+        app.apply_title(Ok(json!({
+            "title": {
+                "url": "https://rezka.ag/films/x",
+                "title": "Матрица",
+                "voices": [{ "id": "1", "name": "A", "is_default": true }]
+            }
+        })));
+        let (tx, _rx) = mpsc::unbounded_channel();
+        let socket = Path::new("/tmp/rezka-test.sock");
+
+        let press = |code| KeyEvent::new(code, KeyModifiers::NONE);
+        assert_eq!(app.title_block, TitleBlock::Quality);
+        handle_key(press(KeyCode::Tab), &mut app, &tx, socket);
+        assert_eq!(app.title_block, TitleBlock::Voice);
+        handle_key(press(KeyCode::Tab), &mut app, &tx, socket);
+        assert_eq!(app.title_block, TitleBlock::Subtitles);
+        handle_key(press(KeyCode::Tab), &mut app, &tx, socket);
+        assert_eq!(app.title_block, TitleBlock::AddButton);
+        handle_key(press(KeyCode::Tab), &mut app, &tx, socket);
+        assert_eq!(app.focus, Focus::Sidebar);
+
+        handle_key(press(KeyCode::BackTab), &mut app, &tx, socket);
+        assert_eq!(app.focus, Focus::Content);
+        assert_eq!(app.title_block, TitleBlock::AddButton);
+        handle_key(press(KeyCode::BackTab), &mut app, &tx, socket);
+        assert_eq!(app.title_block, TitleBlock::Subtitles);
+    }
+
+    #[test]
+    fn vertical_keys_stay_inside_focused_block() {
+        let mut app = App::new(None);
+        app.apply_title(Ok(json!({
+            "title": {
+                "url": "https://rezka.ag/films/x",
+                "title": "Матрица",
+                "qualities": [
+                    { "label": "1080p", "size_bytes": 100 },
+                    { "label": "720p", "size_bytes": 50 }
+                ],
+                "voices": [
+                    { "id": "1", "name": "A", "is_default": true },
+                    { "id": "2", "name": "B", "is_default": false }
+                ]
+            }
+        })));
+        let (tx, _rx) = mpsc::unbounded_channel();
+        let socket = Path::new("/tmp/rezka-test.sock");
+        let press = |code| KeyEvent::new(code, KeyModifiers::NONE);
+
+        app.title_block = TitleBlock::Voice;
+        handle_key(press(KeyCode::Down), &mut app, &tx, socket);
+        assert_eq!(app.voice_selected, 1);
+        assert_eq!(app.quality_selected, 0, "качество не двигается");
     }
 
     #[test]

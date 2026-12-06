@@ -45,6 +45,24 @@ pub fn panel(title: impl Into<Line<'static>>) -> Block<'static> {
         .style(Style::default().bg(PANEL_BG))
 }
 
+/// Панель с индикатором фокуса: рамка и заголовок подсвечиваются акцентом.
+pub fn panel_focused(title: impl Into<String>, focused: bool) -> Block<'static> {
+    let title = title.into();
+    let (border, title_style) = if focused {
+        (
+            ACCENT,
+            Style::default().fg(ACCENT).add_modifier(Modifier::BOLD),
+        )
+    } else {
+        (BORDER, Style::default().fg(TEXT))
+    };
+    Block::bordered()
+        .border_type(BorderType::Rounded)
+        .border_style(Style::default().fg(border))
+        .title(Line::from(ratatui::text::Span::styled(title, title_style)))
+        .style(Style::default().bg(PANEL_BG))
+}
+
 /// Радио-индикатор (Nerd Font, моноширинный).
 pub fn radio(selected: bool) -> &'static str {
     if selected { "\u{f192}" } else { "\u{f10c}" }
