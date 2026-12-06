@@ -108,6 +108,14 @@ cache_ttl_secs = 300
 headless_fallback = false   # запрещён: обход защит не реализуется
 ```
 
+## Реализация (v0.27)
+
+- `per_host_limit` реализован в `rezka-net::HttpClient`: на каждый хост —
+  `tokio::sync::Semaphore`, слот удерживается до конца чтения тела
+  (`HttpStream` владеет permit). `MirrorResolver::with_options` передаёт
+  лимит из конфига резолвера; демон использует `resolver.per_host_limit`.
+- `max_concurrent_resolves` пока не подключён (FR-027).
+
 ## Реализация (v0.16)
 
 - `crates/rezka-net` — общий транспорт (`HttpClient`, `HttpError`,

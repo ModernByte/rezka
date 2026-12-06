@@ -3,6 +3,24 @@
 Формат основан на [Keep a Changelog](https://keepachangelog.com/ru/1.1.0/).
 Версионирование — [SemVer](https://semver.org/lang/ru/).
 
+## [0.27.0] - 2026-12-06
+
+### Added
+
+- **Per-host лимит** (FR-028): `HttpOptions::per_host_limit` — на каждый хост
+  отдельный `tokio::sync::Semaphore`; слот удерживается до конца чтения тела
+  (`HttpStream` владеет permit). `per_host_limit = 0` отвергается.
+- `MirrorResolver::with_options`: резолверы получают общие HTTP-настройки,
+  демон передаёт `resolver.per_host_limit`.
+- Загрузчик использует per-host лимит не меньше `max_concurrent_downloads`,
+  чтобы глобальный лимит не урезался молча.
+- `HttpOptions` реэкспортируется из `rezka-resolver`.
+
+### Changed
+
+- SPEC 004/005/012, roadmap, backlog (FR-028 → Done), `STATUS.md`.
+- Тесты: всего 248 (per-host сериализация и отказ `per_host_limit = 0`).
+
 ## [0.26.0] - 2026-12-06
 
 ### Added

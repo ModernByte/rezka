@@ -1,7 +1,10 @@
 //! HTTP-транспорт (GET/POST/HEAD) с безопасными настройками.
 
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 use url::Url;
 
 use crate::HttpError;
@@ -24,6 +27,8 @@ pub struct HttpOptions {
     pub max_redirects: usize,
     /// Максимальный размер тела ответа в байтах.
     pub max_body_bytes: usize,
+    /// Максимум одновременных запросов к одному хосту (≥ 1).
+    pub per_host_limit: usize,
 }
 
 impl Default for HttpOptions {
@@ -38,6 +43,7 @@ impl Default for HttpOptions {
             accept_language: "ru-RU,ru;q=0.9,en;q=0.5".into(),
             max_redirects: 5,
             max_body_bytes: DEFAULT_MAX_BODY_BYTES,
+            per_host_limit: 4,
         }
     }
 }
@@ -56,6 +62,8 @@ pub struct HeadInfo {
 /// Поток тела HTTP-ответа для скачивания.
 pub struct HttpStream {
     response: reqwest::Response,
+    /// Слот per-host лимита, удерживается до конца чтения тела.
+    _permit: OwnedSemaphorePermit,
 }
 
 impl HttpStream {
@@ -97,6 +105,8 @@ pub struct HttpClient {
     inner: reqwest::Client,
     accept_language: String,
     max_body_bytes: usize,
+    per_host_limit: usize,
+    hosts: Arc<Mutex<HashMap<String, Arc<tokio::sync::Semaphore>>>>,
 }
 
 impl HttpClient {
@@ -107,6 +117,9 @@ impl HttpClient {
 
     /// Клиент с явными настройками.
     pub fn with_options(options: HttpOptions) -> Result<Self, HttpError> {
+        if options.per_host_limit == 0 {
+            return Err(HttpError::Backend("per_host_limit должен быть ≥ 1".into()));
+        }
         // Редиректы проверяем сами: нельзя уехать с HTTPS на HTTP.
         let max_redirects = options.max_redirects;
         let redirect_policy = reqwest::redirect::Policy::custom(move |attempt| {
@@ -131,6 +144,8 @@ impl HttpClient {
             inner,
             accept_language: options.accept_language,
             max_body_bytes: options.max_body_bytes,
+            per_host_limit: options.per_host_limit,
+            hosts: Arc::new(Mutex::new(HashMap::new())),
         })
     }
 
@@ -140,9 +155,26 @@ impl HttpClient {
         Ok(String::from_utf8_lossy(&bytes).into_owned())
     }
 
+    /// Занимает слот per-host лимита для хоста URL.
+    async fn acquire_host(&self, url: &Url) -> Result<OwnedSemaphorePermit, HttpError> {
+        let host = url.host_str().unwrap_or_default().to_string();
+        let semaphore = {
+            let mut hosts = self.hosts.lock().unwrap_or_else(|err| err.into_inner());
+            hosts
+                .entry(host)
+                .or_insert_with(|| Arc::new(Semaphore::new(self.per_host_limit)))
+                .clone()
+        };
+        semaphore
+            .acquire_owned()
+            .await
+            .map_err(|_| HttpError::Backend("per-host лимит закрыт".into()))
+    }
+
     /// Загружает URL и возвращает тело как байты.
     pub async fn get_bytes(&self, url: &Url) -> Result<Vec<u8>, HttpError> {
         ensure_safe_url(url)?;
+        let _permit = self.acquire_host(url).await?;
 
         let response = self
             .inner
@@ -172,6 +204,7 @@ impl HttpClient {
         form: &[(&str, &str)],
     ) -> Result<serde_json::Value, HttpError> {
         ensure_safe_url(url)?;
+        let _permit = self.acquire_host(url).await?;
 
         let response = self
             .inner
@@ -213,6 +246,7 @@ impl HttpClient {
         if_range: Option<&str>,
     ) -> Result<HttpStream, HttpError> {
         ensure_safe_url(url)?;
+        let permit = self.acquire_host(url).await?;
 
         let mut request = self.inner.get(url.as_str()).header(
             reqwest::header::ACCEPT_LANGUAGE,
@@ -248,7 +282,10 @@ impl HttpClient {
             });
         }
 
-        Ok(HttpStream { response })
+        Ok(HttpStream {
+            response,
+            _permit: permit,
+        })
     }
 
     /// HEAD-запрос: размер и тип файла без скачивания тела.
@@ -570,5 +607,61 @@ mod tests {
             "<title>Проверяем, что вы не бот!</title>"
         ));
         assert!(!looks_like_challenge("<html><body>Матрица</body></html>"));
+    }
+
+    #[test]
+    fn zero_per_host_limit_is_rejected() {
+        let options = HttpOptions {
+            per_host_limit: 0,
+            ..HttpOptions::default()
+        };
+        assert!(matches!(
+            HttpClient::with_options(options),
+            Err(HttpError::Backend(_))
+        ));
+    }
+
+    #[tokio::test]
+    async fn per_host_limit_serializes_requests() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let current = Arc::new(AtomicUsize::new(0));
+        let max = Arc::new(AtomicUsize::new(0));
+        let server_current = Arc::clone(&current);
+        let server_max = Arc::clone(&max);
+        tokio::spawn(async move {
+            for _ in 0..2 {
+                let Ok((mut socket, _)) = listener.accept().await else {
+                    break;
+                };
+                let current = Arc::clone(&server_current);
+                let max = Arc::clone(&server_max);
+                tokio::spawn(async move {
+                    let now = current.fetch_add(1, Ordering::SeqCst) + 1;
+                    max.fetch_max(now, Ordering::SeqCst);
+                    let mut buf = [0u8; 4096];
+                    let _ = socket.read(&mut buf).await;
+                    tokio::time::sleep(Duration::from_millis(50)).await;
+                    let _ = socket
+                        .write_all(http_response("200 OK", "ok").as_bytes())
+                        .await;
+                    let _ = socket.shutdown().await;
+                    current.fetch_sub(1, Ordering::SeqCst);
+                });
+            }
+        });
+
+        let options = HttpOptions {
+            per_host_limit: 1,
+            ..HttpOptions::default()
+        };
+        let client = HttpClient::with_options(options).unwrap();
+        let url = Url::parse(&format!("http://{addr}/")).unwrap();
+        let (first, second) = tokio::join!(client.get_text(&url), client.get_text(&url));
+        assert_eq!(first.unwrap(), "ok");
+        assert_eq!(second.unwrap(), "ok");
+        assert_eq!(max.load(Ordering::SeqCst), 1);
     }
 }

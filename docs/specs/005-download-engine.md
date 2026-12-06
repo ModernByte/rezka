@@ -119,7 +119,9 @@ backend = "rust"              # rust | aria2
 - Тесты: 12 интеграционных на локальном HTTP-сервере (Range+If-Range, 200
   вместо 206, отсутствие метаданных, retry, 404, challenge, HTML вместо файла,
   диск, лимит параллелизма) + 2 unit.
-- Aria2 backend не реализован; per-host лимиты — следующий шаг.
+- Aria2 backend не реализован. Per-host лимит живёт в `rezka-net::HttpClient`;
+  для загрузчика он не ниже `max_concurrent_downloads`, чтобы не урезать
+  глобальный лимит молча.
 - Внутри задачи файлы качаются параллельно до
   `max_concurrent_episodes_per_series` (`buffer_unordered`), глобальный предел
   задаёт `LimitedDownloader`.
