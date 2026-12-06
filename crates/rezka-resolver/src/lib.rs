@@ -25,4 +25,5 @@ pub use parser::{StreamEntry, parse_streams, parse_title_page};
 pub use resolver::{
     DEFAULT_BASE_URL, DEFAULT_MIRRORS, MirrorResolver, Resolver, RezkaHttpResolver,
 };
+pub use rezka_net::HttpOptions;
 pub use types::{ResolveOpts, ResolvedFile, ResolvedTitle, ResolvedVoice, Selection};

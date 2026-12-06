@@ -209,9 +209,14 @@ pub struct MirrorResolver {
 impl MirrorResolver {
     /// Создаёт резолверы для списка базовых URL.
     pub fn new(base_urls: &[&str]) -> Result<Self, ResolveError> {
+        Self::with_options(base_urls, HttpOptions::default())
+    }
+
+    /// Создаёт резолверы с общими настройками HTTP (лимиты, таймауты).
+    pub fn with_options(base_urls: &[&str], options: HttpOptions) -> Result<Self, ResolveError> {
         let resolvers = base_urls
             .iter()
-            .map(|url| RezkaHttpResolver::new(url))
+            .map(|url| RezkaHttpResolver::with_options(url, options.clone()))
             .collect::<Result<Vec<_>, _>>()?;
         Self::from_resolvers(resolvers)
     }
