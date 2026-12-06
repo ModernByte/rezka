@@ -21,10 +21,13 @@ async fn main() -> ExitCode {
     let data_dir = cli.data_dir.unwrap_or_else(Config::data_dir);
 
     match cli.command.unwrap_or(Command::Tui) {
-        Command::Tui => {
-            rezka_tui::run();
-            ExitCode::from(exit_code::OK)
-        }
+        Command::Tui => match rezka_tui::run(socket.clone()).await {
+            Ok(()) => ExitCode::from(exit_code::OK),
+            Err(err) => {
+                eprintln!("rezka: {err}");
+                ExitCode::from(exit_code::ERROR)
+            }
+        },
         Command::Daemon { .. } => {
             run_daemon(DaemonOptions {
                 config_path,
