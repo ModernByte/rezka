@@ -13,7 +13,8 @@ use rezka_core::Priority;
 /// v4: аддитивные `progress.skipped_files` и статус артефакта `skipped`.
 /// v5: команда `subscribe` — поток событий в том же соединении.
 /// v6: команда `set_priority` и событие `job.priority`.
-pub const PROTOCOL_VERSION: u32 = 6;
+/// v7: команда `poster` — локальный файл постера из кэша демона.
+pub const PROTOCOL_VERSION: u32 = 7;
 
 /// Входящий запрос от клиента.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -110,6 +111,8 @@ pub enum ErrorCode {
     Conflict,
     /// Ошибка поиска (сеть, разметка или бэкенд).
     SearchFailed,
+    /// Ошибка получения постера (сеть, формат или размер).
+    PosterFailed,
     /// Внутренняя ошибка.
     Internal,
     /// Несовместимая версия протокола.
@@ -125,6 +128,7 @@ impl ErrorCode {
             ErrorCode::ResolverFailed => "resolver_failed",
             ErrorCode::Conflict => "conflict",
             ErrorCode::SearchFailed => "search_failed",
+            ErrorCode::PosterFailed => "poster_failed",
             ErrorCode::Internal => "internal",
             ErrorCode::UnsupportedVersion => "unsupported_version",
         }
@@ -221,6 +225,29 @@ pub struct SearchParams {
     /// Номер страницы (с нуля).
     #[serde(default)]
     pub page: u32,
+}
+
+/// Параметры команды `poster`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PosterParams {
+    /// URL постера со страницы тайтла или поиска.
+    pub url: String,
+    /// Игнорировать кэш и скачать заново.
+    #[serde(default)]
+    pub refresh: bool,
+}
+
+/// Информация о постере в локальном кэше демона.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PosterInfo {
+    /// Путь к файлу изображения (доступен для чтения клиенту).
+    pub path: String,
+    /// Размер файла в байтах.
+    pub bytes: u64,
+    /// MIME-тип (`image/jpeg`, `image/png`, `image/webp`, `image/gif`).
+    pub mime: String,
+    /// Отдан ли файл из кэша без сетевого запроса.
+    pub cached: bool,
 }
 
 /// Параметры команды `set_priority`.
@@ -343,6 +370,31 @@ mod tests {
         assert_eq!(params.category.as_deref(), Some("film"));
         assert_eq!(params.year, Some(1999));
         assert_eq!(params.page, 0);
+    }
+
+    #[test]
+    fn poster_params_parse() {
+        let params: PosterParams =
+            serde_json::from_str(r#"{"url":"https://st.rezka.ag/x.jpg"}"#).unwrap();
+        assert_eq!(params.url, "https://st.rezka.ag/x.jpg");
+        assert!(!params.refresh);
+        let params: PosterParams =
+            serde_json::from_str(r#"{"url":"https://st.rezka.ag/x.jpg","refresh":true}"#).unwrap();
+        assert!(params.refresh);
+    }
+
+    #[test]
+    fn poster_info_roundtrip() {
+        let info = PosterInfo {
+            path: "/cache/rezka/posters/abc.jpg".into(),
+            bytes: 1024,
+            mime: "image/jpeg".into(),
+            cached: true,
+        };
+        let json = serde_json::to_string(&info).unwrap();
+        let back: PosterInfo = serde_json::from_str(&json).unwrap();
+        assert_eq!(info, back);
+        assert_eq!(ErrorCode::PosterFailed.as_str(), "poster_failed");
     }
 
     #[test]

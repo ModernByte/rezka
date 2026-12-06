@@ -45,6 +45,10 @@ pub struct Cli {
     #[arg(long, global = true, value_name = "PATH")]
     pub data_dir: Option<PathBuf>,
 
+    /// Каталог кэша (по умолчанию `$XDG_CACHE_HOME/rezka`).
+    #[arg(long, global = true, value_name = "PATH")]
+    pub cache_dir: Option<PathBuf>,
+
     /// Подкоманда. Без подкоманды запускается TUI.
     #[command(subcommand)]
     pub command: Option<Command>,

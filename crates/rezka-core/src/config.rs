@@ -386,6 +386,13 @@ impl Config {
         data_dir_for(xdg.as_deref(), home.as_deref())
     }
 
+    /// Каталог кэша по умолчанию (`$XDG_CACHE_HOME/rezka`).
+    pub fn cache_dir() -> PathBuf {
+        let xdg = std::env::var_os("XDG_CACHE_HOME").map(PathBuf::from);
+        let home = std::env::var_os("HOME").map(PathBuf::from);
+        cache_dir_for(xdg.as_deref(), home.as_deref())
+    }
+
     /// Парсит TOML и валидирует.
     pub fn from_toml(text: &str) -> Result<Self, ConfigError> {
         let config: Self = toml::from_str(text)?;
@@ -502,6 +509,15 @@ pub fn data_dir_for(xdg_data_home: Option<&Path>, home: Option<&Path>) -> PathBu
         .map(Path::to_path_buf)
         .or_else(|| home.map(|h| h.join(".local/share")))
         .unwrap_or_else(|| PathBuf::from(".local/share"));
+    base.join("rezka")
+}
+
+/// Вычисляет каталог кэша из XDG/HOME (чистая функция для тестов).
+pub fn cache_dir_for(xdg_cache_home: Option<&Path>, home: Option<&Path>) -> PathBuf {
+    let base = xdg_cache_home
+        .map(Path::to_path_buf)
+        .or_else(|| home.map(|h| h.join(".cache")))
+        .unwrap_or_else(|| PathBuf::from(".cache"));
     base.join("rezka")
 }
 
@@ -675,6 +691,19 @@ mod tests {
             data_dir_for(None, None),
             PathBuf::from(".local/share/rezka")
         );
+    }
+
+    #[test]
+    fn cache_dir_uses_xdg_then_home() {
+        assert_eq!(
+            cache_dir_for(Some(Path::new("/xdg-cache")), Some(Path::new("/home/u"))),
+            PathBuf::from("/xdg-cache/rezka")
+        );
+        assert_eq!(
+            cache_dir_for(None, Some(Path::new("/home/u"))),
+            PathBuf::from("/home/u/.cache/rezka")
+        );
+        assert_eq!(cache_dir_for(None, None), PathBuf::from(".cache/rezka"));
     }
 
     #[test]

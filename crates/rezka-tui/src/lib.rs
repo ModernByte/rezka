@@ -19,6 +19,8 @@ use crossterm::terminal::{
 };
 use ratatui::Terminal;
 use ratatui::backend::CrosstermBackend;
+use ratatui_image::picker::{Picker, ProtocolType};
+use ratatui_image::protocol::StatefulProtocol;
 use rezka_ipc::{Client, Request};
 use serde_json::{Value, json};
 use tokio::sync::mpsc;
@@ -31,7 +33,38 @@ pub enum TuiError {
     Io(#[from] io::Error),
 }
 
-/// Экран интерфейса.
+/// Режим отображения постеров (`[tui].posters`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum PosterMode {
+    /// Определить возможности терминала автоматически.
+    #[default]
+    Auto,
+    /// Не показывать постеры (сеть не нужна).
+    Off,
+    /// Только полублоки (Unicode), без Sixel/Kitty.
+    Ascii,
+}
+
+/// Параметры запуска TUI.
+#[derive(Debug, Clone)]
+pub struct TuiOptions {
+    /// Путь к IPC-сокету демона.
+    pub socket: PathBuf,
+    /// Режим постеров.
+    pub posters: PosterMode,
+}
+
+impl TuiOptions {
+    /// Параметры по умолчанию: автоопределение постера.
+    pub fn new(socket: PathBuf) -> Self {
+        Self {
+            socket,
+            posters: PosterMode::Auto,
+        }
+    }
+}
+
+/// Экран интерфейса (центральная область).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Screen {
     /// Поиск.
@@ -42,28 +75,166 @@ pub(crate) enum Screen {
     Queue,
 }
 
+/// Адаптивный режим отрисовки, вычисляемый от размеров терминала.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum LayoutMode {
+    /// Полный режим: sidebar, постер, полные описания.
+    Full,
+    /// Компактный режим: уже sidebar, сокращённые подписи, меньший постер.
+    Compact,
+    /// Минимальный режим: без sidebar, одна область на весь экран.
+    Minimal,
+}
+
+impl LayoutMode {
+    /// Вычисляет режим по ширине и высоте терминала в символах.
+    pub(crate) fn from_size(width: u16, height: u16) -> Self {
+        if width >= 120 && height >= 40 {
+            LayoutMode::Full
+        } else if width >= 80 && height >= 24 {
+            LayoutMode::Compact
+        } else {
+            LayoutMode::Minimal
+        }
+    }
+}
+
+/// Куда направлен фокус ввода: sidebar или центральная область.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Focus {
+    /// Боковая навигация.
+    Sidebar,
+    /// Центральная область (список результатов, озвучки, очередь).
+    Content,
+}
+
+/// Пункт боковой навигации.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SidebarItem {
+    Search,
+    Popular,
+    Series,
+    Films,
+    Cartoons,
+    Anime,
+    Downloads,
+    History,
+    Settings,
+    Diagnostics,
+    About,
+}
+
+impl SidebarItem {
+    /// Отображаемая метка (иконка + текст) для полного режима.
+    pub(crate) fn label(self) -> &'static str {
+        match self {
+            SidebarItem::Search => "🔍 Поиск",
+            SidebarItem::Popular => "⭐ Популярное",
+            SidebarItem::Series => "📺 Сериалы",
+            SidebarItem::Films => "🎬 Фильмы",
+            SidebarItem::Cartoons => "🎨 Мультфильмы",
+            SidebarItem::Anime => "👾 Аниме",
+            SidebarItem::Downloads => "⬇ Мои загрузки",
+            SidebarItem::History => "⏰ История",
+            SidebarItem::Settings => "⚙ Настройки",
+            SidebarItem::Diagnostics => "🩺 Диагностика",
+            SidebarItem::About => "ℹ О программе",
+        }
+    }
+
+    /// Сокращенная метка для компактного режима (без иконок, краткий текст).
+    pub(crate) fn compact_label(self) -> &'static str {
+        match self {
+            SidebarItem::Search => "Поиск",
+            SidebarItem::Popular => "Популярное",
+            SidebarItem::Series => "Сериалы",
+            SidebarItem::Films => "Фильмы",
+            SidebarItem::Cartoons => "Мультфильмы",
+            SidebarItem::Anime => "Аниме",
+            SidebarItem::Downloads => "Загрузки",
+            SidebarItem::History => "История",
+            SidebarItem::Settings => "Настройки",
+            SidebarItem::Diagnostics => "Диагностика",
+            SidebarItem::About => "О программе",
+        }
+    }
+
+    /// Все пункты в порядке отображения.
+    pub(crate) fn all() -> [SidebarItem; 11] {
+        [
+            SidebarItem::Search,
+            SidebarItem::Popular,
+            SidebarItem::Series,
+            SidebarItem::Films,
+            SidebarItem::Cartoons,
+            SidebarItem::Anime,
+            SidebarItem::Downloads,
+            SidebarItem::History,
+            SidebarItem::Settings,
+            SidebarItem::Diagnostics,
+            SidebarItem::About,
+        ]
+    }
+}
+
 /// Состояние интерфейса.
 pub(crate) struct App {
+    /// Какая центральная область показана.
     pub(crate) screen: Screen,
+    /// Куда направлен фокус ввода.
+    pub(crate) focus: Focus,
+    /// Выбранный пункт боковой навигации.
+    pub(crate) sidebar_selected: usize,
+    /// Режим ввода текста (поиск).
     pub(crate) input_mode: bool,
+    /// Текущий поисковый запрос.
     pub(crate) query: String,
+    /// Результаты поиска.
     pub(crate) results: Vec<Value>,
+    /// Индекс выбранного результата.
     pub(crate) selected: usize,
+    /// Карточка выбранного тайтла.
     pub(crate) title: Option<Value>,
+    /// Выбранная озвучка в карточке.
     pub(crate) voice_selected: usize,
+    /// Задачи очереди.
     pub(crate) jobs: Vec<Value>,
+    /// Выбранная задача в очереди.
     pub(crate) job_selected: usize,
+    /// Статусное сообщение (нижняя строка).
     pub(crate) status: String,
+    /// Ошибка демона.
     pub(crate) daemon_error: Option<String>,
+    /// Идёт загрузка.
     pub(crate) loading: bool,
+    /// Показана справка.
     pub(crate) help: bool,
+    /// Выход из TUI.
     pub(crate) quit: bool,
+    /// Пикер протокола терминала; `None` — постеры выключены.
+    pub(crate) picker: Option<Picker>,
+    /// Готовый постер (декодированное изображение).
+    pub(crate) poster: Option<StatefulProtocol>,
+    /// URL, для которого загружен `poster`.
+    pub(crate) poster_url: Option<String>,
+    /// URL, для которого постер уже запрошен.
+    pub(crate) poster_requested: Option<String>,
+    /// URL, для которого загрузка постера не удалась (не повторяем).
+    pub(crate) poster_failed: Option<String>,
+    /// Текст ошибки постера для плейсхолдера.
+    pub(crate) poster_error: Option<String>,
+    /// Ширина терминала в символах (обновляется перед каждой отрисовкой).
+    pub(crate) terminal_width: u16,
+    /// Высота терминала в строках (обновляется перед каждой отрисовкой).
+    pub(crate) terminal_height: u16,
 }
 
 impl App {
-    fn new() -> Self {
+    fn new(picker: Option<Picker>) -> Self {
         Self {
             screen: Screen::Search,
+            focus: Focus::Content,
+            sidebar_selected: 0,
             input_mode: false,
             query: String::new(),
             results: Vec::new(),
@@ -77,6 +248,65 @@ impl App {
             loading: false,
             help: false,
             quit: false,
+            picker,
+            poster: None,
+            poster_url: None,
+            poster_requested: None,
+            poster_failed: None,
+            poster_error: None,
+            terminal_width: 120,
+            terminal_height: 40,
+        }
+    }
+
+    /// Сохраняет текущие размеры терминала (вызывается перед каждым redraw).
+    pub(crate) fn set_terminal_size(&mut self, width: u16, height: u16) {
+        self.terminal_width = width;
+        self.terminal_height = height;
+    }
+
+    /// Текущий адаптивный режим отрисовки.
+    pub(crate) fn layout_mode(&self) -> LayoutMode {
+        LayoutMode::from_size(self.terminal_width, self.terminal_height)
+    }
+
+    /// Текущий пункт боковой навигации.
+    pub(crate) fn sidebar_item(&self) -> SidebarItem {
+        SidebarItem::all()[self.sidebar_selected.min(SidebarItem::all().len() - 1)]
+    }
+
+    /// URL постера выбранного элемента текущего экрана.
+    fn current_poster_url(&self) -> Option<&str> {
+        let value = match self.screen {
+            Screen::Search => self.results.get(self.selected),
+            Screen::Title => self.title.as_ref(),
+            Screen::Queue => None,
+        }?;
+        value["poster_url"].as_str()
+    }
+
+    /// Применяет загруженный постер, отбрасывая устаревшие ответы.
+    fn apply_poster(&mut self, url: String, result: Result<StatefulProtocol, String>) {
+        if self.poster_requested.as_deref() != Some(url.as_str()) {
+            return;
+        }
+        if self.current_poster_url() != Some(url.as_str()) {
+            self.poster_requested = None;
+            return;
+        }
+        self.poster_requested = None;
+        match result {
+            Ok(protocol) => {
+                self.poster = Some(protocol);
+                self.poster_url = Some(url);
+                self.poster_error = None;
+            }
+            Err(error) => {
+                self.poster = None;
+                self.poster_url = None;
+                self.poster_failed = Some(url);
+                self.poster_error = Some(error);
+            }
         }
     }
 
@@ -180,33 +410,47 @@ enum Msg {
     Control(Result<Value, String>),
     /// Событие демона (подписка `subscribe`).
     Daemon(rezka_ipc::Event),
+    /// Загруженный постер (URL, результат).
+    Poster {
+        /// URL постера.
+        url: String,
+        /// Готовый протокол отрисовки или ошибка.
+        result: Result<StatefulProtocol, String>,
+    },
 }
 
 /// Запускает TUI и работает до `q`/Ctrl-C.
-pub async fn run(socket: PathBuf) -> Result<(), TuiError> {
-    enable_raw_mode()?;
+pub async fn run(options: TuiOptions) -> Result<(), TuiError> {
     execute!(stdout(), EnterAlternateScreen)?;
     let _guard = ScreenGuard;
+
+    // Пикер опрашивает терминал и сам временно включает/выключает raw-режим,
+    // поэтому создаётся до `enable_raw_mode` и до чтения событий ввода.
+    let picker = build_picker(options.posters);
+    enable_raw_mode()?;
 
     let backend = CrosstermBackend::new(stdout());
     let mut terminal = Terminal::new(backend)?;
     terminal.hide_cursor()?;
 
+    let socket = options.socket;
+
     let (tx, mut rx) = mpsc::unbounded_channel::<Msg>();
     spawn_input_thread(tx.clone());
     spawn_subscription(socket.clone(), tx.clone());
 
-    let mut app = App::new();
+    let mut app = App::new(picker);
     let mut jobs_inflight = false;
     // Подписка ускоряет обновление очереди; опрос — резервный путь, если
     // событий нет (старый демон, переподключение).
     let mut refresh = tokio::time::interval(Duration::from_secs(1));
 
     loop {
-        terminal.draw(|frame| ui::draw(frame, &app))?;
+        terminal.draw(|frame| ui::draw(frame, &mut app))?;
         if app.quit {
             break;
         }
+        request_poster(&mut app, &tx, &socket);
         tokio::select! {
             Some(msg) = rx.recv() => {
                 match msg {
@@ -221,6 +465,7 @@ pub async fn run(socket: PathBuf) -> Result<(), TuiError> {
                         app.apply_jobs(result);
                     }
                     Msg::Control(result) => app.apply_control(result),
+                    Msg::Poster { url, result } => app.apply_poster(url, result),
                     Msg::Daemon(event) => {
                         if matches!(
                             event.event.as_str(),
@@ -255,6 +500,133 @@ impl Drop for ScreenGuard {
         let _ = disable_raw_mode();
         let _ = execute!(stdout(), LeaveAlternateScreen, crossterm::cursor::Show);
     }
+}
+
+/// Создаёт пикер протокола изображений.
+///
+/// `Auto` спрашивает терминал (Sixel/Kitty/iTerm2) и откатывается на полублоки;
+/// `Ascii` сразу берёт полублоки; `Off` выключает постеры целиком.
+fn build_picker(mode: PosterMode) -> Option<Picker> {
+    match mode {
+        PosterMode::Off => None,
+        PosterMode::Ascii => Some(halfblocks_picker()),
+        PosterMode::Auto => Some(auto_picker()),
+    }
+}
+
+/// Пикер, принудительно рисующий полублоками (fallback без графики).
+fn halfblocks_picker() -> Picker {
+    let mut picker = Picker::from_fontsize(font_size());
+    picker.set_protocol_type(ProtocolType::Halfblocks);
+    picker
+}
+
+/// Пикер с протоколом, определённым по окружению терминала.
+///
+/// `Picker::from_query_stdio` не используется: при отсутствии ответа он
+/// оставляет поток, читающий stdin, и тот перехватывает нажатия клавиш
+/// (`disable_raw_mode` в его же очистке ломает ввод). Определение по `TERM`/
+/// `TERM_PROGRAM` предсказуемо и ничего не читает.
+fn auto_picker() -> Picker {
+    let protocol = detect_protocol();
+    let mut picker = Picker::from_fontsize(font_size());
+    picker.set_protocol_type(protocol);
+    picker
+}
+
+/// Протокол графики по переменным окружения (`Halfblocks` — безопасный дефолт).
+fn detect_protocol() -> ProtocolType {
+    use std::env;
+
+    let term = env::var("TERM").unwrap_or_default().to_lowercase();
+    let program = env::var("TERM_PROGRAM").unwrap_or_default().to_lowercase();
+    if env::var_os("KITTY_WINDOW_ID").is_some()
+        || term.contains("kitty")
+        || term.contains("ghostty")
+        || program.contains("ghostty")
+        || program.contains("wezterm")
+    {
+        ProtocolType::Kitty
+    } else if term.contains("sixel") || term.contains("foot") || term.contains("contour") {
+        ProtocolType::Sixel
+    } else if program.contains("iterm") {
+        ProtocolType::Iterm2
+    } else {
+        ProtocolType::Halfblocks
+    }
+}
+
+/// Размер ячейки в пикселях (`columns`×`rows` → пиксели), если терминал его
+/// сообщает; иначе оценка 10×20.
+fn font_size() -> (u16, u16) {
+    if let Ok(size) = crossterm::terminal::window_size()
+        && size.columns > 0
+        && size.rows > 0
+        && size.width >= size.columns
+        && size.height >= size.rows
+    {
+        let width = (size.width / size.columns).max(1);
+        let height = (size.height / size.rows).max(1);
+        if width >= 2 && height >= 2 {
+            return (width, height);
+        }
+    }
+    (10, 20)
+}
+
+/// Запрашивает постер, если он нужен для текущего экрана и ещё не загружен.
+///
+/// Вызывается на каждой итерации цикла: сравнение URL бесплатно, а сеть и
+/// декодирование — только при смене выбранного элемента.
+fn request_poster(app: &mut App, tx: &mpsc::UnboundedSender<Msg>, socket: &Path) {
+    let Some(picker) = app.picker.clone() else {
+        return;
+    };
+    let Some(url) = app.current_poster_url().map(str::to_string) else {
+        app.poster_requested = None;
+        return;
+    };
+    if app.poster_url.as_deref() == Some(url.as_str())
+        || app.poster_requested.as_deref() == Some(url.as_str())
+        || app.poster_failed.as_deref() == Some(url.as_str())
+    {
+        return;
+    }
+    app.poster = None;
+    app.poster_requested = Some(url.clone());
+    let socket = socket.to_path_buf();
+    let tx = tx.clone();
+    tokio::spawn(async move {
+        let result = load_poster(&socket, &url, picker).await;
+        let _ = tx.send(Msg::Poster { url, result });
+    });
+}
+
+/// Скачивает постер через демон, читает файл и готовит протокол отрисовки.
+///
+/// Декодирование — в `spawn_blocking`: изображение может быть крупным, а цикл
+/// UI не должен ждать CPU.
+async fn load_poster(socket: &Path, url: &str, picker: Picker) -> Result<StatefulProtocol, String> {
+    let info = call_once(socket, "poster", json!({ "url": url })).await?;
+    let path = info["path"]
+        .as_str()
+        .ok_or_else(|| "демон не вернул путь постера".to_string())?
+        .to_string();
+    tokio::task::spawn_blocking(move || -> Result<StatefulProtocol, String> {
+        let mut limits = image::Limits::default();
+        limits.max_image_width = Some(4096);
+        limits.max_image_height = Some(4096);
+        limits.max_alloc = Some(64 * 1024 * 1024);
+        let mut reader = image::ImageReader::open(&path)
+            .map_err(|err| format!("постер: {err}"))?
+            .with_guessed_format()
+            .map_err(|err| format!("постер: {err}"))?;
+        reader.limits(limits);
+        let image = reader.decode().map_err(|err| format!("постер: {err}"))?;
+        Ok(picker.new_resize_protocol(image))
+    })
+    .await
+    .map_err(|err| format!("постер: {err}"))?
 }
 
 /// Читает клавиатуру в отдельном потоке и отправляет события в цикл.
@@ -337,10 +709,60 @@ fn handle_key(key: KeyEvent, app: &mut App, tx: &mpsc::UnboundedSender<Msg>, soc
         handle_input_key(key, app, tx, socket);
         return;
     }
-    match app.screen {
-        Screen::Search => handle_search_key(key, app, tx, socket),
-        Screen::Title => handle_title_key(key, app, tx, socket),
-        Screen::Queue => handle_queue_key(key, app, tx, socket),
+    // Tab переключает фокус между боковой навигацией и центральной областью.
+    if key.code == KeyCode::Tab {
+        app.focus = match app.focus {
+            Focus::Sidebar => Focus::Content,
+            Focus::Content => Focus::Sidebar,
+        };
+        return;
+    }
+    match app.focus {
+        Focus::Sidebar => handle_sidebar_key(key, app, tx, socket),
+        Focus::Content => match app.screen {
+            Screen::Search => handle_search_key(key, app, tx, socket),
+            Screen::Title => handle_title_key(key, app, tx, socket),
+            Screen::Queue => handle_queue_key(key, app, tx, socket),
+        },
+    }
+}
+
+/// Обработка клавиш, когда фокус на боковой навигации.
+fn handle_sidebar_key(
+    key: KeyEvent,
+    app: &mut App,
+    _tx: &mpsc::UnboundedSender<Msg>,
+    _socket: &Path,
+) {
+    match key.code {
+        KeyCode::Char('q') => app.quit = true,
+        KeyCode::Char('?') => app.help = true,
+        KeyCode::Char('j') | KeyCode::Down => {
+            app.sidebar_selected = clamp_move(app.sidebar_selected, 1, SidebarItem::all().len());
+        }
+        KeyCode::Char('k') | KeyCode::Up => {
+            app.sidebar_selected = clamp_move(app.sidebar_selected, -1, SidebarItem::all().len());
+        }
+        KeyCode::Enter => {
+            let item = app.sidebar_item();
+            match item {
+                SidebarItem::Search => {
+                    app.screen = Screen::Search;
+                    app.focus = Focus::Content;
+                    app.input_mode = true;
+                    app.status.clear();
+                }
+                SidebarItem::Downloads => {
+                    app.screen = Screen::Queue;
+                    app.focus = Focus::Content;
+                    app.job_selected = 0;
+                }
+                _ => {
+                    app.status = format!("раздел {} в разработке", item.label());
+                }
+            }
+        }
+        _ => {}
     }
 }
 
@@ -609,6 +1031,49 @@ mod tests {
     }
 
     #[test]
+    fn poster_mode_off_disables_picker() {
+        assert!(build_picker(PosterMode::Off).is_none());
+        assert_eq!(
+            build_picker(PosterMode::Ascii).map(|p| p.protocol_type()),
+            Some(ProtocolType::Halfblocks)
+        );
+    }
+
+    #[test]
+    fn current_poster_url_follows_selection() {
+        let mut app = App::new(None);
+        app.apply_search(Ok(json!({
+            "results": [
+                { "url": "https://rezka.ag/films/a", "poster_url": "https://st/a.jpg" },
+                { "url": "https://rezka.ag/films/b", "poster_url": "https://st/b.jpg" }
+            ],
+            "has_more": false,
+        })));
+        assert_eq!(app.current_poster_url(), Some("https://st/a.jpg"));
+        app.selected = 1;
+        assert_eq!(app.current_poster_url(), Some("https://st/b.jpg"));
+    }
+
+    #[test]
+    fn stale_poster_response_is_ignored() {
+        let mut app = App::new(None);
+        app.apply_search(Ok(json!({
+            "results": [
+                { "url": "https://rezka.ag/films/a", "poster_url": "https://st/a.jpg" },
+                { "url": "https://rezka.ag/films/b", "poster_url": "https://st/b.jpg" }
+            ],
+            "has_more": false,
+        })));
+        app.poster_requested = Some("https://st/a.jpg".to_string());
+        app.selected = 1;
+        // Ответ для уже не выбранного элемента не должен перебивать состояние.
+        app.apply_poster("https://st/a.jpg".into(), Err("сеть".into()));
+        assert!(app.poster_error.is_none());
+        assert_eq!(app.poster_requested, None);
+        assert!(app.poster_failed.is_none());
+    }
+
+    #[test]
     fn shifted_priority_steps_and_stops_at_bounds() {
         assert_eq!(shifted_priority(&json!(1), 1), Some("high"));
         assert_eq!(shifted_priority(&json!(1), -1), Some("low"));
@@ -619,7 +1084,7 @@ mod tests {
 
     #[test]
     fn move_by_clamps_to_bounds() {
-        let mut app = App::new();
+        let mut app = App::new(None);
         assert_eq!(app.move_by(1, 3), 1);
         app.selected = 1;
         assert_eq!(app.move_by(5, 3), 2);
@@ -629,7 +1094,7 @@ mod tests {
 
     #[test]
     fn search_result_populates_state() {
-        let mut app = App::new();
+        let mut app = App::new(None);
         app.loading = true;
         app.apply_search(Ok(json!({
             "results": [{ "url": "https://rezka.ag/films/x", "title": "Матрица" }],
@@ -643,7 +1108,7 @@ mod tests {
 
     #[test]
     fn search_error_is_surfaced_in_banner() {
-        let mut app = App::new();
+        let mut app = App::new(None);
         app.apply_search(Err("search_failed: сеть".into()));
         assert!(app.results.is_empty());
         assert_eq!(app.daemon_error.as_deref(), Some("search_failed: сеть"));
@@ -651,7 +1116,7 @@ mod tests {
 
     #[test]
     fn title_selects_default_voice() {
-        let mut app = App::new();
+        let mut app = App::new(None);
         app.apply_title(Ok(json!({
             "title": {
                 "url": "https://rezka.ag/films/x",
@@ -668,7 +1133,7 @@ mod tests {
 
     #[test]
     fn jobs_keep_selection_in_bounds() {
-        let mut app = App::new();
+        let mut app = App::new(None);
         app.job_selected = 5;
         app.apply_jobs(Ok(json!({ "jobs": [job("ready")] })));
         assert_eq!(app.job_selected, 0);
@@ -679,7 +1144,7 @@ mod tests {
 
     #[test]
     fn added_job_switches_to_queue() {
-        let mut app = App::new();
+        let mut app = App::new(None);
         app.apply_added(Ok(json!({ "job": { "id": "job-42" } })));
         assert_eq!(app.screen, Screen::Queue);
         assert!(app.status.contains("job-42"));

@@ -9,6 +9,8 @@ repository.workspace = true
 
 [dependencies]
 crossterm = { workspace = true }
+image = { workspace = true }
+ratatui-image = { workspace = true }
 ratatui = { workspace = true }
 rezka-ipc = { path = "../rezka-ipc" }
 serde_json = { workspace = true }

@@ -8,8 +8,8 @@ use rezka_core::{
     SearchQuery, Source, Store, TitleKind, VoiceId,
 };
 use rezka_ipc::{
-    AddParams, ErrorBody, ErrorCode, GetParams, Handler, JobCmdParams, Request, ResolveParams,
-    Response, SearchParams, SetPriorityParams,
+    AddParams, ErrorBody, ErrorCode, GetParams, Handler, JobCmdParams, PosterParams, Request,
+    ResolveParams, Response, SearchParams, SetPriorityParams,
 };
 use rezka_resolver::{
     ResolveError, ResolveOpts, ResolvedTitle, ResolvedVoice, Resolver, Selection,
@@ -20,6 +20,7 @@ use tokio::sync::Notify;
 use url::Url;
 
 use crate::events::EventBus;
+use crate::posters::{PosterCache, PosterError};
 
 use crate::download::JobControl;
 
@@ -55,6 +56,7 @@ pub struct DaemonHandler {
     failure_policy: FailurePolicy,
     control: JobControl,
     search: Arc<dyn SearchProvider>,
+    posters: Option<Arc<PosterCache>>,
     events: EventBus,
 }
 
@@ -108,6 +110,7 @@ impl DaemonHandler {
             failure_policy,
             control,
             search: Arc::new(StaticSearchProvider::new()),
+            posters: None,
             events: EventBus::default(),
         }
     }
@@ -122,6 +125,39 @@ impl DaemonHandler {
     pub fn with_search(mut self, search: Arc<dyn SearchProvider>) -> Self {
         self.search = search;
         self
+    }
+
+    /// Подключает кэш постеров (`poster`, FR-137).
+    pub fn with_posters(mut self, posters: Arc<PosterCache>) -> Self {
+        self.posters = Some(posters);
+        self
+    }
+
+    /// `poster`: локальный файл постера из кэша демона.
+    ///
+    /// Клиент получает путь, размер и MIME; декодирование и отрисовка — на его
+    /// стороне, чтобы демон не зависел от графических крейтов.
+    async fn poster(&self, request: Request) -> Response {
+        let params: PosterParams = match serde_json::from_value(request.params.clone()) {
+            Ok(params) => params,
+            Err(err) => {
+                return bad_request(request.id, format!("некорректные параметры poster: {err}"));
+            }
+        };
+        let Some(cache) = self.posters.as_ref() else {
+            return internal_error(request.id);
+        };
+        match cache.get(&params.url, params.refresh).await {
+            Ok(info) => Response::ok(request.id, json!(info)),
+            Err(err @ PosterError::InvalidUrl(_)) => bad_request(request.id, err.to_string()),
+            Err(err) => {
+                let retryable = matches!(err, PosterError::Fetch(_));
+                Response::err(
+                    request.id,
+                    ErrorBody::new(ErrorCode::PosterFailed, err.to_string(), retryable),
+                )
+            }
+        }
     }
 
     fn list(&self, request: Request) -> Response {
@@ -578,6 +614,7 @@ impl Handler for DaemonHandler {
             "cancel" => self.control(request, JobAction::Cancel),
             "retry" => self.control(request, JobAction::Retry),
             "set_priority" => self.set_priority(request),
+            "poster" => self.poster(request).await,
             "doctor" => self.doctor(request),
             _ => Response::err(
                 request.id,
@@ -1259,6 +1296,85 @@ mod tests {
             "Дубляж".to_string()
         );
         assert_eq!(select_voice(&title, None).unwrap().name, "LostFilm");
+    }
+
+    struct FakePosterSource {
+        bytes: Vec<u8>,
+    }
+
+    #[async_trait]
+    impl crate::posters::PosterSource for FakePosterSource {
+        async fn fetch(&self, _url: &url::Url) -> Result<Vec<u8>, String> {
+            Ok(self.bytes.clone())
+        }
+    }
+
+    const PNG: &[u8] = &[
+        0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 0x0d,
+    ];
+
+    fn handler_with_posters(dir: &std::path::Path) -> DaemonHandler {
+        let cache = PosterCache::new(
+            dir,
+            Arc::new(FakePosterSource {
+                bytes: PNG.to_vec(),
+            }),
+        )
+        .expect("кэш");
+        let resolver = Arc::new(FakeResolver::new(movie_title()));
+        DaemonHandler::new(Store::open_in_memory().unwrap(), resolver).with_posters(Arc::new(cache))
+    }
+
+    #[tokio::test]
+    async fn poster_returns_cached_file_path() {
+        let dir = tempfile::tempdir().unwrap();
+        let handler = handler_with_posters(dir.path());
+
+        let result = ok_result(
+            call(
+                &handler,
+                "poster",
+                json!({ "url": "https://st.rezka.ag/p.png" }),
+            )
+            .await,
+        );
+        assert_eq!(result["mime"], "image/png");
+        assert_eq!(result["cached"], false);
+        let path = result["path"].as_str().unwrap();
+        assert_eq!(std::fs::read(path).unwrap(), PNG);
+
+        let again = ok_result(
+            call(
+                &handler,
+                "poster",
+                json!({ "url": "https://st.rezka.ag/p.png" }),
+            )
+            .await,
+        );
+        assert_eq!(again["cached"], true);
+        assert_eq!(again["path"], result["path"]);
+    }
+
+    #[tokio::test]
+    async fn poster_rejects_insecure_url() {
+        let dir = tempfile::tempdir().unwrap();
+        let handler = handler_with_posters(dir.path());
+        let response = call(&handler, "poster", json!({ "url": "http://x/p.png" })).await;
+        assert!(!response.ok);
+        assert_eq!(response.error.unwrap().code, "bad_request");
+    }
+
+    #[tokio::test]
+    async fn poster_without_cache_is_internal_error() {
+        let (handler, _store) = shared_handler();
+        let response = call(
+            &handler,
+            "poster",
+            json!({ "url": "https://st.rezka.ag/p.png" }),
+        )
+        .await;
+        assert!(!response.ok);
+        assert_eq!(response.error.unwrap().code, "internal");
     }
 
     fn shared_handler() -> (DaemonHandler, Arc<Mutex<Store>>) {

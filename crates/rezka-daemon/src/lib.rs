@@ -4,11 +4,12 @@
 //! с graceful shutdown по SIGTERM/SIGINT.
 //!
 //! Команды IPC (`add`, `search`, `get`, `list`, `pause`/`resume`/`cancel`/
-//! `retry`, `doctor`) реализованы в [`DaemonHandler`].
+//! `retry`, `poster`, `doctor`) реализованы в [`DaemonHandler`].
 
 mod download;
 mod events;
 mod handler;
+mod posters;
 
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -30,6 +31,7 @@ use tokio::sync::{Notify, watch};
 pub use download::{DownloadRunner, JobControl, JobExecutor, RunnerConfig};
 pub use events::{EventBus, event_name};
 pub use handler::DaemonHandler;
+pub use posters::{HttpPosterSource, ImageFormat, PosterCache, PosterError, PosterSource};
 
 /// Ошибки демона.
 #[derive(Debug, thiserror::Error)]
@@ -58,6 +60,9 @@ pub enum DaemonError {
     /// Ошибка блокирующей задачи.
     #[error("блокирующая задача: {0}")]
     Join(#[from] tokio::task::JoinError),
+    /// Ошибка кэша постеров.
+    #[error("постеры: {0}")]
+    Poster(#[from] PosterError),
 }
 
 /// Параметры запуска демона.
@@ -67,6 +72,8 @@ pub struct DaemonOptions {
     pub config_path: PathBuf,
     /// Каталог данных (`rezka.db` и пр.).
     pub data_dir: PathBuf,
+    /// Каталог кэша (постеры и пр.).
+    pub cache_dir: PathBuf,
     /// Путь к IPC-сокету.
     pub socket_path: PathBuf,
 }
@@ -112,6 +119,10 @@ pub async fn run(options: DaemonOptions) -> Result<(), DaemonError> {
         PureRustDownloader::with_options(pure_rust_options(&config))?,
         config.download.max_concurrent_downloads.max(1) as usize,
     )?);
+    let posters = Arc::new(PosterCache::new(
+        options.cache_dir.join("posters"),
+        Arc::new(HttpPosterSource::new()?),
+    )?);
     let runner_config = RunnerConfig::from_config(&config)?;
     let notify = Arc::new(Notify::new());
     let control = JobControl::new();
@@ -125,6 +136,7 @@ pub async fn run(options: DaemonOptions) -> Result<(), DaemonError> {
             control.clone(),
         )
         .with_search(build_search(&config))
+        .with_posters(posters)
         .with_events(events.clone()),
     );
     let runner = DownloadRunner::new(
@@ -153,6 +165,7 @@ pub async fn run(options: DaemonOptions) -> Result<(), DaemonError> {
             "retry".to_string(),
             "subscribe".to_string(),
             "set_priority".to_string(),
+            "poster".to_string(),
             "doctor".to_string(),
         ]);
 
