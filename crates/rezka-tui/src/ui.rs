@@ -908,7 +908,9 @@ fn quality_options(title: Option<&Value>) -> Vec<(String, Option<String>)> {
                     .or_else(|| item["label"].as_str())
                     .unwrap_or("?")
                     .to_string();
-                let size = item["size_bytes"].as_u64().map(format_bytes);
+                let size = item["size_bytes"]
+                    .as_u64()
+                    .map(|bytes| format!("≈ {}", format_bytes(bytes)));
                 (label, size)
             })
             .collect();

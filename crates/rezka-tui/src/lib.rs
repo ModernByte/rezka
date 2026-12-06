@@ -1063,7 +1063,12 @@ fn add_job(app: &mut App, tx: &mpsc::UnboundedSender<Msg>, socket: &Path) {
         .as_array()
         .and_then(|voices| voices.get(app.voice_selected))
         .and_then(|voice| voice["id"].as_str());
-    let params = json!({ "url": url, "voice": voice });
+    // Выбранное качество из карточки (`qualities` заполняет resolve).
+    let quality = title["qualities"]
+        .as_array()
+        .and_then(|items| items.get(app.quality_selected))
+        .and_then(|item| item["quality"].as_str().or_else(|| item["label"].as_str()));
+    let params = json!({ "url": url, "voice": voice, "quality": quality });
     app.loading = true;
     spawn_call(socket, "add", params, tx.clone(), Msg::Added);
 }

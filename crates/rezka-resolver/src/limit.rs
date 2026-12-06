@@ -92,6 +92,7 @@ mod tests {
                 genres: Vec::new(),
                 country: None,
                 age: None,
+                qualities: Vec::new(),
                 poster_url: None,
                 description: None,
                 voices: Vec::new(),
