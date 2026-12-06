@@ -15,10 +15,13 @@ use async_trait::async_trait;
 use futures_util::{SinkExt, StreamExt};
 use serde_json::json;
 use tokio::net::{UnixListener, UnixStream};
+use tokio::sync::broadcast;
 use tokio::task::JoinSet;
 use tokio_util::codec::{Framed, LinesCodec};
 
-use crate::protocol::{ErrorBody, ErrorCode, HelloParams, PROTOCOL_VERSION, Request, Response};
+use crate::protocol::{
+    ErrorBody, ErrorCode, Event, HelloParams, PROTOCOL_VERSION, Request, Response,
+};
 
 /// Максимальная длина одной строки протокола (1 MiB).
 const MAX_LINE_BYTES: usize = 1 << 20;
@@ -68,6 +71,7 @@ pub struct Server {
     listener: UnixListener,
     path: PathBuf,
     capabilities: Vec<String>,
+    events: Option<broadcast::Sender<Event>>,
 }
 
 impl Server {
@@ -81,7 +85,17 @@ impl Server {
             listener,
             path,
             capabilities: vec!["ping".to_string()],
+            events: None,
         })
+    }
+
+    /// Подключает источник событий для команды `subscribe`.
+    ///
+    /// Подписка действует до конца соединения; каждое событие отправляется
+    /// отдельной JSON-строкой в формате [`Event`].
+    pub fn with_events(mut self, events: broadcast::Sender<Event>) -> Self {
+        self.events = Some(events);
+        self
     }
 
     /// Задаёт список capabilities, отдаваемых в `hello`.
@@ -116,9 +130,10 @@ impl Server {
                     let (stream, _addr) = accepted?;
                     let handler = Arc::clone(&handler);
                     let capabilities = self.capabilities.clone();
+                    let events = self.events.clone();
                     tasks.spawn(async move {
                         // Ошибки соединения не валят сервер: клиент мог отключиться.
-                        let _ = serve_connection(stream, handler, capabilities).await;
+                        let _ = serve_connection(stream, handler, capabilities, events).await;
                     });
                     while tasks.try_join_next().is_some() {}
                 }
@@ -165,6 +180,7 @@ async fn serve_connection<H: Handler>(
     stream: UnixStream,
     handler: Arc<H>,
     capabilities: Vec<String>,
+    events: Option<broadcast::Sender<Event>>,
 ) -> Result<(), ServerError> {
     let mut framed = Framed::new(stream, LinesCodec::new_with_max_length(MAX_LINE_BYTES));
 
@@ -178,24 +194,87 @@ async fn serve_connection<H: Handler>(
             continue;
         }
 
-        let response = match serde_json::from_str::<Request>(&line) {
-            Ok(request) => dispatch(request, handler.as_ref(), &capabilities).await,
-            Err(err) => Response::err(
-                "",
-                ErrorBody::new(
-                    ErrorCode::BadRequest,
-                    format!("некорректный JSON: {err}"),
-                    false,
-                ),
-            ),
+        let request = match serde_json::from_str::<Request>(&line) {
+            Ok(request) => request,
+            Err(err) => {
+                let response = Response::err(
+                    "",
+                    ErrorBody::new(
+                        ErrorCode::BadRequest,
+                        format!("некорректный JSON: {err}"),
+                        false,
+                    ),
+                );
+                let text = serde_json::to_string(&response)?;
+                if framed.send(text).await.is_err() {
+                    break;
+                }
+                continue;
+            }
         };
 
+        if request.cmd == "subscribe" {
+            let Some(events) = events.clone() else {
+                let response = Response::err(
+                    request.id,
+                    ErrorBody::new(
+                        ErrorCode::UnsupportedVersion,
+                        "сервер не поддерживает subscribe".to_string(),
+                        false,
+                    ),
+                );
+                let text = serde_json::to_string(&response)?;
+                if framed.send(text).await.is_err() {
+                    break;
+                }
+                continue;
+            };
+            let ack = Response::ok(request.id, json!({ "subscribed": true }));
+            if framed.send(serde_json::to_string(&ack)?).await.is_err() {
+                break;
+            }
+            // Подписка занимает соединение до разрыва: после неё команды в
+            // этом соединении не обрабатываются.
+            stream_events(&mut framed, events.subscribe()).await?;
+            break;
+        }
+
+        let response = dispatch(request, handler.as_ref(), &capabilities).await;
         let text = serde_json::to_string(&response)?;
         if framed.send(text).await.is_err() {
             break;
         }
     }
 
+    Ok(())
+}
+
+/// Пересылает события подписчику, пока клиент не отключится.
+async fn stream_events(
+    framed: &mut Framed<UnixStream, LinesCodec>,
+    mut events: broadcast::Receiver<Event>,
+) -> Result<(), ServerError> {
+    loop {
+        tokio::select! {
+            received = events.recv() => {
+                let event = match received {
+                    Ok(event) => event,
+                    Err(broadcast::error::RecvError::Lagged(skipped)) => {
+                        Event::new("stream.lagged", json!({ "skipped": skipped }))
+                    }
+                    Err(broadcast::error::RecvError::Closed) => break,
+                };
+                if framed.send(serde_json::to_string(&event)?).await.is_err() {
+                    break;
+                }
+            }
+            frame = framed.next() => {
+                // Клиент прислал что-то ещё или отключился — закрываем поток.
+                let _ = frame;
+                break;
+            }
+        }
+    }
     Ok(())
 }
 
@@ -295,6 +374,68 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn subscribe_streams_events_and_closes_on_disconnect() {
+        let (_dir, path) = socket_path();
+        let handler = Arc::new(|req: Request| async move { Response::ok(req.id, json!({})) });
+        let (events_tx, _) = broadcast::channel::<Event>(8);
+        let server = Server::bind(&path)
+            .await
+            .unwrap()
+            .with_events(events_tx.clone());
+        let (tx, rx) = oneshot::channel::<()>();
+        let task = tokio::spawn(async move {
+            server
+                .run_with_shutdown(handler, async {
+                    let _ = rx.await;
+                })
+                .await
+        });
+
+        let mut framed = connect(&path).await;
+        let (response, result) = ask(&mut framed, r#"{"id":"s1","cmd":"subscribe"}"#).await;
+        assert!(response.ok);
+        assert_eq!(result["subscribed"].as_bool(), Some(true));
+
+        events_tx
+            .send(Event::new("job.progress", json!({ "job_id": "j1" })))
+            .unwrap();
+        let line = framed.next().await.unwrap().unwrap();
+        let event: Event = serde_json::from_str(&line).unwrap();
+        assert_eq!(event.event, "job.progress");
+        assert_eq!(event.data["job_id"], "j1");
+
+        drop(framed);
+        let _ = tx.send(());
+        task.await.unwrap().unwrap();
+    }
+
+    #[tokio::test]
+    async fn subscribe_without_event_source_is_unsupported() {
+        let (_dir, path) = socket_path();
+        let handler = Arc::new(|req: Request| async move { Response::ok(req.id, json!({})) });
+        let server = Server::bind(&path).await.unwrap();
+        let (tx, rx) = oneshot::channel::<()>();
+        let task = tokio::spawn(async move {
+            server
+                .run_with_shutdown(handler, async {
+                    let _ = rx.await;
+                })
+                .await
+        });
+
+        let mut framed = connect(&path).await;
+        let (response, _) = ask(&mut framed, r#"{"id":"s2","cmd":"subscribe"}"#).await;
+        assert!(!response.ok);
+        assert_eq!(
+            response.error.map(|err| err.code),
+            Some("unsupported_version".to_string())
+        );
+
+        let _ = tx.send(());
+        task.await.unwrap().unwrap();
+    }
+
+    #[tokio::test]
     async fn hello_reports_protocol_and_capabilities() {
         let (_dir, path) = socket_path();
         let handler = Arc::new(|req: Request| async move { Response::ok(req.id, json!({})) });
@@ -314,7 +455,9 @@ mod tests {
         let mut framed = connect(&path).await;
         let (response, result) = ask(
             &mut framed,
-            r#"{"id":"h","cmd":"hello","params":{"protocol_version":4,"client":"test"}}"#,
+            &format!(
+                r#"{{"id":"h","cmd":"hello","params":{{"protocol_version":{PROTOCOL_VERSION},"client":"test"}}}}"#
+            ),
         )
         .await;
         assert!(response.ok);

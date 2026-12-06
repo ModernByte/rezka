@@ -76,7 +76,7 @@
 | FR-083 | Graceful shutdown | [002](../specs/002-state-store-and-recovery.md) | Todo |
 | FR-090 | Логирование | [008](../specs/008-cli.md) | Todo |
 | FR-094 | `pause --all` / `cancel --all` | [008](../specs/008-cli.md) | Done |
-| FR-101 | Прогресс в реальном времени | [003](../specs/003-ipc-protocol.md) | Doing |
+| FR-101 | Прогресс в реальном времени | [003](../specs/003-ipc-protocol.md) | Done |
 | FR-102 | Статус каждого файла/эпизода | [001](../specs/001-domain-model.md) | Done |
 
 ### Phase 2 — TUI + поиск

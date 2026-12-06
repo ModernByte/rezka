@@ -7,6 +7,7 @@
 //! `retry`, `doctor`) реализованы в [`DaemonHandler`].
 
 mod download;
+mod events;
 mod handler;
 
 use std::path::{Path, PathBuf};
@@ -27,6 +28,7 @@ use rezka_search::{
 use tokio::sync::{Notify, watch};
 
 pub use download::{DownloadRunner, JobControl, JobExecutor, RunnerConfig};
+pub use events::{EventBus, event_name};
 pub use handler::DaemonHandler;
 
 /// Ошибки демона.
@@ -113,6 +115,7 @@ pub async fn run(options: DaemonOptions) -> Result<(), DaemonError> {
     let runner_config = RunnerConfig::from_config(&config)?;
     let notify = Arc::new(Notify::new());
     let control = JobControl::new();
+    let events = EventBus::new();
     let handler = Arc::new(
         DaemonHandler::with_control(
             store.clone(),
@@ -121,12 +124,22 @@ pub async fn run(options: DaemonOptions) -> Result<(), DaemonError> {
             config.failure,
             control.clone(),
         )
-        .with_search(build_search(&config)),
+        .with_search(build_search(&config))
+        .with_events(events.clone()),
     );
-    let runner = DownloadRunner::new(store, resolver, downloader, runner_config, notify, control);
+    let runner = DownloadRunner::new(
+        store,
+        resolver,
+        downloader,
+        runner_config,
+        notify,
+        control,
+        events.clone(),
+    );
 
     let server = Server::bind(&options.socket_path)
         .await?
+        .with_events(events.sender())
         .with_capabilities(vec![
             "ping".to_string(),
             "list".to_string(),
@@ -138,6 +151,7 @@ pub async fn run(options: DaemonOptions) -> Result<(), DaemonError> {
             "resume".to_string(),
             "cancel".to_string(),
             "retry".to_string(),
+            "subscribe".to_string(),
             "doctor".to_string(),
         ]);
 

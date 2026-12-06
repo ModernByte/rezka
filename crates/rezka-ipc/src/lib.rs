@@ -13,7 +13,7 @@ pub mod protocol;
 pub mod server;
 
 #[cfg(unix)]
-pub use client::{Client, ClientError};
+pub use client::{Client, ClientError, Subscription};
 pub use protocol::*;
 #[cfg(unix)]
 pub use server::{Handler, Server, ServerError};

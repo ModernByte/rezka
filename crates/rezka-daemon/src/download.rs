@@ -23,6 +23,8 @@ use rezka_resolver::{ResolveError, ResolveOpts, ResolvedFile, ResolvedTitle, Res
 use tokio::sync::{Notify, watch};
 use tokio::task::JoinSet;
 
+use crate::events::EventBus;
+
 /// Настройки фонового загрузчика.
 #[derive(Debug, Clone)]
 pub struct RunnerConfig {
@@ -120,6 +122,7 @@ pub struct JobExecutor {
     resolver: Arc<dyn Resolver>,
     downloader: Arc<dyn Downloader>,
     config: RunnerConfig,
+    events: EventBus,
 }
 
 impl JobExecutor {
@@ -129,12 +132,14 @@ impl JobExecutor {
         resolver: Arc<dyn Resolver>,
         downloader: Arc<dyn Downloader>,
         config: RunnerConfig,
+        events: EventBus,
     ) -> Self {
         Self {
             store,
             resolver,
             downloader,
             config,
+            events,
         }
     }
 
@@ -921,7 +926,11 @@ impl JobExecutor {
         let mut job = job.clone();
         self.apply_control(&mut job);
         let store = self.store.lock().map_err(|_| store_lock_error())?;
-        store.persist(&job, events).map_err(map_store)
+        store.persist(&job, events).map_err(map_store)?;
+        drop(store);
+        // Публикуем только после успешной записи в event log.
+        self.events.publish_all(events);
+        Ok(())
     }
 
     /// Не даёт исполнителю перезаписать `Paused`/`Cancelled`, выставленные
@@ -960,12 +969,14 @@ impl DownloadRunner {
         config: RunnerConfig,
         notify: Arc<Notify>,
         control: JobControl,
+        events: EventBus,
     ) -> Self {
         let executor = Arc::new(JobExecutor::new(
             store.clone(),
             resolver,
             downloader,
             config.clone(),
+            events,
         ));
         Self {
             executor,
@@ -1577,7 +1588,13 @@ mod tests {
         downloader: Arc<dyn Downloader>,
         dir: &TempDir,
     ) -> JobExecutor {
-        JobExecutor::new(store, resolver, downloader, config(dir))
+        JobExecutor::new(
+            store,
+            resolver,
+            downloader,
+            config(dir),
+            EventBus::default(),
+        )
     }
 
     #[tokio::test]
@@ -1603,6 +1620,39 @@ mod tests {
         assert_eq!(stored.progress.downloaded_bytes, 10);
         assert_eq!(stored.progress.total_bytes, Some(10));
         assert_eq!(stored.progress.fraction(), Some(1.0));
+    }
+
+    #[tokio::test]
+    async fn events_are_published_after_persist() {
+        let dir = TempDir::new().unwrap();
+        let store = store();
+        let bus = EventBus::new();
+        let mut rx = bus.sender().subscribe();
+        let executor = JobExecutor::new(
+            store.clone(),
+            Arc::new(MovieResolver::new()),
+            Arc::new(FakeDownloader::ok()),
+            config(&dir),
+            bus,
+        );
+
+        executor.execute(job(&movie_title())).await.unwrap();
+
+        let mut events = Vec::new();
+        while let Ok(event) = rx.try_recv() {
+            events.push(event);
+        }
+        assert!(
+            events
+                .iter()
+                .any(|event| event.event == "artifact.completed"),
+            "нет artifact.completed: {events:?}"
+        );
+        let last_status = events
+            .iter()
+            .rfind(|event| event.event == "job.status")
+            .expect("нет job.status");
+        assert_eq!(last_status.data["to"], "completed");
     }
 
     #[tokio::test]
@@ -1738,6 +1788,7 @@ mod tests {
             config(&dir),
             notify.clone(),
             JobControl::new(),
+            EventBus::default(),
         );
         let (tx, rx) = watch::channel(false);
         let handle = tokio::spawn(runner.run(rx));
@@ -1825,6 +1876,7 @@ mod tests {
             config(&dir),
             notify,
             JobControl::new(),
+            EventBus::default(),
         );
         let (tx, rx) = watch::channel(false);
         let handle = tokio::spawn(runner.run(rx));
@@ -2277,6 +2329,7 @@ mod tests {
             config(&dir),
             notify,
             control,
+            EventBus::default(),
         );
 
         let (tx, rx) = watch::channel(false);

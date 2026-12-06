@@ -7,7 +7,7 @@ use serde_json::Value;
 use tokio::net::UnixStream;
 use tokio_util::codec::{Framed, LinesCodec};
 
-use crate::protocol::{HelloParams, HelloResult, PROTOCOL_VERSION, Request, Response};
+use crate::protocol::{Event, HelloParams, HelloResult, PROTOCOL_VERSION, Request, Response};
 
 /// Максимальная длина строки протокола (должна совпадать с сервером).
 const MAX_LINE_BYTES: usize = 1 << 20;
@@ -31,6 +31,13 @@ pub enum ClientError {
 
 /// Клиент IPC.
 pub struct Client {
+    framed: Framed<UnixStream, LinesCodec>,
+}
+
+/// Подписка на поток событий демона (`subscribe`).
+///
+/// Владеет соединением: после подписки команды в нём не отправляются.
+pub struct Subscription {
     framed: Framed<UnixStream, LinesCodec>,
 }
 
@@ -75,6 +82,30 @@ impl Client {
         let response = self.call(Request::new("ping", "ping", Value::Null)).await?;
         into_result(response).map(|_| ())
     }
+
+    /// Подписывается на поток событий.
+    ///
+    /// Возвращает ошибку, если демон не поддерживает `subscribe`.
+    pub async fn subscribe(mut self) -> Result<Subscription, ClientError> {
+        let response = self
+            .call(Request::new("subscribe", "subscribe", Value::Null))
+            .await?;
+        into_result(response)?;
+        Ok(Subscription {
+            framed: self.framed,
+        })
+    }
+}
+
+impl Subscription {
+    /// Ждёт следующее событие; `None` — сервер закрыл поток.
+    pub async fn recv(&mut self) -> Result<Option<Event>, ClientError> {
+        let Some(frame) = self.framed.next().await else {
+            return Ok(None);
+        };
+        let line = frame.map_err(|err| ClientError::Unexpected(err.to_string()))?;
+        Ok(Some(serde_json::from_str(&line)?))
+    }
 }
 
 fn into_result(response: Response) -> Result<Value, ClientError> {
@@ -117,6 +148,40 @@ mod tests {
         let hello = client.hello("test-client").await.unwrap();
         assert_eq!(hello.protocol_version, PROTOCOL_VERSION);
         client.ping().await.unwrap();
+
+        let _ = tx.send(());
+        task.await.unwrap().unwrap();
+    }
+
+    #[tokio::test]
+    async fn subscribe_receives_events() {
+        use crate::protocol::Event;
+        use tokio::sync::broadcast;
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("rezka.sock");
+        let (events_tx, _) = broadcast::channel::<Event>(8);
+        let handler = Arc::new(|req: Request| async move { Response::ok(req.id, json!({})) });
+        let server = Server::bind(&path)
+            .await
+            .unwrap()
+            .with_events(events_tx.clone());
+        let (tx, rx) = oneshot::channel::<()>();
+        let task = tokio::spawn(async move {
+            server
+                .run_with_shutdown(handler, async {
+                    let _ = rx.await;
+                })
+                .await
+        });
+
+        let client = Client::connect(&path).await.unwrap();
+        let mut subscription = client.subscribe().await.unwrap();
+        events_tx
+            .send(Event::new("job.status", json!({ "job_id": "j1" })))
+            .unwrap();
+        let event = subscription.recv().await.unwrap().unwrap();
+        assert_eq!(event.event, "job.status");
 
         let _ = tx.send(());
         task.await.unwrap().unwrap();
