@@ -1,6 +1,6 @@
 # SPEC 003: IPC-протокол
 
-- **Статус:** accepted (v0.29.0, protocol v5)
+- **Статус:** accepted (v0.30.0, protocol v6)
 - **Дата:** 2026-12-03
 - **Требования:** FR-070, FR-071, FR-072
 - **Связанные:** ADR-0002, ADR-0014, [`../architecture/ipc-protocol.md`](../architecture/ipc-protocol.md)
@@ -67,8 +67,9 @@
 | `subscribe` | подписка на поток событий |
 | `doctor` | диагностика |
 
-> **Реализация v0.29:** работают `hello`, `ping`, `add`, `search`, `resolve`,
-> `list`, `get`, `pause`, `resume`, `cancel`, `retry`, `subscribe`, `doctor`;
+> **Реализация v0.30:** работают `hello`, `ping`, `add`, `search`, `resolve`,
+> `list`, `get`, `pause`, `resume`, `cancel`, `retry`, `set_priority`,
+> `subscribe`, `doctor`;
 > загрузчик в демоне обновляет статусы и прогресс, `get` отдаёт `files`.
 > Остальные команды — контракт на будущее.
 
@@ -135,6 +136,23 @@
   остаётся; `cancel` переводит незавершённые артефакты в `interrupted`.
 - `resume`/`retry` будят runner через тот же `Notify`, что и `add`.
 
+### Приоритет (`set_priority`)
+
+```json
+{ "id": "p1", "cmd": "set_priority", "params": { "id": "...", "priority": "high" } }
+```
+
+Ответ: `{ "affected": 1, "ids": ["..."], "priority": "high" }`; если приоритет
+уже такой — `affected: 0`.
+
+- Менять можно в статусах `pending`, `ready`, `paused`, `interrupted`; для
+  `resolving`/`downloading` и терминальных — `conflict` (приоритет влияет
+  только на выбор следующей задачи).
+- Неизвестный `id` → `not_found`; `priority` вне `low`/`normal`/`high` —
+  `bad_request`.
+- Изменение пишется в event log (`JobPriorityChanged`) и публикуется
+  подписчикам как `job.priority`; runner будится, чтобы пересмотреть очередь.
+
 ### Пример `add`
 
 ```json
@@ -197,7 +215,7 @@
   "total_bytes": 456 } }
 ```
 
-Имена событий: `job.created`, `job.status`, `job.progress`,
+Имена событий: `job.created`, `job.status`, `job.priority`, `job.progress`,
 `artifact.completed`, `artifact.failed`, `quality.downgraded`,
 `episode.skipped`, `config.updated`, `daemon.started`, `daemon.stopped`.
 Поле `data` — сериализованное доменное событие (`kind` + поля, SPEC 001).
@@ -213,7 +231,7 @@
 Первое сообщение соединения:
 
 ```json
-{ "cmd": "hello", "params": { "protocol_version": 5, "client": "noctalia-plugin/0.1" } }
+{ "cmd": "hello", "params": { "protocol_version": 6, "client": "noctalia-plugin/0.1" } }
 ```
 
 Сервер отвечает поддерживаемой версией и списком capabilities. Несовместимость
@@ -224,7 +242,8 @@
 `episodes` (ADR-0014); v3 — аддитивное поле `files` в ответе `add`/`get`
 (статусы и прогресс по каждому файлу, FR-102); v4 — аддитивные
 `progress.skipped_files` и статус файла `skipped` (SPEC 007); v5 — команда
-`subscribe` и capability `subscribe` (FR-101).
+`subscribe` и capability `subscribe` (FR-101); v6 — команда `set_priority` и
+событие `job.priority` (FR-134).
 
 ## Ошибки
 
@@ -245,7 +264,7 @@
   [ADR-0014](../adr/0014-async-ipc-handler.md).
 - Демон (`rezka-daemon`) реализует `add`, `get`, `list`, `doctor`; capabilities:
   `ping`, `list`, `get`, `add`, `search`, `resolve`, `pause`, `resume`, `cancel`,
-  `retry`, `subscribe`, `doctor`.
+  `retry`, `set_priority`, `subscribe`, `doctor`.
 - `subscribe`: сервер отвечает ack и пересылает события из
   `rezka-daemon::EventBus` (broadcast); доменные события публикуются после
   успешной записи в event log.

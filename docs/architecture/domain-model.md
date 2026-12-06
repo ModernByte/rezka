@@ -178,6 +178,6 @@ series_template = "{{title}}_S{{season:02}}E{{episode:02}}.{{ext}}"
 
 ## События (Event Log)
 
-`JobCreated`, `JobStatusChanged`, `ArtifactProgress`, `ArtifactCompleted`,  
-`ArtifactFailed`, `QualityDowngraded`, `EpisodeSkipped`, `ConfigUpdated`,  
-`DaemonStarted`, `DaemonStopped` и т.д.
+`JobCreated`, `JobStatusChanged`, `JobPriorityChanged`, `ArtifactProgress`,
+`ArtifactCompleted`, `ArtifactFailed`, `QualityDowngraded`, `EpisodeSkipped`,
+`ConfigUpdated`, `DaemonStarted`, `DaemonStopped` и т.д.

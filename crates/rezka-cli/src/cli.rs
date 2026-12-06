@@ -161,6 +161,17 @@ pub enum Command {
         #[arg(long)]
         all: bool,
     },
+    /// Изменить приоритет задачи в очереди.
+    Priority {
+        /// Идентификатор задачи.
+        id: String,
+        /// Новый приоритет.
+        #[arg(value_enum)]
+        priority: PriorityArg,
+        /// Машиночитаемый вывод.
+        #[arg(long)]
+        json: bool,
+    },
     /// Конфигурация.
     Config {
         /// Действие с конфигурацией.
@@ -186,6 +197,17 @@ pub enum PriorityArg {
     Normal,
     /// Высокий.
     High,
+}
+
+impl PriorityArg {
+    /// Строковое представление для вывода.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            PriorityArg::Low => "low",
+            PriorityArg::Normal => "normal",
+            PriorityArg::High => "high",
+        }
+    }
 }
 
 impl From<PriorityArg> for Priority {

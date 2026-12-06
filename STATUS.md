@@ -4,8 +4,8 @@
 > Детали — в [roadmap](docs/plans/roadmap.md) и [backlog](docs/plans/backlog.md).
 
 - **Текущая фаза:** Phase 1 — Resolve + Download MVP (ядро)
-- **Текущая версия:** `0.29.0`
-- **Последний PR:** `subscribe` и прогресс в реальном времени
+- **Текущая версия:** `0.30.0`
+- **Последний PR:** `set_priority` в IPC, CLI и TUI
 - **Обновлено:** 2026-12-05
 
 ---
@@ -74,6 +74,8 @@
       250 тестов.
 - [x] **`subscribe`**: `EventBus` (broadcast) + `Client::subscribe`;
       TUI обновляет очередь по событиям; IPC v5 — 257 тестов.
+- [x] **`set_priority`**: IPC + `rezka priority` + `+`/`-` в TUI, событие
+      `job.priority`; IPC v6 — 263 теста.
 
 ## Следующее (ближайшие PR)
 
@@ -82,7 +84,7 @@
       `skip`/`retry`/`fail`; загрузка субтитров.
 - [ ] **Постеры в TUI** (FR-137): Sixel/Kitty/half-block + fallback
       (сейчас — URL постера).
-- [ ] **`set_priority` и `config.get/set` в IPC** (SPEC 003): сейчас только CLI.
+- [ ] **`config.get/set` в IPC** (SPEC 003): сейчас конфиг правится CLI.
 - [ ] **Phase 2.5** — `PKGBUILD`, подпись, собственный pacman-репозиторий.
 
 ## Follow-ups

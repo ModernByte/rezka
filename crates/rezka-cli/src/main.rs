@@ -6,12 +6,12 @@ use std::path::Path;
 use std::process::ExitCode;
 
 use clap::Parser;
-use rezka_core::{Config, ConfigError};
+use rezka_core::{Config, ConfigError, Priority};
 use rezka_daemon::DaemonOptions;
 use rezka_ipc::{AddParams, Client, Request};
 use serde_json::{Value, json};
 
-use cli::{Cli, Command, ConfigCmd, exit_code};
+use cli::{Cli, Command, ConfigCmd, PriorityArg, exit_code};
 
 #[tokio::main]
 async fn main() -> ExitCode {
@@ -73,6 +73,9 @@ async fn main() -> ExitCode {
         Command::Resume { id, all } => client_control(&socket, "resume", id, all).await,
         Command::Cancel { id, all } => client_control(&socket, "cancel", id, all).await,
         Command::Retry { id, all } => client_control(&socket, "retry", id, all).await,
+        Command::Priority { id, priority, json } => {
+            client_set_priority(&socket, id, priority, json).await
+        }
         Command::Config { cmd } => run_config(cmd, &config_path),
     }
 }
@@ -209,6 +212,33 @@ async fn client_control(socket: &Path, cmd: &str, id: Option<String>, all: bool)
         println!("нет подходящих задач");
     } else {
         println!("{cmd}: затронуто {affected}");
+    }
+    ExitCode::from(exit_code::OK)
+}
+
+async fn client_set_priority(
+    socket: &Path,
+    id: String,
+    priority: PriorityArg,
+    json: bool,
+) -> ExitCode {
+    let mut client = match connect_client(socket).await {
+        Ok(client) => client,
+        Err(code) => return code,
+    };
+    let params = json!({ "id": id, "priority": Priority::from(priority) });
+    let result = match call_json(&mut client, "set_priority", params).await {
+        Ok(result) => result,
+        Err(code) => return code,
+    };
+    if json {
+        return print_json(&result);
+    }
+    let affected = result["affected"].as_u64().unwrap_or(0);
+    if affected == 0 {
+        println!("{id}: приоритет уже {}", priority.as_str());
+    } else {
+        println!("{id}: приоритет {}", priority.as_str());
     }
     ExitCode::from(exit_code::OK)
 }
