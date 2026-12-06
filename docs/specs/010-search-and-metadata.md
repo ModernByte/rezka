@@ -1,6 +1,6 @@
 # SPEC 010: Поиск и метаданные HDrezka
 
-- **Статус:** accepted (поиск в демоне/CLI — v0.24.0; карточка тайтла — следующий шаг)
+- **Статус:** accepted (поиск — v0.24.0; карточка `resolve` — v0.25.0; TUI — следующий шаг)
 - **Дата:** 2026-12-03
 - **Требования:** FR-120, FR-121, FR-122, FR-123, FR-124, FR-125, FR-127
 - **Связанные:** [ADR-0009](../adr/0009-api-first-data-access.md), [SPEC 004](004-resolver.md), [`../research/hdrezka-data-access.md`](../research/hdrezka-data-access.md)
@@ -58,6 +58,8 @@ struct SearchPage {
 4. Постер: возвращаем `poster_url`; загрузка/декодирование — на стороне клиента
    (SPEC 011).
 5. Кэш: `search` — короткий TTL; `title_metadata` — длинный TTL (SPEC 002/кэш).
+6. Карточка в IPC — команда `resolve` (SPEC 003): возвращает `ResolvedTitle`
+   из resolver'а, включая постер, описание, озвучки и сезоны.
 6. Пагинация: `page`/`has_more` (FR-125).
 
 ## Ошибки

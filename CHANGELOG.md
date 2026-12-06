@@ -3,6 +3,25 @@
 Формат основан на [Keep a Changelog](https://keepachangelog.com/ru/1.1.0/).
 Версионирование — [SemVer](https://semver.org/lang/ru/).
 
+## [0.25.0] - 2026-12-06
+
+### Added
+
+- **Карточка тайтла**: IPC-команда `resolve` и CLI `rezka resolve <url>`.
+  - параметр `url`; ответ `{ "title": ResolvedTitle }` — URL, тип, название,
+    оригинальное название, год, постер, описание, озвучки (id/название/флаги),
+    сезоны и серии;
+  - задача в очередь не ставится — только чтение для карточки и TUI;
+  - пустой `url` → `bad_request`; ошибки resolver'а → `not_found` /
+    `resolver_failed` / `internal` (как в `add`).
+- CLI печатает карточку человекочитаемо (`--json` — полный `ResolvedTitle`).
+- Capabilities демона: `resolve`.
+
+### Changed
+
+- SPEC 003/008/010, roadmap, backlog (FR-122 → Done), `STATUS.md`.
+- Тесты: всего 240.
+
 ## [0.24.0] - 2026-12-05
 
 ### Added

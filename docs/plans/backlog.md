@@ -85,7 +85,7 @@
 |----|------------|-------|--------|
 | FR-120 | Поиск по HDrezka по запросу | [010](../specs/010-search-and-metadata.md) | Done |
 | FR-121 | Результаты: постер, название, год, рейтинг | [010](../specs/010-search-and-metadata.md) | Done |
-| FR-122 | Карточка тайтла: описание, постер | [010](../specs/010-search-and-metadata.md) | Todo |
+| FR-122 | Карточка тайтла: описание, постер | [010](../specs/010-search-and-metadata.md) | Done |
 | FR-123 | Выбор из поиска → resolve → add | [010](../specs/010-search-and-metadata.md) | Todo |
 | FR-124 | API-first, иначе HTML-парсинг | [ADR-0009](../adr/0009-api-first-data-access.md) | Doing |
 | FR-130 | TUI как основной интерфейс | [011](../specs/011-tui.md) | Todo |

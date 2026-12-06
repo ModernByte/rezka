@@ -65,6 +65,7 @@ async fn main() -> ExitCode {
             page,
             json,
         } => client_search(&socket, &query, category, year, page, json).await,
+        Command::Resolve { url, json } => client_resolve(&socket, &url, json).await,
         Command::Pause { id, all } => client_control(&socket, "pause", id, all).await,
         Command::Resume { id, all } => client_control(&socket, "resume", id, all).await,
         Command::Cancel { id, all } => client_control(&socket, "cancel", id, all).await,
@@ -207,6 +208,61 @@ async fn client_control(socket: &Path, cmd: &str, id: Option<String>, all: bool)
         println!("{cmd}: затронуто {affected}");
     }
     ExitCode::from(exit_code::OK)
+}
+
+async fn client_resolve(socket: &Path, url: &str, json: bool) -> ExitCode {
+    let mut client = match connect_client(socket).await {
+        Ok(client) => client,
+        Err(code) => return code,
+    };
+    let result = match call_json(&mut client, "resolve", json!({ "url": url })).await {
+        Ok(result) => result,
+        Err(code) => return code,
+    };
+    let title = result.get("title").cloned().unwrap_or(Value::Null);
+    if json {
+        return print_json(&title);
+    }
+    print_title(&title);
+    ExitCode::from(exit_code::OK)
+}
+
+fn print_title(title: &Value) {
+    println!("название: {}", title["title"].as_str().unwrap_or("?"));
+    if let Some(original) = title["original_title"].as_str()
+        && !original.is_empty()
+    {
+        println!("оригинал: {original}");
+    }
+    if let Some(year) = title["year"].as_u64() {
+        println!("год:      {year}");
+    }
+    println!("тип:      {}", kind_label(title["kind"].as_str()));
+    println!("url:      {}", title["url"].as_str().unwrap_or("?"));
+    if let Some(poster) = title["poster_url"].as_str() {
+        println!("постер:   {poster}");
+    }
+    if let Some(description) = title["description"].as_str()
+        && !description.is_empty()
+    {
+        println!("описание: {description}");
+    }
+    if let Some(voices) = title["voices"].as_array()
+        && !voices.is_empty()
+    {
+        let names: Vec<&str> = voices
+            .iter()
+            .filter_map(|voice| voice["name"].as_str())
+            .collect();
+        println!("озвучки:  {}", names.join(", "));
+    }
+    if let Some(seasons) = title["seasons"].as_array() {
+        for season in seasons {
+            let number = season["number"].as_u64().unwrap_or(0);
+            let episodes = season["episodes"].as_array().map(Vec::len).unwrap_or(0);
+            println!("сезон {number}: {episodes} серий");
+        }
+    }
 }
 
 async fn client_search(
