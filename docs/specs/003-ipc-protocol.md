@@ -1,6 +1,6 @@
 # SPEC 003: IPC-протокол
 
-- **Статус:** accepted (v0.30.0, protocol v6)
+- **Статус:** accepted (v0.33.3, protocol v7)
 - **Дата:** 2026-12-03
 - **Требования:** FR-070, FR-071, FR-072
 - **Связанные:** ADR-0002, ADR-0014, [`../architecture/ipc-protocol.md`](../architecture/ipc-protocol.md)
@@ -57,6 +57,7 @@
 | `add` | добавить тайтл в очередь |
 | `search` | поиск тайтлов (метаданные: постер, описание, год, рейтинг) |
 | `resolve` | только получить информацию (без постановки) |
+| `poster` | локальный файл постера из кэша демона |
 | `list` | список job'ов (фильтры) |
 | `get` | детали job |
 | `pause` / `resume` | приостановить / возобновить |
@@ -67,9 +68,9 @@
 | `subscribe` | подписка на поток событий |
 | `doctor` | диагностика |
 
-> **Реализация v0.30:** работают `hello`, `ping`, `add`, `search`, `resolve`,
-> `list`, `get`, `pause`, `resume`, `cancel`, `retry`, `set_priority`,
-> `subscribe`, `doctor`;
+> **Реализация v0.33:** работают `hello`, `ping`, `add`, `search`, `resolve`,
+> `poster`, `list`, `get`, `pause`, `resume`, `cancel`, `retry`,
+> `set_priority`, `subscribe`, `doctor`;
 > загрузчик в демоне обновляет статусы и прогресс, `get` отдаёт `files`.
 > Остальные команды — контракт на будущее.
 
@@ -114,6 +115,26 @@
 - Ошибка провайдера → `search_failed`; `retryable = true` только для
   временных сбоев (`Transient`).
 - Кэш поиска — в демоне (`CachedSearchProvider`, TTL 60 с, 64 записи).
+
+### Постер (`poster`)
+
+```json
+{ "id": "1", "cmd": "poster", "params": { "url": "https://static.hdrezka.ac/..." } }
+```
+
+Ответ: `{ "path": "...", "bytes": 53214, "mime": "image/jpeg", "cached": true }`.
+
+- Демон скачивает постер и кладёт файл в кэш
+  (`$XDG_CACHE_HOME/rezka/posters`, ключ — SHA-256 от URL, права `0600`);
+  клиенту отдаётся путь. Повторный вызов возвращает `cached: true` без сети.
+- `refresh = true` (необязательное поле) игнорирует кэш.
+- Разрешён только `https`; тело ≤ 2 MiB; формат — по сигнатуре
+  (PNG/JPEG/WebP/GIF).
+- Пустой/некорректный/не-https URL → `bad_request`.
+- Сеть, неподдерживаемый формат или превышение размера → `poster_failed`;
+  `retryable = true` только для сетевых сбоев.
+- Декодирование и отрисовка — на стороне клиента
+  ([ADR-0017](../adr/0017-poster-cache-in-daemon.md)).
 
 ### Управление задачами (`pause`/`resume`/`cancel`/`retry`)
 
@@ -234,7 +255,7 @@
 Первое сообщение соединения:
 
 ```json
-{ "cmd": "hello", "params": { "protocol_version": 6, "client": "noctalia-plugin/0.1" } }
+{ "cmd": "hello", "params": { "protocol_version": 7, "client": "noctalia-plugin/0.1" } }
 ```
 
 Сервер отвечает поддерживаемой версией и списком capabilities. Несовместимость
@@ -246,15 +267,17 @@
 (статусы и прогресс по каждому файлу, FR-102); v4 — аддитивные
 `progress.skipped_files` и статус файла `skipped` (SPEC 007); v5 — команда
 `subscribe` и capability `subscribe` (FR-101); v6 — команда `set_priority` и
-событие `job.priority` (FR-134).
+событие `job.priority` (FR-134); v7 — команда `poster` и код ошибки
+`poster_failed` (FR-137).
 
 ## Ошибки
 
 Стабильные `code`: `bad_request`, `not_found`, `resolver_failed`,
-`search_failed`, `conflict`, `internal`, `unsupported_version`. Флаг
-`retryable` указывает клиенту, имеет ли смысл повторить.
+`search_failed`, `poster_failed`, `conflict`, `internal`,
+`unsupported_version`. Флаг `retryable` указывает клиенту, имеет ли смысл
+повторить.
 
-## Реализация сервера (v5)
+## Реализация сервера (v7)
 
 - `rezka-ipc::Server::bind(path)` создаёт Unix-сокет и выставляет права `0600`.
 - Устаревший сокет удаляется **только** если это действительно сокет; если на
@@ -265,9 +288,9 @@
   `Handler`.
 - `Handler` асинхронный (`async-trait`) — `add` ходит в сеть; см.
   [ADR-0014](../adr/0014-async-ipc-handler.md).
-- Демон (`rezka-daemon`) реализует `add`, `get`, `list`, `doctor`; capabilities:
-  `ping`, `list`, `get`, `add`, `search`, `resolve`, `pause`, `resume`, `cancel`,
-  `retry`, `set_priority`, `subscribe`, `doctor`.
+- Демон (`rezka-daemon`) реализует `add`, `get`, `list`, `poster`, `doctor`;
+  capabilities: `ping`, `list`, `get`, `add`, `search`, `resolve`, `poster`,
+  `pause`, `resume`, `cancel`, `retry`, `set_priority`, `subscribe`, `doctor`.
 - `subscribe`: сервер отвечает ack и пересылает события из
   `rezka-daemon::EventBus` (broadcast); доменные события публикуются после
   успешной записи в event log.
@@ -280,7 +303,8 @@
 
 ## Критерии приёмки
 
-- [x] Contract-тесты параметров `add`/`get` и кодов ошибок.
+- [x] Contract-тесты параметров `add`/`get`/`poster` и кодов ошибок.
+- [x] `poster` не ходит в сеть при повторном запросе и отвергает не-https.
 - [ ] Contract-тесты: golden request/response для каждой команды.
 - [x] `subscribe` доставляет события без потери порядка (broadcast; отставший
   подписчик получает `stream.lagged`).

@@ -83,10 +83,10 @@ JSON Lines (одна команда / событие = одна строка).
 | `subscribe` | Подписка на события | ✓ |
 | `doctor` | Диагностика | ✓ |
 
-Актуальная версия протокола — **6**: `add` принимает `from`/`to` (а не строку
+Актуальная версия протокола — **7**: `add` принимает `from`/`to` (а не строку
 `episodes`), добавлены `get`, `progress.skipped_files`, статус `skipped`,
-`pause`/`resume`/`cancel`/`retry`, `set_priority` и `subscribe` (поток событий
-в соединении).
+`pause`/`resume`/`cancel`/`retry`, `set_priority`, `poster` (локальный файл
+постера из кэша демона) и `subscribe` (поток событий в соединении).
 Обработчик команд асинхронный
 ([ADR-0014](../adr/0014-async-ipc-handler.md)). Полный контракт —
 [SPEC 003](../specs/003-ipc-protocol.md).
@@ -135,7 +135,7 @@ JSON Lines (одна команда / событие = одна строка).
 В каждом соединении клиент сначала отправляет:
 
 ```json
-{ "cmd": "hello", "params": { "protocol_version": 6, "client": "noctalia-plugin/0.1" } }
+{ "cmd": "hello", "params": { "protocol_version": 7, "client": "noctalia-plugin/0.1" } }
 ```
 
 Сервер отвечает поддерживаемой версией и capabilities.
