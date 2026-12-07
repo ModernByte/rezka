@@ -9,6 +9,7 @@
 mod theme;
 mod ui;
 
+use std::collections::HashMap;
 use std::io::{self, stdout};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -57,14 +58,17 @@ pub struct TuiOptions {
     pub socket: PathBuf,
     /// Режим постеров.
     pub posters: PosterMode,
+    /// Проверять реальное качество выбранного потока (`[tui].probe_quality`).
+    pub probe_quality: bool,
 }
 
 impl TuiOptions {
-    /// Параметры по умолчанию: автоопределение постера.
+    /// Параметры по умолчанию: автоопределение постера, probe включён.
     pub fn new(socket: PathBuf) -> Self {
         Self {
             socket,
             posters: PosterMode::Auto,
+            probe_quality: true,
         }
     }
 }
@@ -286,6 +290,14 @@ pub(crate) struct App {
     pub(crate) subtitles_ru: bool,
     /// Субтитры EN.
     pub(crate) subtitles_en: bool,
+    /// Проверка реального качества включена (`[tui].probe_quality`).
+    pub(crate) probe_enabled: bool,
+    /// Результат probe для текущего выбора (или `None`).
+    pub(crate) probe: Option<Value>,
+    /// Ключ выбора, для которого probe уже запрошен.
+    pub(crate) probe_requested: Option<String>,
+    /// Кэш результатов probe по ключу (`None` — проверка не удалась).
+    pub(crate) probe_cache: HashMap<String, Option<Value>>,
     /// Кликабельные области (обновляются при отрисовке).
     pub(crate) hits: HitAreas,
 }
@@ -324,6 +336,10 @@ impl App {
             quality_selected: 0,
             subtitles_ru: true,
             subtitles_en: false,
+            probe_enabled: true,
+            probe: None,
+            probe_requested: None,
+            probe_cache: HashMap::new(),
             hits: HitAreas::default(),
         }
     }
@@ -376,6 +392,41 @@ impl App {
                 self.poster_failed = Some(url);
                 self.poster_error = Some(error);
             }
+        }
+    }
+
+    /// Ключ текущего выбора для probe: `url|voice|quality`.
+    ///
+    /// Кэш и «в полёте» сравниваются по нему, поэтому переключение озвучки или
+    /// качества само по себе запрашивает новую проверку.
+    fn current_probe_key(&self) -> Option<String> {
+        if !self.probe_enabled || self.screen != Screen::Title {
+            return None;
+        }
+        let title = self.title.as_ref()?;
+        let url = title["url"].as_str()?;
+        let voice = title["voices"]
+            .as_array()
+            .and_then(|voices| voices.get(self.voice_selected))
+            .and_then(|voice| voice["id"].as_str())
+            .unwrap_or("");
+        let quality = title["qualities"]
+            .as_array()
+            .and_then(|qualities| qualities.get(self.quality_selected))
+            .and_then(|item| item["quality"].as_str().or_else(|| item["label"].as_str()))
+            .unwrap_or("");
+        Some(format!("{url}|{voice}|{quality}"))
+    }
+
+    /// Применяет результат probe; устаревшие ответы кэшируются, но не рисуются.
+    fn apply_probe(&mut self, key: String, result: Result<Value, String>) {
+        let value = result.ok().and_then(|result| result.get("probe").cloned());
+        self.probe_cache.insert(key.clone(), value.clone());
+        if self.probe_requested.as_deref() == Some(key.as_str()) {
+            self.probe_requested = None;
+        }
+        if self.current_probe_key().as_deref() == Some(key.as_str()) {
+            self.probe = value;
         }
     }
 
@@ -492,6 +543,13 @@ enum Msg {
     Control(Result<Value, String>),
     /// Событие демона (подписка `subscribe`).
     Daemon(rezka_ipc::Event),
+    /// Результат probe реального качества (ключ выбора, результат).
+    Probe {
+        /// Ключ выбора (`url|voice|quality`).
+        key: String,
+        /// Ответ демона (`probe`) или ошибка.
+        result: Result<Value, String>,
+    },
     /// Загруженный постер (URL, результат).
     Poster {
         /// URL постера.
@@ -522,6 +580,7 @@ pub async fn run(options: TuiOptions) -> Result<(), TuiError> {
     spawn_subscription(socket.clone(), tx.clone());
 
     let mut app = App::new(picker);
+    app.probe_enabled = options.probe_quality;
     let mut jobs_inflight = false;
     // Подписка ускоряет обновление очереди; опрос — резервный путь, если
     // событий нет (старый демон, переподключение).
@@ -533,6 +592,7 @@ pub async fn run(options: TuiOptions) -> Result<(), TuiError> {
             break;
         }
         request_poster(&mut app, &tx, &socket);
+        request_probe(&mut app, &tx, &socket);
         tokio::select! {
             Some(msg) = rx.recv() => {
                 match msg {
@@ -547,6 +607,7 @@ pub async fn run(options: TuiOptions) -> Result<(), TuiError> {
                         app.apply_jobs(result);
                     }
                     Msg::Control(result) => app.apply_control(result),
+                    Msg::Probe { key, result } => app.apply_probe(key, result),
                     Msg::Poster { url, result } => app.apply_poster(url, result),
                     Msg::Daemon(event) => {
                         if matches!(
@@ -686,6 +747,52 @@ fn request_poster(app: &mut App, tx: &mpsc::UnboundedSender<Msg>, socket: &Path)
     tokio::spawn(async move {
         let result = load_poster(&socket, &url, picker).await;
         let _ = tx.send(Msg::Poster { url, result });
+    });
+}
+
+/// Запрашивает probe реального качества для текущего выбора в карточке.
+///
+/// Один `HEAD` + Range-запрос на каждый новый выбор (озвучка/качество);
+/// повторный выбор берётся из кэша. Ошибка probe не мешает работе карточки.
+fn request_probe(app: &mut App, tx: &mpsc::UnboundedSender<Msg>, socket: &Path) {
+    let Some(key) = app.current_probe_key() else {
+        app.probe = None;
+        return;
+    };
+    if let Some(cached) = app.probe_cache.get(&key) {
+        app.probe = cached.clone();
+        return;
+    }
+    if app.probe_requested.as_deref() == Some(key.as_str()) {
+        return;
+    }
+
+    let title = app.title.clone().unwrap_or(Value::Null);
+    let voice = title["voices"]
+        .as_array()
+        .and_then(|voices| voices.get(app.voice_selected))
+        .and_then(|voice| voice["id"].as_str())
+        .unwrap_or("");
+    let quality = title["qualities"]
+        .as_array()
+        .and_then(|qualities| qualities.get(app.quality_selected))
+        .and_then(|item| item["quality"].as_str().or_else(|| item["label"].as_str()))
+        .unwrap_or("");
+    let mut params = json!({ "url": title["url"].clone() });
+    if !voice.is_empty() {
+        params["voice"] = json!(voice);
+    }
+    if !quality.is_empty() {
+        params["quality"] = json!(quality);
+    }
+
+    app.probe = None;
+    app.probe_requested = Some(key.clone());
+    let socket = socket.to_path_buf();
+    let tx = tx.clone();
+    tokio::spawn(async move {
+        let result = call_once(&socket, "probe", params).await;
+        let _ = tx.send(Msg::Probe { key, result });
     });
 }
 
@@ -1360,6 +1467,93 @@ mod tests {
         assert_eq!(
             build_picker(PosterMode::Ascii).map(|p| p.protocol_type()),
             Some(ProtocolType::Halfblocks)
+        );
+    }
+
+    #[test]
+    fn probe_key_changes_with_voice_and_quality() {
+        let mut app = App::new(None);
+        app.apply_title(Ok(json!({
+            "title": {
+                "url": "https://rezka.ag/films/a",
+                "qualities": [{ "quality": "1080p" }, { "quality": "720p" }],
+                "voices": [
+                    { "id": "1", "name": "A", "is_default": true },
+                    { "id": "2", "name": "B", "is_default": false }
+                ]
+            }
+        })));
+        assert_eq!(
+            app.current_probe_key().as_deref(),
+            Some("https://rezka.ag/films/a|1|1080p")
+        );
+        app.quality_selected = 1;
+        assert_eq!(
+            app.current_probe_key().as_deref(),
+            Some("https://rezka.ag/films/a|1|720p")
+        );
+        app.voice_selected = 1;
+        assert_eq!(
+            app.current_probe_key().as_deref(),
+            Some("https://rezka.ag/films/a|2|720p")
+        );
+    }
+
+    #[test]
+    fn probe_key_is_none_when_disabled_or_off_title_screen() {
+        let mut app = App::new(None);
+        app.probe_enabled = false;
+        app.apply_title(Ok(
+            json!({ "title": { "url": "https://rezka.ag/films/a" } }),
+        ));
+        assert_eq!(app.current_probe_key(), None);
+        app.probe_enabled = true;
+        app.screen = Screen::Queue;
+        assert_eq!(app.current_probe_key(), None);
+    }
+
+    #[test]
+    fn stale_probe_response_is_cached_but_not_shown() {
+        let mut app = App::new(None);
+        app.apply_title(Ok(json!({
+            "title": {
+                "url": "https://rezka.ag/films/a",
+                "qualities": [{ "quality": "1080p" }, { "quality": "720p" }],
+                "voices": [{ "id": "1", "name": "A", "is_default": true }]
+            }
+        })));
+        let stale = "https://rezka.ag/films/a|1|720p".to_string();
+        app.probe_requested = Some(stale.clone());
+        app.quality_selected = 0;
+        app.apply_probe(stale.clone(), Ok(json!({ "probe": { "warning": true } })));
+
+        assert!(app.probe.is_none(), "ответ для другого выбора не рисуется");
+        assert_eq!(app.probe_requested, None);
+        assert!(
+            app.probe_cache.contains_key(&stale),
+            "результат закэширован"
+        );
+    }
+
+    #[test]
+    fn current_probe_result_is_shown() {
+        let mut app = App::new(None);
+        app.apply_title(Ok(json!({
+            "title": {
+                "url": "https://rezka.ag/films/a",
+                "qualities": [{ "quality": "1080p" }],
+                "voices": [{ "id": "1", "name": "A", "is_default": true }]
+            }
+        })));
+        let key = app.current_probe_key().unwrap();
+        app.probe_requested = Some(key.clone());
+        app.apply_probe(
+            key,
+            Ok(json!({ "probe": { "real": "720p", "warning": true } })),
+        );
+        assert_eq!(
+            app.probe.as_ref().and_then(|probe| probe["real"].as_str()),
+            Some("720p")
         );
     }
 

@@ -236,6 +236,11 @@ impl Default for SearchConfig {
 pub struct TuiConfig {
     /// Режим постеров.
     pub posters: PosterMode,
+    /// Проверять реальное качество выбранного потока (FR-006/012/018).
+    ///
+    /// Один `probe` стоит `HEAD` + 256 КиБ Range-запроса; при лимитированном
+    /// трафике проверку можно выключить.
+    pub probe_quality: bool,
     /// Тема.
     pub theme: String,
     /// Частота обновления, мс.
@@ -246,6 +251,7 @@ impl Default for TuiConfig {
     fn default() -> Self {
         Self {
             posters: PosterMode::Auto,
+            probe_quality: true,
             theme: "default".into(),
             tick_ms: 100,
         }

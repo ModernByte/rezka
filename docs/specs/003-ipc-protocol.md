@@ -1,6 +1,6 @@
 # SPEC 003: IPC-протокол
 
-- **Статус:** accepted (v0.33.3, protocol v7)
+- **Статус:** accepted (v0.34.0, protocol v8)
 - **Дата:** 2026-12-03
 - **Требования:** FR-070, FR-071, FR-072
 - **Связанные:** ADR-0002, ADR-0014, [`../architecture/ipc-protocol.md`](../architecture/ipc-protocol.md)
@@ -58,6 +58,7 @@
 | `search` | поиск тайтлов (метаданные: постер, описание, год, рейтинг) |
 | `resolve` | только получить информацию (без постановки) |
 | `poster` | локальный файл постера из кэша демона |
+| `probe` | реальное качество выбранного потока |
 | `list` | список job'ов (фильтры) |
 | `get` | детали job |
 | `pause` / `resume` | приостановить / возобновить |
@@ -68,8 +69,8 @@
 | `subscribe` | подписка на поток событий |
 | `doctor` | диагностика |
 
-> **Реализация v0.33:** работают `hello`, `ping`, `add`, `search`, `resolve`,
-> `poster`, `list`, `get`, `pause`, `resume`, `cancel`, `retry`,
+> **Реализация v0.34:** работают `hello`, `ping`, `add`, `search`, `resolve`,
+> `poster`, `probe`, `list`, `get`, `pause`, `resume`, `cancel`, `retry`,
 > `set_priority`, `subscribe`, `doctor`;
 > загрузчик в демоне обновляет статусы и прогресс, `get` отдаёт `files`.
 > Остальные команды — контракт на будущее.
@@ -135,6 +136,40 @@
   `retryable = true` только для сетевых сбоев.
 - Декодирование и отрисовка — на стороне клиента
   ([ADR-0017](../adr/0017-poster-cache-in-daemon.md)).
+
+### Реальное качество (`probe`)
+
+```json
+{ "id": "1", "cmd": "probe", "params": {
+    "url": "https://rezka.ag/films/...", "voice": "3", "quality": "1080p" } }
+```
+
+Ответ:
+
+```json
+{ "id": "1", "ok": true, "result": { "probe": {
+    "declared": "1080p", "real": "720p", "width": 1280, "height": 720,
+    "size_bytes": 2237804479, "warning": true } } }
+```
+
+| Поле | Тип | Обязательно | Значение |
+|------|-----|-------------|----------|
+| `url` | string | да | URL страницы тайтла |
+| `voice` | string | нет | id или название озвучки |
+| `quality` | string | нет | `1080p`, `1080 Ultra`, custom; без поля — лучшее |
+| `from` / `to` | string | нет | диапазон серий; проверяется первая серия |
+
+- Проверяется тот же файл, который скачал бы `add`: озвучка + качество +
+  первая серия диапазона. Задача не создаётся, файл не скачивается.
+- `real` отсутствует, если кодек/контейнер не поддержан или разрешение не
+  определено;
+  `warning = true` только когда реальное качество ниже заявленного.
+- Пустой `url` → `bad_request`; диапазон у фильма → `bad_request`.
+- Нет озвучки/качества/серии → `not_found`.
+- Сеть, HTML вместо видео, ошибка разбора → `resolver_failed`
+  (`retryable = true` для сетевых сбоев).
+- Разрешение читается из HLS-плейлиста/сегмента (H.264 `SPS`) или `tkhd` MP4
+  ([SPEC 004](004-resolver.md), [ADR-0018](../adr/0018-real-quality-probe.md)).
 
 ### Управление задачами (`pause`/`resume`/`cancel`/`retry`)
 
@@ -255,7 +290,7 @@
 Первое сообщение соединения:
 
 ```json
-{ "cmd": "hello", "params": { "protocol_version": 7, "client": "noctalia-plugin/0.1" } }
+{ "cmd": "hello", "params": { "protocol_version": 8, "client": "noctalia-plugin/0.1" } }
 ```
 
 Сервер отвечает поддерживаемой версией и списком capabilities. Несовместимость
@@ -268,7 +303,7 @@
 `progress.skipped_files` и статус файла `skipped` (SPEC 007); v5 — команда
 `subscribe` и capability `subscribe` (FR-101); v6 — команда `set_priority` и
 событие `job.priority` (FR-134); v7 — команда `poster` и код ошибки
-`poster_failed` (FR-137).
+`poster_failed` (FR-137); v8 — команда `probe` (FR-006/012/018).
 
 ## Ошибки
 
@@ -277,7 +312,7 @@
 `unsupported_version`. Флаг `retryable` указывает клиенту, имеет ли смысл
 повторить.
 
-## Реализация сервера (v7)
+## Реализация сервера (v8)
 
 - `rezka-ipc::Server::bind(path)` создаёт Unix-сокет и выставляет права `0600`.
 - Устаревший сокет удаляется **только** если это действительно сокет; если на
@@ -288,9 +323,10 @@
   `Handler`.
 - `Handler` асинхронный (`async-trait`) — `add` ходит в сеть; см.
   [ADR-0014](../adr/0014-async-ipc-handler.md).
-- Демон (`rezka-daemon`) реализует `add`, `get`, `list`, `poster`, `doctor`;
-  capabilities: `ping`, `list`, `get`, `add`, `search`, `resolve`, `poster`,
-  `pause`, `resume`, `cancel`, `retry`, `set_priority`, `subscribe`, `doctor`.
+- Демон (`rezka-daemon`) реализует `add`, `get`, `list`, `poster`, `probe`,
+  `doctor`; capabilities: `ping`, `list`, `get`, `add`, `search`, `resolve`,
+  `poster`, `probe`, `pause`, `resume`, `cancel`, `retry`, `set_priority`,
+  `subscribe`, `doctor`.
 - `subscribe`: сервер отвечает ack и пересылает события из
   `rezka-daemon::EventBus` (broadcast); доменные события публикуются после
   успешной записи в event log.
@@ -303,7 +339,7 @@
 
 ## Критерии приёмки
 
-- [x] Contract-тесты параметров `add`/`get`/`poster` и кодов ошибок.
+- [x] Contract-тесты параметров `add`/`get`/`poster`/`probe` и кодов ошибок.
 - [x] `poster` не ходит в сеть при повторном запросе и отвергает не-https.
 - [ ] Contract-тесты: golden request/response для каждой команды.
 - [x] `subscribe` доставляет события без потери порядка (broadcast; отставший

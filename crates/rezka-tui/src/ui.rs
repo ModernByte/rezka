@@ -807,6 +807,13 @@ fn draw_qualities(frame: &mut Frame<'_>, area: Rect, app: &mut App) {
             width: inner.width,
             height: 1,
         });
+        // Предупреждение о реальном качестве — только у выбранной строки
+        // (FR-006): probe идёт по текущему выбору.
+        let label = if selected {
+            probe_label(app, label)
+        } else {
+            label.clone()
+        };
         draw_choice_row(
             frame,
             Rect {
@@ -818,9 +825,23 @@ fn draw_qualities(frame: &mut Frame<'_>, area: Rect, app: &mut App) {
             selected,
             focused && selected,
             theme::radio(selected),
-            label,
+            &label,
             size.as_deref(),
         );
+    }
+}
+
+/// Метка качества с пометкой `(i) 720p`, если сервер отдаёт ниже заявленного.
+fn probe_label(app: &App, label: &str) -> String {
+    let Some(probe) = app.probe.as_ref() else {
+        return label.to_string();
+    };
+    if probe["warning"].as_bool() != Some(true) {
+        return label.to_string();
+    }
+    match probe["real"].as_str() {
+        Some(real) => format!("{label}  (i) {real}"),
+        None => label.to_string(),
     }
 }
 
@@ -1472,6 +1493,35 @@ mod tests {
             .find(|cell| cell.symbol() == theme::checkbox(false))
             .expect("unchecked checkbox rendered");
         assert_eq!(unchecked.fg, theme::MUTED);
+    }
+
+    #[test]
+    fn selected_quality_shows_real_quality_warning() {
+        let mut app = sample_app();
+        app.probe = Some(json!({
+            "declared": "1080p",
+            "real": "720p",
+            "width": 1280,
+            "height": 720,
+            "warning": true,
+        }));
+        let text = buffer_text(&mut app, 140, 45);
+        assert!(
+            text.contains("(i) 720p"),
+            "предупреждение о реальном качестве"
+        );
+    }
+
+    #[test]
+    fn quality_warning_hidden_when_quality_matches() {
+        let mut app = sample_app();
+        app.probe = Some(json!({
+            "declared": "1080p",
+            "real": "1080p",
+            "warning": false,
+        }));
+        let text = buffer_text(&mut app, 140, 45);
+        assert!(!text.contains("(i)"), "без предупреждения нет пометки");
     }
 
     #[test]

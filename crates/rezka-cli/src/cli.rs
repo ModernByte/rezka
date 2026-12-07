@@ -133,6 +133,26 @@ pub enum Command {
         #[arg(long)]
         json: bool,
     },
+    /// Проверить реальное качество выбранного потока (probe).
+    Probe {
+        /// URL страницы тайтла.
+        url: String,
+        /// Озвучка.
+        #[arg(long, value_name = "NAME")]
+        voice: Option<String>,
+        /// Качество.
+        #[arg(long, value_name = "Q")]
+        quality: Option<String>,
+        /// Начало диапазона (например, `S01E01`).
+        #[arg(long = "from", value_name = "RANGE")]
+        from: Option<String>,
+        /// Конец диапазона (`end` или `S02E05`).
+        #[arg(long, value_name = "RANGE")]
+        to: Option<String>,
+        /// Машиночитаемый вывод.
+        #[arg(long)]
+        json: bool,
+    },
     /// Приостановить задачу(и).
     Pause {
         /// Идентификатор задачи.

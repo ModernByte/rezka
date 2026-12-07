@@ -99,6 +99,19 @@ impl HttpStream {
     }
 }
 
+/// Тело частичного ответа (`Range`-запрос).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RangedBody {
+    /// HTTP-статус: `206` — сервер учёл `Range`, `200` — отдал файл целиком.
+    pub status: u16,
+    /// Смещение первого байта в `bytes` относительно начала файла.
+    pub start: u64,
+    /// Полный размер файла, если сервер его сообщил.
+    pub total: Option<u64>,
+    /// Прочитанные байты (не больше запрошенного лимита).
+    pub bytes: Vec<u8>,
+}
+
 /// Обёртка над `reqwest` с безопасными настройками по умолчанию.
 #[derive(Debug, Clone)]
 pub struct HttpClient {
@@ -288,6 +301,88 @@ impl HttpClient {
         })
     }
 
+    /// Запрашивает часть файла начиная с `start` (не больше `max_bytes`).
+    ///
+    /// Используется probe реального качества (SPEC 004): нужны первые или
+    /// последние килобайты MP4, а не весь файл. Если сервер игнорирует
+    /// `Range` и отвечает `200`, возвращается начало файла и `start = 0` —
+    /// вызывающий обязан это проверить.
+    pub async fn get_range(
+        &self,
+        url: &Url,
+        start: u64,
+        max_bytes: usize,
+    ) -> Result<RangedBody, HttpError> {
+        ensure_safe_url(url)?;
+        let permit = self.acquire_host(url).await?;
+
+        let response = self
+            .inner
+            .get(url.as_str())
+            .header(
+                reqwest::header::ACCEPT_LANGUAGE,
+                self.accept_language.as_str(),
+            )
+            .header(reqwest::header::RANGE, format!("bytes={start}-"))
+            .send()
+            .await
+            .map_err(map_request_error)?;
+
+        let status = response.status();
+        if status == reqwest::StatusCode::RANGE_NOT_SATISFIABLE {
+            return Err(HttpError::RangeNotSatisfiable(format!("HTTP {status}")));
+        }
+        if !status.is_success() {
+            let body = read_body_limited(response, self.max_body_bytes)
+                .await
+                .unwrap_or_default();
+            return Err(classify_status(status, &String::from_utf8_lossy(&body)));
+        }
+        if is_html_response(&response) {
+            let body = read_body_limited(response, self.max_body_bytes).await?;
+            let text = String::from_utf8_lossy(&body);
+            return Err(if looks_like_challenge(&text) {
+                HttpError::Challenge("страница проверки браузера".into())
+            } else {
+                HttpError::Parse("вместо файла получена HTML-страница".into())
+            });
+        }
+
+        let partial = status == reqwest::StatusCode::PARTIAL_CONTENT;
+        let total = response
+            .headers()
+            .get(reqwest::header::CONTENT_RANGE)
+            .and_then(|value| value.to_str().ok())
+            .and_then(parse_content_range_total)
+            .or_else(|| {
+                response
+                    .headers()
+                    .get(reqwest::header::CONTENT_LENGTH)
+                    .and_then(|value| value.to_str().ok())
+                    .and_then(|value| value.parse::<u64>().ok())
+            });
+
+        let mut body = Vec::new();
+        let mut response = response;
+        while body.len() < max_bytes {
+            match response.chunk().await.map_err(map_request_error)? {
+                Some(chunk) => body.extend_from_slice(&chunk),
+                None => break,
+            }
+        }
+        body.truncate(max_bytes);
+
+        // `permit` живёт до конца чтения: per-host лимит учитывает и Range.
+        drop(permit);
+
+        Ok(RangedBody {
+            status: status.as_u16(),
+            start: if partial { start } else { 0 },
+            total,
+            bytes: body,
+        })
+    }
+
     /// HEAD-запрос: размер и тип файла без скачивания тела.
     pub async fn head(&self, url: &Url) -> Result<HeadInfo, HttpError> {
         ensure_safe_url(url)?;
@@ -373,6 +468,11 @@ fn map_request_error(err: reqwest::Error) -> HttpError {
     } else {
         HttpError::Backend(format!("http: {err}"))
     }
+}
+
+/// Полный размер файла из `Content-Range: bytes 5-9/10`.
+fn parse_content_range_total(value: &str) -> Option<u64> {
+    value.rsplit('/').next()?.trim().parse().ok()
 }
 
 fn is_html_response(response: &reqwest::Response) -> bool {
@@ -663,5 +763,65 @@ mod tests {
         assert_eq!(first.unwrap(), "ok");
         assert_eq!(second.unwrap(), "ok");
         assert_eq!(max.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn get_range_returns_partial_body_and_total() {
+        let response = concat!(
+            "HTTP/1.1 206 Partial Content\r\n",
+            "Content-Type: video/mp4\r\n",
+            "Content-Range: bytes 5-9/10\r\n",
+            "Content-Length: 5\r\n",
+            "Connection: close\r\n\r\n",
+            "56789"
+        );
+        let addr = serve_once(response.to_string()).await;
+        let url = Url::parse(&format!("http://{addr}/film.mp4")).unwrap();
+        let client = HttpClient::new().unwrap();
+
+        let body = client.get_range(&url, 5, 64).await.unwrap();
+        assert_eq!(body.status, 206);
+        assert_eq!(body.start, 5);
+        assert_eq!(body.total, Some(10));
+        assert_eq!(body.bytes, b"56789");
+    }
+
+    #[tokio::test]
+    async fn get_range_truncates_to_limit() {
+        let response = concat!(
+            "HTTP/1.1 206 Partial Content\r\n",
+            "Content-Type: video/mp4\r\n",
+            "Content-Range: bytes 0-9/10\r\n",
+            "Content-Length: 10\r\n",
+            "Connection: close\r\n\r\n",
+            "0123456789"
+        );
+        let addr = serve_once(response.to_string()).await;
+        let url = Url::parse(&format!("http://{addr}/film.mp4")).unwrap();
+        let client = HttpClient::new().unwrap();
+
+        let body = client.get_range(&url, 0, 4).await.unwrap();
+        assert_eq!(body.start, 0);
+        assert_eq!(body.bytes, b"0123");
+    }
+
+    #[tokio::test]
+    async fn get_range_reports_whole_file_when_range_is_ignored() {
+        let response = concat!(
+            "HTTP/1.1 200 OK\r\n",
+            "Content-Type: video/mp4\r\n",
+            "Content-Length: 10\r\n",
+            "Connection: close\r\n\r\n",
+            "0123456789"
+        );
+        let addr = serve_once(response.to_string()).await;
+        let url = Url::parse(&format!("http://{addr}/film.mp4")).unwrap();
+        let client = HttpClient::new().unwrap();
+
+        let body = client.get_range(&url, 5, 4).await.unwrap();
+        assert_eq!(body.status, 200);
+        assert_eq!(body.start, 0);
+        assert_eq!(body.total, Some(10));
+        assert_eq!(body.bytes, b"0123");
     }
 }

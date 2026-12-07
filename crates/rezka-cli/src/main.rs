@@ -8,7 +8,7 @@ use std::process::ExitCode;
 use clap::Parser;
 use rezka_core::{Config, ConfigError, Priority};
 use rezka_daemon::DaemonOptions;
-use rezka_ipc::{AddParams, Client, Request};
+use rezka_ipc::{AddParams, Client, ProbeParams, Request};
 use serde_json::{Value, json};
 
 use cli::{Cli, Command, ConfigCmd, PriorityArg, exit_code};
@@ -29,6 +29,7 @@ async fn main() -> ExitCode {
             let options = rezka_tui::TuiOptions {
                 socket: socket.clone(),
                 posters: poster_mode(config.tui.posters),
+                probe_quality: config.tui.probe_quality,
             };
             match rezka_tui::run(options).await {
                 Ok(()) => ExitCode::from(exit_code::OK),
@@ -80,6 +81,27 @@ async fn main() -> ExitCode {
             json,
         } => client_search(&socket, &query, category, year, page, json).await,
         Command::Resolve { url, json } => client_resolve(&socket, &url, json).await,
+        Command::Probe {
+            url,
+            voice,
+            quality,
+            from,
+            to,
+            json,
+        } => {
+            client_probe(
+                &socket,
+                ProbeParams {
+                    url,
+                    voice,
+                    quality,
+                    from,
+                    to,
+                },
+                json,
+            )
+            .await
+        }
         Command::Pause { id, all } => client_control(&socket, "pause", id, all).await,
         Command::Resume { id, all } => client_control(&socket, "resume", id, all).await,
         Command::Cancel { id, all } => client_control(&socket, "cancel", id, all).await,
@@ -278,6 +300,49 @@ async fn client_resolve(socket: &Path, url: &str, json: bool) -> ExitCode {
     }
     print_title(&title);
     ExitCode::from(exit_code::OK)
+}
+
+async fn client_probe(socket: &Path, params: ProbeParams, json: bool) -> ExitCode {
+    let mut client = match connect_client(socket).await {
+        Ok(client) => client,
+        Err(code) => return code,
+    };
+    let result = match call_json(&mut client, "probe", json!(params)).await {
+        Ok(result) => result,
+        Err(code) => return code,
+    };
+    let probe = result.get("probe").cloned().unwrap_or(Value::Null);
+    if json {
+        return print_json(&probe);
+    }
+    print_probe(&probe);
+    ExitCode::from(exit_code::OK)
+}
+
+/// Печатает результат probe; предупреждение — только при расхождении.
+fn print_probe(probe: &Value) {
+    let declared = probe["declared"].as_str().unwrap_or("?");
+    match probe["real"].as_str() {
+        Some(real) if probe["warning"].as_bool() == Some(true) => {
+            println!("заявлено: {declared}");
+            println!("реально:  {real}  (i)");
+            if let (Some(width), Some(height)) = (probe["width"].as_u64(), probe["height"].as_u64())
+            {
+                println!("кадр:     {width}×{height}");
+            }
+        }
+        Some(real) => {
+            println!("заявлено: {declared}");
+            println!("реально:  {real}");
+        }
+        None => {
+            println!("заявлено: {declared}");
+            println!("реально:  не определено (контейнер не MP4 или probe недоступен)");
+        }
+    }
+    if let Some(size) = probe["size_bytes"].as_u64() {
+        println!("размер:   {size} байт");
+    }
 }
 
 fn print_title(title: &Value) {

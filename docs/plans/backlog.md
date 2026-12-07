@@ -47,15 +47,15 @@
 | FR-003 | Выбор озвучки | [011](../specs/011-tui.md) | Todo |
 | FR-004 | Выбор качества | [011](../specs/011-tui.md) | Todo |
 | FR-005 | Размер файла рядом с качеством | [004](../specs/004-resolver.md) | Todo |
-| FR-006 | Предупреждение о реальном качестве | [004](../specs/004-resolver.md) | Todo |
+| FR-006 | Предупреждение о реальном качестве | [004](../specs/004-resolver.md) | Done |
 | FR-007 | Кнопка запуска после resolve | [011](../specs/011-tui.md) | Todo |
 | FR-010 | Поддержка всех зеркал | [004](../specs/004-resolver.md) | Todo |
 | FR-011 | Список озвучек/качеств/размеров | [004](../specs/004-resolver.md) | Todo |
-| FR-012 | Probe реального качества (серверный) | [004](../specs/004-resolver.md) | Todo |
+| FR-012 | Probe реального качества (серверный) | [004](../specs/004-resolver.md) | Done |
 | FR-013 | Дерево сезонов/серий | [004](../specs/004-resolver.md) | Todo |
 | FR-014 | Failover по зеркалам / Cloudflare | [004](../specs/004-resolver.md) | Todo |
 | FR-017 | Размер качества в форме добавления | [011](../specs/011-tui.md) | Todo |
-| FR-018 | Реальное качество (probe) | [004](../specs/004-resolver.md) | Todo |
+| FR-018 | Реальное качество (probe) | [004](../specs/004-resolver.md) | Done |
 | FR-021 | Приоритет видео / субтитры | [007](../specs/007-failure-policies.md) | Todo |
 | FR-022 | Макс. одновременных загрузок | [005](../specs/005-download-engine.md) | Done |
 | FR-023 | Макс. одновременных серий на сериал | [005](../specs/005-download-engine.md) | Done |

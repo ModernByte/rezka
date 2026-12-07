@@ -16,7 +16,11 @@
 #![forbid(unsafe_code)]
 
 mod error;
+pub mod h264;
+pub mod hls;
+pub mod mp4;
 pub mod parser;
+mod probe;
 mod resolver;
 mod types;
 
@@ -25,6 +29,7 @@ pub use parser::{StreamEntry, parse_streams, parse_title_page};
 mod limit;
 
 pub use limit::LimitedResolver;
+pub use probe::{HEAD_WINDOW, HttpQualityProbe, QualityProbe, RealQuality, TAIL_WINDOW};
 pub use resolver::{
     DEFAULT_BASE_URL, DEFAULT_MIRRORS, MirrorResolver, Resolver, RezkaHttpResolver,
 };

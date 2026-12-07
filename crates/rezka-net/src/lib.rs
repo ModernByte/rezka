@@ -18,5 +18,6 @@ pub mod http;
 
 pub use error::HttpError;
 pub use http::{
-    HeadInfo, HttpClient, HttpOptions, HttpStream, ensure_safe_url, looks_like_challenge,
+    HeadInfo, HttpClient, HttpOptions, HttpStream, RangedBody, ensure_safe_url,
+    looks_like_challenge,
 };
