@@ -74,6 +74,7 @@ fetch_posters = true
 
 [tui]
 posters = "auto"             # auto | off | ascii
+probe_quality = true         # проверять реальное качество (HEAD + Range)
 theme = "default"
 tick_ms = 100
 
@@ -92,6 +93,9 @@ format = "plain"             # plain | json
   - `auto` (по умолчанию) — Sixel/Kitty/iTerm2, иначе полублоки;
   - `off` — не ходит в сеть и не рисует картинку, показывает URL текстом;
   - `ascii` — принудительно полублоки (Unicode), без графических протоколов.
+- `probe_quality` — проверять реальное разрешение выбранного потока
+  (FR-006/012/018). `true` стоит одного `HEAD` + 256 КиБ Range-запроса на
+  каждый новый выбор в карточке; `false` выключает и запросы, и пометку;
 - `theme` — имя темы (пока единственная `default`);
 - `tick_ms` — период тика UI, ≥ 1.
 
@@ -131,6 +135,8 @@ format = "plain"             # plain | json
 - [ ] `on_interrupt` корректно мапится в `RecoveryPolicy`.
 - [x] Путь резолвится по XDG/HOME (и есть fallback).
 - [x] `[tui].posters` управляет отображением постеров (FR-137).
+- [x] `[tui].probe_quality` управляет проверкой реального качества
+  (FR-006/012/018).
 
 ## Открытые вопросы
 

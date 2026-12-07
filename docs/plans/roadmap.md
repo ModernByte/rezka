@@ -39,7 +39,7 @@
 
 - [x] Provider/Resolver: **API-first + HTML-парсинг** — FR-010/011/124, [ADR-0009](../adr/0009-api-first-data-access.md), [SPEC 004](../specs/004-resolver.md)
 - [x] Получение озвучек, качеств, **размера файла** (`probe_sizes`, HEAD) — FR-005/011
-- [ ] **Probe реального качества** + предупреждение — FR-006/012/018
+- [x] **Probe реального качества** + предупреждение — FR-006/012/018
 - [x] Диапазон серий (`from` / `to` / end of series) — FR-002 (CLI; TUI — Phase 2)
 - [x] CLI `add`/`status`: resolve, выбор озвучки/качества/диапазона, задача в очереди — FR-001/002/050/051
 - [x] Pure-Rust downloader с resume — [SPEC 005](../specs/005-download-engine.md)

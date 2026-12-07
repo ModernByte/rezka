@@ -3,6 +3,35 @@
 Формат основан на [Keep a Changelog](https://keepachangelog.com/ru/1.1.0/).
 Версионирование — [SemVer](https://semver.org/lang/ru/).
 
+## [0.34.0] - 2026-12-07
+
+### Added
+
+- **Probe реального качества (FR-006/012/018).** Демон определяет фактическое
+  разрешение до скачивания: HLS-плейлист → `RESOLUTION` либо `SPS` H.264
+  первого сегмента; прямой MP4 → `tkhd` (Range 256 КиБ, при необходимости
+  2 МиБ хвоста). Видео не скачивается, внешние бинари не используются.
+- IPC `probe` (protocol **v8**, capability `probe`): заявленное и реальное
+  качество, `width`/`height`, флаг `warning`.
+- CLI `rezka probe <url> [--voice] [--quality] [--from/--to] [--json]`.
+- TUI: у выбранного качества пометка `1080p  (i) 720p`, если сервер отдаёт
+  ниже заявленного; результат кэшируется по `url|voice|quality`.
+- `[tui].probe_quality` (по умолчанию `true`) выключает проверку и запросы.
+- `Quality::from_resolution` — качество по длинной стороне кадра
+  (`1920×800` → `1080p`, `2560×1440` → `1440p`).
+- `HttpClient::get_range` — частичное чтение с `Content-Range` и корректной
+  обработкой серверов, игнорирующих `Range`.
+
+### Docs
+
+- [ADR-0018](docs/adr/0018-real-quality-probe.md): probe по заголовку потока
+  (HLS/H.264, MP4), почему не `ffprobe` и не полное скачивание.
+- SPEC 004: алгоритм probe, константы окна, критерии приёмки, закрытый
+  открытый вопрос.
+- SPEC 003: команда `probe`, protocol v8, capability; SPEC 008: подкоманда
+  `probe`; SPEC 011/012: пометка и `[tui].probe_quality`.
+- Roadmap/backlog: FR-006/012/018 → Done; Phase 1 закрыт по P1-задачам.
+
 ## [0.33.3] - 2026-12-07
 
 ### Docs

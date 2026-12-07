@@ -14,7 +14,8 @@ use rezka_core::Priority;
 /// v5: команда `subscribe` — поток событий в том же соединении.
 /// v6: команда `set_priority` и событие `job.priority`.
 /// v7: команда `poster` — локальный файл постера из кэша демона.
-pub const PROTOCOL_VERSION: u32 = 7;
+/// v8: команда `probe` — реальное качество потока (FR-006/012/018).
+pub const PROTOCOL_VERSION: u32 = 8;
 
 /// Входящий запрос от клиента.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -248,6 +249,49 @@ pub struct PosterInfo {
     pub mime: String,
     /// Отдан ли файл из кэша без сетевого запроса.
     pub cached: bool,
+}
+
+/// Параметры команды `probe` (реальное качество потока).
+///
+/// Указывает, что именно проверять: тот же выбор, что у `add`, но без
+/// постановки задачи. Без `from`/`to` проверяется первая серия сериала.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProbeParams {
+    /// URL страницы тайтла.
+    pub url: String,
+    /// Озвучка: идентификатор или название.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub voice: Option<String>,
+    /// Качество (`1080`, `1080p`, `1080 Ultra`, custom); `None` — лучшее.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub quality: Option<String>,
+    /// Начало диапазона серий (`S01E01`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from: Option<String>,
+    /// Конец диапазона (`end` или `S02E05`); без `from` не используется.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub to: Option<String>,
+}
+
+/// Результат probe: заявленное и реальное качество файла.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProbeInfo {
+    /// Качество, которым поток помечен на сайте.
+    pub declared: String,
+    /// Качество по реальному разрешению кадра; `None` — не определено.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub real: Option<String>,
+    /// Ширина кадра.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub width: Option<u32>,
+    /// Высота кадра.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub height: Option<u32>,
+    /// Полный размер файла в байтах, если известен.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub size_bytes: Option<u64>,
+    /// Реальное качество ниже заявленного (клиенту стоит предупредить).
+    pub warning: bool,
 }
 
 /// Параметры команды `set_priority`.

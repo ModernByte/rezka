@@ -44,3 +44,4 @@
 | [0015](0015-daemon-download-runner.md) | Фоновый загрузчик внутри демона | accepted |
 | [0016](0016-minimal-naming-templates.md) | Минимальный рендерер шаблонов имён вместо MiniJinja | accepted |
 | [0017](0017-poster-cache-in-daemon.md) | Кэш постеров в демоне, отрисовка в TUI | accepted |
+| [0018](0018-real-quality-probe.md) | Probe реального качества по MP4-заголовку | accepted |

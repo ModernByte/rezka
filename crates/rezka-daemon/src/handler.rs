@@ -4,15 +4,16 @@ use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
 use rezka_core::{
-    Category, DomainEvent, DownloadJob, EpisodeRange, FailurePolicy, JobId, JobStatus, RangeEnd,
-    SearchQuery, Source, Store, TitleKind, VoiceId,
+    Category, DomainEvent, DownloadJob, EpisodeRange, FailurePolicy, JobId, JobStatus, Quality,
+    RangeEnd, SearchQuery, Source, Store, TitleKind, VoiceId,
 };
 use rezka_ipc::{
-    AddParams, ErrorBody, ErrorCode, GetParams, Handler, JobCmdParams, PosterParams, Request,
-    ResolveParams, Response, SearchParams, SetPriorityParams,
+    AddParams, ErrorBody, ErrorCode, GetParams, Handler, JobCmdParams, PosterParams, ProbeParams,
+    Request, ResolveParams, Response, SearchParams, SetPriorityParams,
 };
 use rezka_resolver::{
-    ResolveError, ResolveOpts, ResolvedTitle, ResolvedVoice, Resolver, Selection,
+    QualityProbe, RealQuality, ResolveError, ResolveOpts, ResolvedTitle, ResolvedVoice, Resolver,
+    Selection,
 };
 use rezka_search::{SearchError, SearchProvider, StaticSearchProvider};
 use serde_json::{Value, json};
@@ -57,6 +58,7 @@ pub struct DaemonHandler {
     control: JobControl,
     search: Arc<dyn SearchProvider>,
     posters: Option<Arc<PosterCache>>,
+    prober: Option<Arc<dyn QualityProbe>>,
     events: EventBus,
 }
 
@@ -111,6 +113,7 @@ impl DaemonHandler {
             control,
             search: Arc::new(StaticSearchProvider::new()),
             posters: None,
+            prober: None,
             events: EventBus::default(),
         }
     }
@@ -130,6 +133,12 @@ impl DaemonHandler {
     /// Подключает кэш постеров (`poster`, FR-137).
     pub fn with_posters(mut self, posters: Arc<PosterCache>) -> Self {
         self.posters = Some(posters);
+        self
+    }
+
+    /// Подключает probe реального качества (`probe`, FR-006/012/018).
+    pub fn with_prober(mut self, prober: Arc<dyn QualityProbe>) -> Self {
+        self.prober = Some(prober);
         self
     }
 
@@ -157,6 +166,77 @@ impl DaemonHandler {
                     ErrorBody::new(ErrorCode::PosterFailed, err.to_string(), retryable),
                 )
             }
+        }
+    }
+
+    /// `probe`: реальное разрешение выбранного потока (FR-006/012/018).
+    ///
+    /// Проверяется тот же файл, который скачал бы `add`: озвучка, качество и
+    /// первая серия диапазона. Задача не создаётся.
+    async fn probe(&self, request: Request) -> Response {
+        let params: ProbeParams = match serde_json::from_value(request.params.clone()) {
+            Ok(params) => params,
+            Err(err) => {
+                return bad_request(request.id, format!("некорректные параметры probe: {err}"));
+            }
+        };
+        let Some(prober) = self.prober.clone() else {
+            return internal_error(request.id);
+        };
+        if params.url.trim().is_empty() {
+            return bad_request(request.id, "пустой URL".to_string());
+        }
+
+        let resolved = match self
+            .resolver
+            .resolve(params.url.trim(), &ResolveOpts::default())
+            .await
+        {
+            Ok(title) => title,
+            Err(err) => return resolve_error(request.id, err),
+        };
+        let voice = match select_voice(&resolved, params.voice.as_deref()) {
+            Ok(voice) => voice,
+            Err(err) => return err.into_response(request.id),
+        };
+        let range = match EpisodeRange::parse(params.from.as_deref(), params.to.as_deref()) {
+            Ok(range) => range,
+            Err(err) => return bad_request(request.id, err.to_string()),
+        };
+        if range.is_some() && resolved.kind != TitleKind::Series {
+            return bad_request(
+                request.id,
+                "диапазон серий (--from/--to) применим только к сериалам".to_string(),
+            );
+        }
+        let range = match probe_range(&resolved, range) {
+            Ok(range) => range,
+            Err(err) => return resolve_error(request.id, err),
+        };
+
+        let selection = Selection {
+            voice_id: Some(voice.id.clone()),
+            quality: params.quality.as_deref().map(Quality::parse),
+            range,
+        };
+        let files = match self
+            .resolver
+            .resolve_files(&resolved, &selection, &ResolveOpts::default())
+            .await
+        {
+            Ok(files) => files,
+            Err(err) => return resolve_error(request.id, err),
+        };
+        let Some(file) = files.first() else {
+            return resolve_error(
+                request.id,
+                ResolveError::NoMatch("сайт не вернул ни одного файла".into()),
+            );
+        };
+
+        match prober.probe(&file.url, &file.quality).await {
+            Ok(real) => Response::ok(request.id, json!({ "probe": probe_info(&real) })),
+            Err(err) => resolve_error(request.id, err),
         }
     }
 
@@ -621,6 +701,7 @@ impl Handler for DaemonHandler {
             "retry" => self.control(request, JobAction::Retry),
             "set_priority" => self.set_priority(request),
             "poster" => self.poster(request).await,
+            "probe" => self.probe(request).await,
             "doctor" => self.doctor(request),
             _ => Response::err(
                 request.id,
@@ -753,6 +834,18 @@ fn source_for(url: &str) -> Source {
         Some(host) if host != "rezka.ag" => Source::Mirror(host),
         _ => Source::Rezka,
     }
+}
+
+/// Ответ `probe`: заявленное и реальное качество (SPEC 003).
+fn probe_info(real: &RealQuality) -> Value {
+    json!({
+        "declared": real.declared.label(),
+        "real": real.real.as_ref().map(Quality::label),
+        "width": real.width,
+        "height": real.height,
+        "size_bytes": real.size_bytes,
+        "warning": real.warning(),
+    })
 }
 
 fn job_summary(job: &DownloadJob) -> Value {
@@ -957,6 +1050,46 @@ mod tests {
         DaemonHandler::new(store, resolver)
     }
 
+    /// Подставной probe: запоминает запрос и возвращает заданное качество.
+    struct FakeProbe {
+        real: Option<Quality>,
+        last: StdMutex<Option<(String, Quality)>>,
+    }
+
+    impl FakeProbe {
+        fn new(real: Option<Quality>) -> Self {
+            Self {
+                real,
+                last: StdMutex::new(None),
+            }
+        }
+    }
+
+    #[async_trait]
+    impl QualityProbe for FakeProbe {
+        async fn probe(&self, url: &str, declared: &Quality) -> Result<RealQuality, ResolveError> {
+            *self.last.lock().unwrap() = Some((url.to_string(), declared.clone()));
+            Ok(RealQuality {
+                declared: declared.clone(),
+                real: self.real.clone(),
+                width: Some(1280),
+                height: Some(720),
+                size_bytes: Some(1234),
+            })
+        }
+    }
+
+    fn handler_with_probe(
+        title: ResolvedTitle,
+        real: Option<Quality>,
+    ) -> (DaemonHandler, Arc<FakeResolver>, Arc<FakeProbe>) {
+        let resolver = Arc::new(FakeResolver::new(title));
+        let prober = Arc::new(FakeProbe::new(real));
+        let store = Store::open_in_memory().unwrap();
+        let handler = DaemonHandler::new(store, resolver.clone()).with_prober(prober.clone());
+        (handler, resolver, prober)
+    }
+
     fn voice(id: &str, name: &str, is_default: bool) -> ResolvedVoice {
         ResolvedVoice {
             id: VoiceId::new(id),
@@ -1122,6 +1255,90 @@ mod tests {
             EpisodeRef::new(1, 1),
             "probe должен идти по первой серии"
         );
+    }
+
+    #[tokio::test]
+    async fn probe_reports_warning_when_real_quality_is_lower() {
+        let (handler, _resolver, prober) = handler_with_probe(movie_title(), Some(Quality::Q720));
+        let response = call(
+            &handler,
+            "probe",
+            json!({ "url": "https://rezka.ag/films/x", "quality": "1080p" }),
+        )
+        .await;
+
+        let probe = ok_result(response)["probe"].clone();
+        assert_eq!(probe["declared"], "1080p");
+        assert_eq!(probe["real"], "720p");
+        assert_eq!(probe["width"], 1280);
+        assert_eq!(probe["height"], 720);
+        assert_eq!(probe["warning"], true);
+        assert_eq!(
+            prober.last.lock().unwrap().clone(),
+            Some(("https://static.example/video.mp4".into(), Quality::Q1080)),
+            "probe должен проверять выбранный файл"
+        );
+    }
+
+    #[tokio::test]
+    async fn probe_without_warning_when_quality_matches() {
+        let (handler, _resolver, _prober) = handler_with_probe(movie_title(), Some(Quality::Q1080));
+        let response = call(
+            &handler,
+            "probe",
+            json!({ "url": "https://rezka.ag/films/x", "quality": "1080p" }),
+        )
+        .await;
+        assert_eq!(ok_result(response)["probe"]["warning"], false);
+    }
+
+    #[tokio::test]
+    async fn probe_without_prober_is_internal_error() {
+        let (handler, _resolver) = handler_with(movie_title());
+        let response = call(
+            &handler,
+            "probe",
+            json!({ "url": "https://rezka.ag/films/x" }),
+        )
+        .await;
+        assert!(!response.ok);
+        assert_eq!(response.error.unwrap().code, "internal");
+    }
+
+    #[tokio::test]
+    async fn probe_series_uses_first_episode() {
+        let (handler, resolver, _prober) = handler_with_probe(series_title(), Some(Quality::Q720));
+        let _ = call(
+            &handler,
+            "probe",
+            json!({ "url": "https://rezka.ag/series/x", "voice": "3" }),
+        )
+        .await;
+
+        let selection = resolver.selection().unwrap();
+        assert_eq!(selection.range.unwrap().from, EpisodeRef::new(1, 1));
+        assert_eq!(selection.voice_id.unwrap().as_str(), "3");
+    }
+
+    #[tokio::test]
+    async fn probe_rejects_empty_url() {
+        let (handler, _resolver, _prober) = handler_with_probe(movie_title(), None);
+        let response = call(&handler, "probe", json!({ "url": "   " })).await;
+        assert!(!response.ok);
+        assert_eq!(response.error.unwrap().code, "bad_request");
+    }
+
+    #[tokio::test]
+    async fn probe_rejects_range_for_movie() {
+        let (handler, _resolver, _prober) = handler_with_probe(movie_title(), None);
+        let response = call(
+            &handler,
+            "probe",
+            json!({ "url": "https://rezka.ag/films/x", "from": "S01E01" }),
+        )
+        .await;
+        assert!(!response.ok);
+        assert_eq!(response.error.unwrap().code, "bad_request");
     }
 
     #[tokio::test]

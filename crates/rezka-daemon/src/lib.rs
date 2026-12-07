@@ -4,7 +4,7 @@
 //! с graceful shutdown по SIGTERM/SIGINT.
 //!
 //! Команды IPC (`add`, `search`, `get`, `list`, `pause`/`resume`/`cancel`/
-//! `retry`, `poster`, `doctor`) реализованы в [`DaemonHandler`].
+//! `retry`, `poster`, `probe`, `doctor`) реализованы в [`DaemonHandler`].
 
 mod download;
 mod events;
@@ -21,7 +21,8 @@ use rezka_downloader::{
 };
 use rezka_ipc::{Server, ServerError};
 use rezka_resolver::{
-    DEFAULT_MIRRORS, HttpOptions, LimitedResolver, MirrorResolver, ResolveError, Resolver,
+    DEFAULT_MIRRORS, HttpOptions, HttpQualityProbe, LimitedResolver, MirrorResolver, ResolveError,
+    Resolver,
 };
 use rezka_search::{
     CachedSearchProvider, HttpSearchProvider, SearchProvider, StaticSearchProvider,
@@ -123,6 +124,10 @@ pub async fn run(options: DaemonOptions) -> Result<(), DaemonError> {
         options.cache_dir.join("posters"),
         Arc::new(HttpPosterSource::new()?),
     )?);
+    let prober = Arc::new(HttpQualityProbe::with_options(HttpOptions {
+        per_host_limit: config.resolver.per_host_limit.max(1) as usize,
+        ..HttpOptions::default()
+    })?);
     let runner_config = RunnerConfig::from_config(&config)?;
     let notify = Arc::new(Notify::new());
     let control = JobControl::new();
@@ -137,6 +142,7 @@ pub async fn run(options: DaemonOptions) -> Result<(), DaemonError> {
         )
         .with_search(build_search(&config))
         .with_posters(posters)
+        .with_prober(prober)
         .with_events(events.clone()),
     );
     let runner = DownloadRunner::new(
@@ -166,6 +172,7 @@ pub async fn run(options: DaemonOptions) -> Result<(), DaemonError> {
             "subscribe".to_string(),
             "set_priority".to_string(),
             "poster".to_string(),
+            "probe".to_string(),
             "doctor".to_string(),
         ]);
 

@@ -452,7 +452,7 @@ fn sanitize_sizes(sizes: &mut [Option<u64>]) {
 }
 
 /// Похож ли `Content-Type` на медиафайл (а не на HTML-заглушку).
-fn is_media_content_type(content_type: Option<&str>) -> bool {
+pub(crate) fn is_media_content_type(content_type: Option<&str>) -> bool {
     match content_type {
         None => true,
         Some(raw) => {

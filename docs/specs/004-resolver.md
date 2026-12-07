@@ -1,8 +1,8 @@
 # SPEC 004: Resolver (парсинг и получение ссылок)
 
-- **Статус:** accepted (реализовано в v0.16.0)
+- **Статус:** accepted (реализовано в v0.16.0; probe качества — v0.34.0)
 - **Дата:** 2026-12-03
-- **Требования:** FR-010, FR-011, FR-012, FR-013, FR-014
+- **Требования:** FR-006, FR-010, FR-011, FR-012, FR-013, FR-014, FR-018
 - **Связанные:** ADR-0002, [ADR-0009](../adr/0009-api-first-data-access.md),
   [ADR-0012](../adr/0012-shared-http-transport.md), [SPEC 010](010-search-and-metadata.md),
   [`../architecture/overview.md`](../architecture/overview.md)
@@ -16,7 +16,8 @@
 ## Область
 
 **In scope:** HTTP-парсинг страницы тайтла, AJAX-эндпоинт ссылок, failover по
-зеркалам, probe размера файла HEAD-запросом.
+зеркалам, probe размера файла HEAD-запросом, probe реального разрешения по
+заголовку MP4.
 **Out of scope:** байты файлов (SPEC 005), политики сбоев (SPEC 007),
 обход защит от ботов (Anubis/Cloudflare — только категория `Challenge`).
 
@@ -94,6 +95,47 @@ pub trait Resolver: Send + Sync {
 12. Failover (`MirrorResolver`): `Transient`/`Challenge` → следующее зеркало;
     `Permanent`/`Parse`/`NoMatch` возвращаются сразу.
 
+## Probe реального качества (FR-006/012/018)
+
+Сайт помечает потоки метками, но фактическое разрешение может быть ниже.
+Probe — отдельная операция (IPC `probe`, [SPEC 003](003-ipc-protocol.md)),
+задачу она не создаёт:
+
+```rust
+#[async_trait]
+pub trait QualityProbe: Send + Sync {
+    async fn probe(&self, url: &str, declared: &Quality)
+        -> Result<RealQuality, ResolveError>;
+}
+```
+
+`RealQuality`: `declared`, `real` (`None` — не определено), `width`, `height`,
+`size_bytes`; `warning()` истинно только если разрешение реального потока ниже
+заявленного (`1080p Ultra` соответствует 1920×1080: Ultra — про битрейт).
+
+Алгоритм `HttpQualityProbe` ([ADR-0018](../adr/0018-real-quality-probe.md)):
+
+1. `HEAD` — размер и `Content-Type` (best effort: не все CDN его отдают);
+   `Content-Type` HTML → `Parse` («вместо видео HTML-страница»).
+2. `Range: bytes=0-`, окно **256 КиБ** (`HEAD_WINDOW`). Тело — HLS-плейлист
+   (`#EXTM3U`)?
+   - master-плейлист: берётся максимальный `RESOLUTION` из
+     `#EXT-X-STREAM-INF` — готово;
+   - медиа-плейлист: разрешения в нём нет, читается первый сегмент
+     (`#EXT-X-MAP` init для fMP4, иначе первый `seg-*.ts`), разбирается
+     `SPS` H.264 (TS) или `tkhd` (fMP4).
+3. Иначе — MP4: `tkhd` видео-трека. Если `moov` не найден и размер известен —
+   `Range` на последние **2 МиБ** (`TAIL_WINDOW`); сервер, проигнорировавший
+   `Range` (ответ `200`), не даёт хвоста — probe завершается с `real = None`.
+4. `SPS`/`tkhd` → `(width, height)`; качество — `Quality::from_resolution` по
+   длинной стороне кадра (1920×800 → `1080p`, 2560×1440 → `1440p`).
+5. Сеть/статус — `ResolveError` (как у resolve); временный сетевой сбой
+   повторяется один раз (probe — вспомогательная операция). Неопределимое
+   разрешение — `Ok` с `real = None`.
+
+Поддержан H.264 (TS/HLS и MP4); H.265/VP9/AV1 и другие контейнеры дают
+`real = None`. Битрейт не проверяется.
+
 ## Метаданные карточки
 
 `ResolvedTitle` дополнительно содержит:
@@ -130,6 +172,20 @@ per_host_limit = 1
 cache_ttl_secs = 300
 headless_fallback = false   # запрещён: обход защит не реализуется
 ```
+
+## Реализация (v0.34)
+
+- `HttpQualityProbe` (`rezka-resolver::probe`): `HEAD` + Range-окна 256 КиБ /
+  2 МиБ; HLS-плейлист (`rezka-resolver::hls`), `SPS` H.264
+  (`rezka-resolver::h264`), `tkhd` MP4 (`rezka-resolver::mp4`),
+  `Quality::from_resolution`.
+- Демон: команда `probe` (SPEC 003), prober собирается с
+  `resolver.per_host_limit`; TUI проверяет выбранное качество при смене
+  озвучки/качества и рисует `(i) 720p`; CLI — `rezka probe`.
+- Тесты: `mp4` (боксы, версии 0/1, мусор), `h264` (реальный SPS 720p,
+  emulation prevention, Exp-Golomb), `hls` (master/медиа-плейлист, `EXT-X-MAP`),
+  `probe` на локальном HTTP-сервере (MP4, master- и медиа-плейлист, не-видео),
+  handler `probe` с подставным prober'ом.
 
 ## Реализация (v0.33)
 
@@ -176,6 +232,8 @@ headless_fallback = false   # запрещён: обход защит не ре�
 - [x] Озвучки, сезоны и серии извлекаются из реальной разметки.
 - [x] Ссылки получаются через AJAX-эндпоинт, качества разбираются из строки.
 - [x] Размер файла доступен через `probe_sizes` (HEAD, `Content-Length`).
+- [x] Реальное разрешение определяется по `tkhd` без скачивания файла
+  (FR-018), предупреждение при расхождении (FR-006).
 - [x] При недоступности первого зеркала используется второе.
 - [x] Anubis/Cloudflare/DDoS-Guard классифицируются как `Challenge`.
 - [x] Ни один тест не выполняет код со страницы.
@@ -183,7 +241,7 @@ headless_fallback = false   # запрещён: обход защит не ре�
 ## Открытые вопросы
 
 - Кэшировать ли `resolve` между перевыборами качества (сейчас — нет).
-- Probe реального качества (сервер отдал ниже заявленного) — отложен до
-  downloader'а: требует чтения заголовков/битрейта, а не только размера.
+- ~~Probe реального качества~~ Реализован для MP4 (v0.34, ADR-0018); MKV и
+  проверка битрейта — отдельные задачи.
 - Серии, которые сайт отдаёт только через `action=get_episodes` (нет в HTML),
   пока не поддерживаются: дерево строится из разметки страницы.

@@ -117,6 +117,29 @@ impl Quality {
         }
     }
 
+    /// Определяет качество по реальному разрешению кадра (FR-018).
+    ///
+    /// Ориентир — длинная сторона кадра: кинематографичные `1920×800` и
+    /// вертикальные ролики не должны «съезжать» на ступень ниже. Промежуточные
+    /// разрешения (`1440p`) не входят в шкалу сайта и возвращаются как
+    /// [`Quality::Custom`].
+    pub fn from_resolution(width: u32, height: u32) -> Quality {
+        let longest = width.max(height);
+        if longest >= 3400 {
+            Quality::Q2160
+        } else if longest >= 2400 {
+            Quality::Custom("1440p".into())
+        } else if longest >= 1800 {
+            Quality::Q1080
+        } else if longest >= 1200 {
+            Quality::Q720
+        } else if longest >= 800 {
+            Quality::Q480
+        } else {
+            Quality::Q360
+        }
+    }
+
     /// Разбирает пользовательский ввод (`1080`, `1080p`, `1080 Ultra`, …).
     ///
     /// Неизвестное значение сохраняется как [`Quality::Custom`]: домен допускает
@@ -197,6 +220,27 @@ mod tests {
         assert_eq!(Quality::Q1080.to_string(), "1080p");
         assert_eq!(Quality::Q1080Ultra.to_string(), "1080p Ultra");
         assert_eq!(Quality::Custom("1440p".into()).label(), "1440p");
+    }
+
+    #[test]
+    fn quality_from_resolution_maps_standard_frames() {
+        assert_eq!(Quality::from_resolution(640, 360), Quality::Q360);
+        assert_eq!(Quality::from_resolution(854, 480), Quality::Q480);
+        assert_eq!(Quality::from_resolution(1280, 720), Quality::Q720);
+        assert_eq!(Quality::from_resolution(1920, 1080), Quality::Q1080);
+        assert_eq!(Quality::from_resolution(3840, 2160), Quality::Q2160);
+    }
+
+    #[test]
+    fn quality_from_resolution_uses_longest_side() {
+        // Кинематографичный кадр 1920×800 — всё ещё 1080p.
+        assert_eq!(Quality::from_resolution(1920, 800), Quality::Q1080);
+        // Вертикальное видео 1080×1920 — тоже 1080p.
+        assert_eq!(Quality::from_resolution(1080, 1920), Quality::Q1080);
+        // 1440p вне шкалы сайта — произвольная метка с корректным рангом.
+        let quality = Quality::from_resolution(2560, 1440);
+        assert_eq!(quality, Quality::Custom("1440p".into()));
+        assert_eq!(quality.rank(), 1440);
     }
 
     #[test]
