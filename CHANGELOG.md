@@ -3,6 +3,23 @@
 Формат основан на [Keep a Changelog](https://keepachangelog.com/ru/1.1.0/).
 Версионирование — [SemVer](https://semver.org/lang/ru/).
 
+## [0.33.3] - 2026-12-07
+
+### Docs
+
+- **FR-137 (постеры в TUI)** оформлены документально: код отрисовки вошёл в
+  0.31, но контракт и статусы отставали.
+- [ADR-0017](docs/adr/0017-poster-cache-in-daemon.md): почему постер
+  скачивает демон, а клиенту отдаётся путь к файлу; почему протокол терминала
+  определяется по env, а не через `Picker::from_query_stdio`.
+- SPEC 003: команда `poster`, код `poster_failed`, протокол v7, capability.
+- SPEC 011: раздел «Постеры», критерий приёмки закрыт, ответ на открытый
+  вопрос про `ratatui-image`.
+- SPEC 008: глобальные флаги, включая `--cache-dir`.
+- SPEC 012: секция `[tui]` (режимы `posters`), путь кэша, закрытый вопрос
+  про `config get/set`.
+- Roadmap/backlog: FR-137 → Done; `STATUS.md`.
+
 ## [0.33.2] - 2026-12-06
 
 ### Fixed

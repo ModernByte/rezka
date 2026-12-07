@@ -115,7 +115,7 @@
 | FR-133 | Экран деталей job/тайтла | [011](../specs/011-tui.md) | Todo |
 | FR-134 | Управление в TUI | [011](../specs/011-tui.md) | Done |
 | FR-135 | Настройки в TUI | [011](../specs/011-tui.md) | Todo |
-| FR-137 | Постер в терминале | [011](../specs/011-tui.md) | Todo |
+| FR-137 | Постер в терминале | [011](../specs/011-tui.md) | Done |
 | FR-138 | Горячие клавиши + справка | [011](../specs/011-tui.md) | Done |
 | FR-103 | Фильтры очереди | [011](../specs/011-tui.md) | Todo |
 | FR-140 | `PKGBUILD` + `.SRCINFO`, `makepkg -si` | [013](../specs/013-distribution.md) | Todo |

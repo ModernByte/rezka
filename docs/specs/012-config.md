@@ -86,6 +86,21 @@ level = "info"
 format = "plain"             # plain | json
 ```
 
+## Секция `[tui]`
+
+- `posters` — режим отображения постеров в TUI (FR-137):
+  - `auto` (по умолчанию) — Sixel/Kitty/iTerm2, иначе полублоки;
+  - `off` — не ходит в сеть и не рисует картинку, показывает URL текстом;
+  - `ascii` — принудительно полублоки (Unicode), без графических протоколов.
+- `theme` — имя темы (пока единственная `default`);
+- `tick_ms` — период тика UI, ≥ 1.
+
+## Кэш
+
+Кэш не входит в `config.toml`: путь задаётся XDG и флагом `--cache-dir`
+(SPEC 008). Постеры лежат в `<cache>/posters`, ключ — SHA-256 от URL
+([ADR-0017](../adr/0017-poster-cache-in-daemon.md)).
+
 ## Связь с recovery
 
 `recovery.on_interrupt` напрямую парсится в `RecoveryPolicy`
@@ -114,8 +129,10 @@ format = "plain"             # plain | json
 - [ ] Частичный конфиг дополняется значениями по умолчанию.
 - [ ] Неизвестное поле и невалидные значения дают понятную ошибку.
 - [ ] `on_interrupt` корректно мапится в `RecoveryPolicy`.
-- [ ] Путь резолвится по XDG/HOME (и есть fallback).
+- [x] Путь резолвится по XDG/HOME (и есть fallback).
+- [x] `[tui].posters` управляет отображением постеров (FR-137).
 
 ## Открытые вопросы
 
-- Нужен ли `config get/set/reset` с записью обратно в TOML (сейчас read-only)?
+- ~~Нужен ли `config get/set/reset` с записью обратно в TOML?~~ Реализовано:
+  `get`/`set`/`reset` с атомарной записью (SPEC 008).
