@@ -20,7 +20,7 @@
 | HTML parsing | `scraper` 0.29 | CSS-селекторы, без исполнения JS (ADR-0009) |
 | Шаблоны | `minijinja` | безопасный |
 | UUID | `uuid` v4 + serde |
-| Time | `chrono` 0.4 (RUSTSEC-2026-0543, unmaintained) | миграция на `time` — follow-up в [backlog](../plans/backlog.md) |
+| Time | `time` 0.3 | RFC3339, UTC; `rezka-core::clock` — [ADR-0020](../adr/0020-time-crate-instead-of-chrono.md) |
 | Concurrent maps | `dashmap` | |
 | Async trait | `async-trait` | пока нужно |
 | Config | `toml` + `serde` | выбрано; XDG, строгая валидация |

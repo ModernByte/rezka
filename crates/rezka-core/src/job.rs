@@ -1,7 +1,7 @@
 //! Задачи загрузки (`DownloadJob`) и их прогресс.
 
-use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
+use time::OffsetDateTime;
 
 use crate::artifact::FileArtifact;
 use crate::failure::FailurePolicy;
@@ -89,10 +89,12 @@ pub struct DownloadJob {
     pub skipped_at_resolve: u32,
     /// Текущий статус.
     pub status: JobStatus,
-    /// Время создания.
-    pub created_at: DateTime<Utc>,
-    /// Время последнего изменения.
-    pub updated_at: DateTime<Utc>,
+    /// Время создания (RFC3339 в JSON, UTC).
+    #[serde(with = "time::serde::rfc3339")]
+    pub created_at: OffsetDateTime,
+    /// Время последнего изменения (RFC3339 в JSON, UTC).
+    #[serde(with = "time::serde::rfc3339")]
+    pub updated_at: OffsetDateTime,
     /// Артефакты (файлы) задачи.
     pub artifacts: Vec<FileArtifact>,
     /// Последняя ошибка, если есть.
@@ -109,7 +111,7 @@ impl DownloadJob {
         selected_voice: VoiceId,
         selected_quality: Quality,
     ) -> Self {
-        let now = Utc::now();
+        let now = crate::clock::now();
         Self {
             id,
             title,
@@ -139,7 +141,7 @@ impl DownloadJob {
             });
         }
         self.status = next;
-        self.updated_at = Utc::now();
+        self.updated_at = crate::clock::now();
         Ok(())
     }
 
@@ -157,7 +159,7 @@ impl DownloadJob {
 
     /// Обновляет `updated_at` без смены статуса.
     pub fn touch(&mut self) {
-        self.updated_at = Utc::now();
+        self.updated_at = crate::clock::now();
     }
 
     /// Доля загрузки `0.0..=1.0`, если общий размер известен.
@@ -171,6 +173,8 @@ mod tests {
     use super::*;
     use crate::ids::TitleId;
     use crate::value::{Source, TitleKind};
+    use serde_json::json;
+    use time::UtcOffset;
 
     fn title() -> Title {
         Title {
@@ -252,5 +256,30 @@ mod tests {
         j.progress.total_bytes = Some(1000);
         j.progress.downloaded_bytes = 250;
         assert_eq!(j.progress_fraction(), Some(0.25));
+    }
+
+    #[test]
+    fn accepts_legacy_rfc3339_timestamps() {
+        let job = DownloadJob::new(
+            JobId::new("j1"),
+            title(),
+            VoiceId::new("v1"),
+            Quality::Q1080,
+        );
+        let mut value = serde_json::to_value(&job).unwrap();
+        // chrono писал TEXT-колонки и IPC как `+00:00`, а JSON — с `Z`;
+        // после миграции на `time` обязаны читаться оба варианта (ADR-0020).
+        value["created_at"] = json!("2026-12-09T03:53:47.659382988+00:00");
+        value["updated_at"] = json!("2026-12-09T03:53:47Z");
+
+        let parsed: DownloadJob = serde_json::from_value(value).unwrap();
+        assert_eq!(parsed.created_at.nanosecond(), 659_382_988);
+        assert_eq!(parsed.created_at.offset(), UtcOffset::UTC);
+        assert_eq!(parsed.updated_at.nanosecond(), 0);
+
+        // Новые метки — RFC3339 UTC с суффиксом `Z`.
+        let json = serde_json::to_value(&parsed).unwrap();
+        assert_eq!(json["created_at"], "2026-12-09T03:53:47.659382988Z");
+        assert_eq!(json["updated_at"], "2026-12-09T03:53:47Z");
     }
 }

@@ -30,6 +30,9 @@ CREATE TABLE jobs (
 );
 CREATE INDEX idx_jobs_status ON jobs(status);
 CREATE INDEX idx_jobs_updated ON jobs(updated_at);
+-- created_at/updated_at — RFC3339 UTC (`2026-12-09T04:27:25.941413015Z`),
+-- пишутся `rezka-core::clock`; старые строки с `+00:00` читаются как есть
+-- ([ADR-0020](../adr/0020-time-crate-instead-of-chrono.md)).
 
 CREATE TABLE artifacts (
     id TEXT PRIMARY KEY,

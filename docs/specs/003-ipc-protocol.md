@@ -249,6 +249,10 @@
     "files": [] } } }
 ```
 
+`created_at`/`updated_at` — RFC3339 UTC с суффиксом `Z`
+(`2026-12-09T04:27:25.941413015Z`); клиент показывает строку как есть или
+парсит RFC3339 ([ADR-0020](../adr/0020-time-crate-instead-of-chrono.md)).
+
 `files` — артефакты задачи (после resolve): `id`, `kind` (`video`/`subtitle`),
 `status`, `filename`, `season`, `episode`, `downloaded_bytes`, `size_bytes`,
 `attempts`. До выполнения задачи массив пуст.

@@ -34,9 +34,8 @@ cargo test --workspace
 cargo audit
 ```
 
-`cargo audit` сейчас допускает одно предупреждение: `chrono`
-(RUSTSEC-2026-0543, unmaintained) — миграция на `time` запланирована; уязвимостей
-(`vulnerabilities`) быть не должно.
+`cargo audit` должен быть полностью зелёным: ни уязвимостей, ни
+предупреждений об unmaintained-зависимостях.
 
 Если PR меняет упаковку, дополнительно нужны `namcap`, сборка в чистом chroot
 (`pkgctl build`) и smoke-install на Arch/CachyOS —

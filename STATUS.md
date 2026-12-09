@@ -4,8 +4,8 @@
 > Детали — в [roadmap](docs/plans/roadmap.md) и [backlog](docs/plans/backlog.md).
 
 - **Текущая фаза:** Phase 1 — Resolve + Download MVP (ядро)
-- **Текущая версия:** `0.34.2`
-- **Последний PR:** #45 — обновление стека зависимостей и TLS (0.34.2)
+- **Текущая версия:** `0.34.3`
+- **Последний PR:** #46 — `time` вместо `chrono`, audit без предупреждений (0.34.3)
 - **Обновлено:** 2026-12-07
 
 ---
@@ -94,6 +94,8 @@
 - [x] **#45** Обновление стека: ratatui 0.30 / ratatui-image 12 / crossterm
   0.29 / reqwest 0.13 / scraper 0.29 / sha2 0.11; TLS на aws-lc-rs и
   системные корни (ADR-0019), HTTP/2; MSRV 1.89.
+- [x] **#46** Время: `time` вместо `chrono` (ADR-0020), `rezka-core::clock`,
+  RFC3339 UTC `Z` в БД и IPC; `cargo audit` без предупреждений.
 
 ## Следующее (ближайшие PR)
 
@@ -107,7 +109,6 @@
 
 ## Follow-ups
 
-- [ ] Миграция `chrono` → `time` (RUSTSEC-2026-0543, unmaintained).
 - [ ] `ratatui-image` 13 после стабильного релиза (сейчас 12.0.0).
 - [ ] Идентификация автора коммитов/релизов (noreply vs орг-почта).
 - [ ] Бейджи и `STATUS.md` в репозитории плагина `rezka-noctalia`.

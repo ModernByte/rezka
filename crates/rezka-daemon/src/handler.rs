@@ -890,8 +890,8 @@ fn job_detail(job: &DownloadJob) -> Value {
             "category": error.category,
             "retryable": error.retryable,
         })),
-        "created_at": job.created_at.to_rfc3339(),
-        "updated_at": job.updated_at.to_rfc3339(),
+        "created_at": rezka_core::rfc3339(job.created_at),
+        "updated_at": rezka_core::rfc3339(job.updated_at),
         "artifacts": job.artifacts.len(),
         "files": job.artifacts.iter().map(|artifact| json!({
             "id": artifact.id.as_str(),

@@ -13,7 +13,7 @@ members = [
 ]
 
 [workspace.package]
-version = "0.34.2"
+version = "0.34.3"
 edition = "2024"
 rust-version = "1.89"
 license = "MIT"
@@ -23,7 +23,7 @@ repository = "https://github.com/ModernByte/rezka"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 thiserror = "2"
-chrono = { version = "0.4", features = ["serde"] }
+time = { version = "0.3", features = ["serde", "formatting", "parsing"] }
 clap = { version = "4", features = ["derive"] }
 async-trait = "0.1"
 rusqlite = { version = "0.43", features = ["bundled"] }
