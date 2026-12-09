@@ -10,6 +10,8 @@ use url::Url;
 const FILM: &str = include_str!("fixtures/film.html");
 const SERIES: &str = include_str!("fixtures/series.html");
 const ANUBIS: &str = include_str!("fixtures/anubis.html");
+/// Фрагмент реальной страницы (2026-12): серии — `<a>`, а не `<li>`.
+const SERIES_ANCHOR: &str = include_str!("fixtures/series_anchor.html");
 
 fn url(raw: &str) -> Url {
     Url::parse(raw).unwrap()
@@ -118,6 +120,22 @@ fn parses_series_seasons_and_episodes() {
     assert_eq!(title.seasons[2].episodes.len(), 6);
     assert_eq!(title.seasons[0].episodes[0], episode(1, 1));
     assert_eq!(title.seasons[2].episodes[5], episode(3, 6));
+}
+
+#[test]
+fn parses_series_with_anchor_episode_markup() {
+    // Регрессия: серии на сайте стали `<a class="b-simple_episode__item">`,
+    // а селектор искал только `li.` — сезоны приходили без серий.
+    let page = url("https://rezka.ag/cartoons/comedy/2136-rik-i-morti-2013-latest.html");
+    let title = parse_title_page(SERIES_ANCHOR, &page).unwrap();
+
+    assert_eq!(title.kind, TitleKind::Series);
+    assert_eq!(title.seasons.len(), 2);
+    assert_eq!(title.seasons[0].number, 1);
+    assert_eq!(title.seasons[0].episodes.len(), 3);
+    assert_eq!(title.seasons[1].episodes.len(), 2);
+    assert_eq!(title.seasons[0].episodes[0], episode(1, 1));
+    assert_eq!(title.seasons[1].episodes[1], episode(2, 2));
 }
 
 #[test]

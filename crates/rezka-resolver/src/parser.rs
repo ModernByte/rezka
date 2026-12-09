@@ -347,7 +347,9 @@ fn parse_seasons(doc: &Html) -> Result<Vec<Season>, ResolveError> {
 }
 
 fn parse_episodes(doc: &Html, season: u32) -> Result<Vec<Episode>, ResolveError> {
-    let css = format!("li.b-simple_episode__item[data-season_id=\"{season}\"]");
+    // Серии на сайте — ссылки `<a class="b-simple_episode__item">` (были
+    // `<li>`); тег не фиксируем, чтобы разметка не ломала разбор.
+    let css = format!(".b-simple_episode__item[data-season_id=\"{season}\"]");
     let mut episodes = Vec::new();
 
     for element in doc.select(&selector(&css)?) {
