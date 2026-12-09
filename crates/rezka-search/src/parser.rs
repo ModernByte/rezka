@@ -210,10 +210,10 @@ fn has_next_page(doc: &Html, base: &Url) -> bool {
                 continue;
             };
             for (key, value) in url.query_pairs() {
-                if key == "page" {
-                    if let Ok(page) = value.parse::<u32>() {
-                        max_page = max_page.max(page);
-                    }
+                if key == "page"
+                    && let Ok(page) = value.parse::<u32>()
+                {
+                    max_page = max_page.max(page);
                 }
             }
         }

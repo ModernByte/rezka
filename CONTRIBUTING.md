@@ -7,7 +7,7 @@
 ## Требования
 
 - Linux (целевая среда — CachyOS/Arch, Wayland, `systemd --user`);
-- Rust 1.85+ (`rustup` подтянет версию из `rust-toolchain.toml`);
+- Rust 1.89+ (`rustup` подтянет версию из `rust-toolchain.toml`);
 - `cargo-audit` для локальной проверки зависимостей:
   `cargo install cargo-audit`.
 
@@ -34,8 +34,9 @@ cargo test --workspace
 cargo audit
 ```
 
-`cargo audit` сейчас допускает два предупреждения (`fxhash`,
-RUSTSEC-2025-0057) — они зафиксированы в CI.
+`cargo audit` сейчас допускает одно предупреждение: `chrono`
+(RUSTSEC-2026-0543, unmaintained) — миграция на `time` запланирована; уязвимостей
+(`vulnerabilities`) быть не должно.
 
 Если PR меняет упаковку, дополнительно нужны `namcap`, сборка в чистом chroot
 (`pkgctl build`) и smoke-install на Arch/CachyOS —

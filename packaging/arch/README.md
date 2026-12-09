@@ -7,7 +7,8 @@
 ## Пакет `rezka` (из исходников)
 
 `PKGBUILD` лежит в корне репозитория и собирает тег `v$pkgver`
-(`cargo build --release --locked`).
+(`cargo build --release --locked`). Для C-части `aws-lc-sys` (TLS, ADR-0019)
+нужен `cmake` — он в `makedepends`.
 
 ```bash
 git clone https://github.com/ModernByte/rezka.git

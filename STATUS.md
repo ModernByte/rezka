@@ -4,8 +4,8 @@
 > Детали — в [roadmap](docs/plans/roadmap.md) и [backlog](docs/plans/backlog.md).
 
 - **Текущая фаза:** Phase 1 — Resolve + Download MVP (ядро)
-- **Текущая версия:** `0.34.1`
-- **Последний PR:** #44 — пакет Arch: `PKGBUILD` + `.SRCINFO` (FR-140)
+- **Текущая версия:** `0.34.2`
+- **Последний PR:** #45 — обновление стека зависимостей и TLS (0.34.2)
 - **Обновлено:** 2026-12-07
 
 ---
@@ -91,6 +91,9 @@
 - [x] **#44** Пакет Arch (FR-140): `PKGBUILD` из git-тега, `.SRCINFO`,
   `packaging/arch/README.md`, проверка `pkgver` в CI; установка проверена
   на CachyOS.
+- [x] **#45** Обновление стека: ratatui 0.30 / ratatui-image 12 / crossterm
+  0.29 / reqwest 0.13 / scraper 0.29 / sha2 0.11; TLS на aws-lc-rs и
+  системные корни (ADR-0019), HTTP/2; MSRV 1.89.
 
 ## Следующее (ближайшие PR)
 
@@ -104,6 +107,8 @@
 
 ## Follow-ups
 
+- [ ] Миграция `chrono` → `time` (RUSTSEC-2026-0543, unmaintained).
+- [ ] `ratatui-image` 13 после стабильного релиза (сейчас 12.0.0).
 - [ ] Идентификация автора коммитов/релизов (noreply vs орг-почта).
 - [ ] Бейджи и `STATUS.md` в репозитории плагина `rezka-noctalia`.
 - [x] Branch protection для `main`: только PR, обязательный зелёный CI.

@@ -9,7 +9,7 @@
 | Назначение | Crate | Примечание |
 |------------|-------|------------|
 | Async runtime | `tokio` 1.x | features: full / rt-multi-thread, macros, signal, fs, io-util |
-| HTTP client | `reqwest` 0.12+ | rustls-tls, json, stream, gzip |
+| HTTP client | `reqwest` 0.13+ | rustls (aws-lc-rs, системные корни), http2, gzip, brotli, form — [ADR-0019](../adr/0019-tls-stack-aws-lc-rs.md) |
 | HTTP server (opt) | `axum` 0.8+ | только для debug/HTTP mode |
 | CLI | `clap` 4.x | derive |
 | Сериализация | `serde` + `serde_json` | |
@@ -17,16 +17,16 @@
 | Логирование | `tracing` + `tracing-subscriber` | env-filter, json |
 | SQLite | `rusqlite` 0.43 (bundled) + blocking executor | выбрано в [ADR-0011](../adr/0011-sqlite-rusqlite-blocking.md); WAL, `user_version` |
 | IPC-сервер | `tokio` + `tokio-util` (LinesCodec) + `futures-util` | Unix socket, JSON Lines, лимит строки |
-| HTML parsing | `scraper` или `lol_html` | |
+| HTML parsing | `scraper` 0.29 | CSS-селекторы, без исполнения JS (ADR-0009) |
 | Шаблоны | `minijinja` | безопасный |
 | UUID | `uuid` v4 + serde |
-| Time | `chrono` или `time` | |
+| Time | `chrono` 0.4 (RUSTSEC-2026-0543, unmaintained) | миграция на `time` — follow-up в [backlog](../plans/backlog.md) |
 | Concurrent maps | `dashmap` | |
 | Async trait | `async-trait` | пока нужно |
 | Config | `toml` + `serde` | выбрано; XDG, строгая валидация |
 | Progress (CLI) | `indicatif` | |
-| TUI | `ratatui` 0.29+ + `crossterm` | основной клиент ([ADR-0008](../adr/0008-tui-primary-client.md)) |
-| Постеры в TUI | `ratatui-image` + `image` | sixel / kitty / half-blocks + fallback |
+| TUI | `ratatui` 0.30+ + `crossterm` 0.29 | основной клиент ([ADR-0008](../adr/0008-tui-primary-client.md)) |
+| Постеры в TUI | `ratatui-image` 12 + `image` 0.25 | sixel / kitty / half-blocks + fallback |
 
 ## Опционально
 

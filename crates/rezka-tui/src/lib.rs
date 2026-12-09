@@ -664,9 +664,7 @@ fn build_picker(mode: PosterMode) -> Option<Picker> {
 
 /// Пикер, принудительно рисующий полублоками (fallback без графики).
 fn halfblocks_picker() -> Picker {
-    let mut picker = Picker::from_fontsize(font_size());
-    picker.set_protocol_type(ProtocolType::Halfblocks);
-    picker
+    Picker::halfblocks()
 }
 
 /// Пикер с протоколом, определённым по окружению терминала.
@@ -675,10 +673,13 @@ fn halfblocks_picker() -> Picker {
 /// оставляет поток, читающий stdin, и тот перехватывает нажатия клавиш
 /// (`disable_raw_mode` в его же очистке ломает ввод). Определение по `TERM`/
 /// `TERM_PROGRAM` предсказуемо и ничего не читает.
+///
+/// Размер ячейки берётся из `Picker::halfblocks()` (10×20): начиная с
+/// ratatui-image 12 это единственный публичный способ создать пикер без
+/// опроса stdin (`from_fontsize` удалён в 13).
 fn auto_picker() -> Picker {
-    let protocol = detect_protocol();
-    let mut picker = Picker::from_fontsize(font_size());
-    picker.set_protocol_type(protocol);
+    let mut picker = Picker::halfblocks();
+    picker.set_protocol_type(detect_protocol());
     picker
 }
 
@@ -702,24 +703,6 @@ fn detect_protocol() -> ProtocolType {
     } else {
         ProtocolType::Halfblocks
     }
-}
-
-/// Размер ячейки в пикселях (`columns`×`rows` → пиксели), если терминал его
-/// сообщает; иначе оценка 10×20.
-fn font_size() -> (u16, u16) {
-    if let Ok(size) = crossterm::terminal::window_size()
-        && size.columns > 0
-        && size.rows > 0
-        && size.width >= size.columns
-        && size.height >= size.rows
-    {
-        let width = (size.width / size.columns).max(1);
-        let height = (size.height / size.rows).max(1);
-        if width >= 2 && height >= 2 {
-            return (width, height);
-        }
-    }
-    (10, 20)
 }
 
 /// Запрашивает постер, если он нужен для текущего экрана и ещё не загружен.
