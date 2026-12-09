@@ -59,12 +59,17 @@ AUR остаётся желаемым каналом, но по состояни
 
 ### FR-148 — Проверка пакета
 
-- [ ] `namcap PKGBUILD` и `namcap *.pkg.tar.zst` — без ошибок.
-- [ ] `pkgctl build` (или `makechrootpkg`) в чистом chroot.
-- [ ] Установка в чистый контейнер Arch и CachyOS.
-- [ ] Проверка, что `pacman -R` не удаляет `~/.config/rezka` и
-      `~/.local/share/rezka`.
-- [ ] Проверка конфликта `rezka` и `rezka-bin`.
+- [x] `namcap PKGBUILD` — без замечаний; `namcap` пакета — предупреждения
+      об `ld-linux` (особенность `rustc` 1.100, не упаковки) и `gcc-libs`
+      (входит в `base`), ошибок нет.
+- [x] Сборка в чистом окружении: `archlinux:latest` + `base-devel`/`rust`/
+      `git`/`cmake`, `makepkg` от непривилегированного пользователя
+      (эквивалент `pkgctl build` без chroot/sudo).
+- [x] Установка в чистый контейнер Arch (`pacman -U`), `rezka --version` и
+      `rezka doctor` работают; на CachyOS пакет установлен и работает.
+- [x] `pacman -R` не удаляет `~/.config/rezka` и `~/.local/share/rezka`.
+- [ ] Проверка конфликта `rezka` и `rezka-bin` — после появления `rezka-bin`
+      (FR-142/143).
 
 ### FR-141 — Подпись
 

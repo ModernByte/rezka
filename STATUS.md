@@ -4,8 +4,8 @@
 > Детали — в [roadmap](docs/plans/roadmap.md) и [backlog](docs/plans/backlog.md).
 
 - **Текущая фаза:** Phase 1 — Resolve + Download MVP (ядро)
-- **Текущая версия:** `0.34.3`
-- **Последний PR:** #46 — `time` вместо `chrono`, audit без предупреждений (0.34.3)
+- **Текущая версия:** `0.34.4`
+- **Последний PR:** #47 — QA пакета: namcap, чистая сборка, smoke-install (FR-148)
 - **Обновлено:** 2026-12-07
 
 ---
@@ -96,13 +96,13 @@
   системные корни (ADR-0019), HTTP/2; MSRV 1.89.
 - [x] **#46** Время: `time` вместо `chrono` (ADR-0020), `rezka-core::clock`,
   RFC3339 UTC `Z` в БД и IPC; `cargo audit` без предупреждений.
+- [x] **#47** FR-148: `namcap` без ошибок, сборка в чистом Arch-контейнере,
+  `pacman -U`, `pacman -R` сохраняет конфиг и данные.
 
 ## Следующее (ближайшие PR)
 
-- [ ] **FR-148**: `namcap`, `pkgctl build` в чистом chroot, smoke-install
-      Arch/CachyOS, проверка `pacman -R`.
 - [ ] **FR-141/142/143**: GPG-подпись, собственный pacman-репозиторий,
-      CI-сборка и публикация пакетов.
+      CI-сборка и публикация пакетов (+ `rezka-bin`).
 - [ ] Субтитры и политики для них (FR-031/032): `ignore`/`skip` и
       `skip`/`retry`/`fail`; загрузка субтитров.
 - [ ] **`config.get/set` в IPC** (SPEC 003): сейчас конфиг правится CLI.

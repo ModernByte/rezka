@@ -80,5 +80,40 @@ rezka --version && rezka doctor
 sudo pacman -R rezka                 # конфиг и данные должны остаться
 ```
 
-`namcap` и `pkgctl build` в чистом chroot — отдельная задача (FR-148), CI
-проверяет только согласованность версий и зелёные `fmt`/`clippy`/`test`.
+### Чистое окружение без root: Docker
+
+Сборка в чистом Arch (аналог `pkgctl build` без chroot и sudo):
+
+```bash
+mkdir -p /tmp/pkgclean && cp PKGBUILD .SRCINFO /tmp/pkgclean/
+docker run --rm -v /tmp/pkgclean:/build archlinux:latest bash -lc '
+  pacman -Syu --noconfirm --needed base-devel rust git cmake >/dev/null 2>&1
+  useradd -m builder && chown -R builder /build
+  su builder -c "cd /build && makepkg -f --nocheck --noconfirm"'
+```
+
+Smoke-install и проверка `pacman -R` в чистом контейнере:
+
+```bash
+docker run --rm -v "$PWD":/pkg archlinux:latest bash -lc '
+  pacman -Sy --noconfirm --needed gcc-libs
+  pacman -U --noconfirm /pkg/rezka-*-x86_64.pkg.tar.zst
+  rezka --version && rezka doctor
+  mkdir -p /root/.config/rezka && echo "[naming]" > /root/.config/rezka/config.toml
+  pacman -R --noconfirm rezka
+  test -f /root/.config/rezka/config.toml && echo "config survived"'
+```
+
+### Результаты (0.34.3)
+
+- `namcap PKGBUILD` — чисто.
+- `namcap` пакета — предупреждение об `ld-linux-x86-64.so.2` в `NEEDED`:
+  особенность `rustc` 1.100 (воспроизводится на пустой программе и в чистом
+  Arch, и на CachyOS), а не упаковки. На запуск не влияет: загрузчик уже
+  отображён в память через `INTERP`. Это предупреждение (`W`), не ошибка.
+- `depends=('gcc-libs')` намеренно: бинарник линкуется с `libgcc_s.so.1`;
+  namcap предупреждает «может не понадобиться», потому что `gcc-libs` входит в
+  группу `base`.
+- Сборка в `archlinux:latest` и установка `pacman -U` — успешно,
+  `rezka --version`/`rezka doctor` работают.
+- `pacman -R rezka` не удаляет `~/.config/rezka` и `~/.local/share/rezka`.
