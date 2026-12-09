@@ -123,7 +123,7 @@ Server = https://github.com/ModernByte/rezka/releases/download/pacman-repo
 
 | Поле | Значение |
 |------|----------|
-| Отпечаток | `2D4B9C5D1599D299D22BA268B50D16A37103A4D4` |
+| Отпечаток | `B2AFD7BAE1DE3373DC93F948DA7692C477319132` |
 | Ключ | ed25519, только подпись (`scSC`), срок до 2031-12-08 |
 | Публичный ключ | [`packaging/arch/keys/rezka-signing-key.asc`](../../packaging/arch/keys/rezka-signing-key.asc) |
 | Приватный ключ | GitHub Actions secret `PACMAN_GPG_KEY` (отпечаток — в `PACMAN_GPG_KEY_ID`) |
@@ -137,7 +137,7 @@ Server = https://github.com/ModernByte/rezka/releases/download/pacman-repo
 
 ```bash
 sudo pacman-key --add /путь/rezka-signing-key.asc
-sudo pacman-key --lsign-key 2D4B9C5D1599D299D22BA268B50D16A37103A4D4
+sudo pacman-key --lsign-key B2AFD7BAE1DE3373DC93F948DA7692C477319132
 ```
 
 ## CI и проверки

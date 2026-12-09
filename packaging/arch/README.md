@@ -84,17 +84,17 @@ Server = https://github.com/ModernByte/rezka/releases/download/pacman-repo
 
 ```bash
 sudo pacman-key --add packaging/arch/keys/rezka-signing-key.asc
-sudo pacman-key --lsign-key 2D4B9C5D1599D299D22BA268B50D16A37103A4D4
+sudo pacman-key --lsign-key B2AFD7BAE1DE3373DC93F948DA7692C477319132
 ```
 
-Отпечаток: `2D4B9C5D1599D299D22BA268B50D16A37103A4D4` (ed25519, подпись, до
+Отпечаток: `B2AFD7BAE1DE3373DC93F948DA7692C477319132` (ed25519, подпись, до
 2031-12-08). Приватный ключ живёт только в GitHub Actions secret
 `PACMAN_GPG_KEY` (без пароля: это CI-ключ; защита — доступ к секретам).
 
 Собрать репозиторий локально (например, после `makepkg`):
 
 ```bash
-PACMAN_GPG_KEY_ID=2D4B9C5D1599D299D22BA268B50D16A37103A4D4 \
+PACMAN_GPG_KEY_ID=B2AFD7BAE1DE3373DC93F948DA7692C477319132 \
   packaging/arch/publish-repo.sh <каталог-с-пакетами> <каталог-репозитория>
 ```
 
