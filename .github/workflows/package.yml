@@ -112,7 +112,9 @@ jobs:
           # Публичный ключ — ассетом, чтобы инструкция `curl … rezka-signing-key.asc` работала.
           cp packaging/arch/keys/rezka-signing-key.asc repo/
           gh release upload "$TAG" "$GITHUB_WORKSPACE"/repo/* --repo "$GITHUB_REPOSITORY" --clobber
-          grep '^removed: ' "$GITHUB_WORKSPACE/publish.log" | sed 's/^removed: //' | while read -r name; do
+          # `grep` без совпадений возвращает 1 — под `set -e` это валило шаг.
+          sed -n 's/^removed: //p' "$GITHUB_WORKSPACE/publish.log" | while IFS= read -r name; do
+            [ -n "$name" ] || continue
             gh release delete-asset "$TAG" "$name" --repo "$GITHUB_REPOSITORY" --yes || true
           done
           echo "опубликовано: $(ls -1 repo/*.pkg.tar.zst | wc -l) пакетов"
