@@ -70,7 +70,8 @@ jobs:
           name: packages
           path: packages
       - name: Инструменты
-        run: pacman -Syu --noconfirm --needed gnupg github-cli
+        # git нужен `gh` (даже для работы с релизами).
+        run: pacman -Syu --noconfirm --needed gnupg github-cli git
       - name: Импорт ключа подписи
         env:
           PACMAN_GPG_KEY: ${{ secrets.PACMAN_GPG_KEY }}
