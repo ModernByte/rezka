@@ -39,9 +39,12 @@ jobs:
         run: cargo audit
 
   packaging:
-    name: packaging (pkgver)
+    name: packaging (pkgver + Cargo.lock)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
       - name: pkgver совпадает с Cargo.toml и .SRCINFO
         run: sh packaging/arch/check-pkgver.sh
+      - name: Cargo.lock актуален (иначе makepkg --locked упадёт)
+        run: cargo metadata --locked --format-version 1 > /dev/null
