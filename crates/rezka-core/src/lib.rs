@@ -29,7 +29,7 @@ pub use cache::TtlCache;
 pub use clock::{now, rfc3339, unix_millis};
 pub use config::{
     Config, ConfigError, DownloadConfig, LogFormat, NamingConfig, PosterMode, SearchConfig,
-    TuiConfig,
+    StreamProtocol, TuiConfig,
 };
 pub use event::DomainEvent;
 pub use failure::{

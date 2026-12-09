@@ -77,9 +77,16 @@ pub trait Resolver: Send + Sync {
    `Permanent`, `success != true` → `Permanent` с сообщением сайта.
 7. Строка потоков Player.js: `[360p]url or mirror,[480p]url,…`; метка может
    содержать HTML (`[<span class="pjs-prem-quality">1080p Ultra…</span>]`),
-   теги вырезаются; из зеркал через ` or ` берётся первый URL.
+   теги вырезаются. Ссылок на качество бывает несколько: HLS-манифест
+   (`…mp4:hls:manifest.m3u8`) и прогрессивный файл (`…mp4`), часто с
+   дублями — все сохраняются в `StreamEntry::urls` (дубли убираются, порядок
+   сайта сохраняется).
 8. Выбор качества: `Some(q)` — точное совпадение, иначе `NoMatch` со списком
-   доступных; `None` — лучшее по `Quality::rank()`.
+   доступных; `None` — лучшее по `Quality::rank()`. Протокол выбирается по
+   `ResolveOpts::protocol` (`download.protocol`, ADR-0022):
+   - `auto` (по умолчанию) — прогрессивный MP4, если он есть, иначе HLS;
+   - `mp4` — только прогрессивный (иначе `NoMatch`);
+   - `hls` — только HLS-манифест.
 9. Диапазон серий: `EpisodeRange` (`Exact` / `EndOfSeason` / `EndOfSeries`),
    серии сортируются по `(season, episode)`; пустой результат → `NoMatch`.
 10. `probe_sizes`: для каждого файла `HEAD`; размер из `Content-Length`.

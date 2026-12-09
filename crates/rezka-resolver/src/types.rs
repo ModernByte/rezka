@@ -1,7 +1,8 @@
 //! Типы resolve: метаданные тайтла, озвучки, серии и выбранные файлы (SPEC 004).
 
 use rezka_core::{
-    EpisodeRange, EpisodeRef, Quality, Season, Source, Title, TitleId, TitleKind, Voice, VoiceId,
+    EpisodeRange, EpisodeRef, Quality, Season, Source, StreamProtocol, Title, TitleId, TitleKind,
+    Voice, VoiceId,
 };
 use serde::{Deserialize, Serialize};
 
@@ -14,6 +15,8 @@ pub struct ResolveOpts {
     ///
     /// Требует сетевого запроса к CDN; ошибка обогащения не валит `resolve`.
     pub include_qualities: bool,
+    /// Какой протокол потока предпочитать (ADR-0022).
+    pub protocol: StreamProtocol,
 }
 
 /// Доступное качество потока для карточки тайтла.

@@ -143,6 +143,7 @@ pub async fn run(options: DaemonOptions) -> Result<(), DaemonError> {
         .with_search(build_search(&config))
         .with_posters(posters)
         .with_prober(prober)
+        .with_protocol(config.download.protocol)
         .with_events(events.clone()),
     );
     let runner = DownloadRunner::new(

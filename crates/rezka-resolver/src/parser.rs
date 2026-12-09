@@ -6,7 +6,7 @@
 use scraper::{ElementRef, Html, Selector};
 use url::Url;
 
-use rezka_core::{Episode, Quality, Season, TitleKind, VoiceId};
+use rezka_core::{Episode, Quality, Season, StreamProtocol, TitleKind, VoiceId};
 
 use crate::error::ResolveError;
 use crate::types::{ResolvedTitle, ResolvedVoice};
@@ -16,8 +16,42 @@ use crate::types::{ResolvedTitle, ResolvedVoice};
 pub struct StreamEntry {
     /// Заявленное качество.
     pub quality: Quality,
-    /// Прямой URL (первый из зеркал).
-    pub url: String,
+    /// Прямые ссылки качества в порядке сайта (HLS и прогрессивные MP4).
+    pub urls: Vec<String>,
+}
+
+impl StreamEntry {
+    /// Ссылка под предпочтение протокола (ADR-0022).
+    ///
+    /// Сайт отдаёт на качество несколько ссылок: HLS-плейлист
+    /// (`…mp4:hls:manifest.m3u8`) и прогрессивный файл (`…mp4`). По умолчанию
+    /// берём прогрессивный: он даёт настоящий `.mp4`, докачивается по `Range` и
+    /// не требует сборки сегментов.
+    pub fn select(&self, protocol: StreamProtocol) -> Option<&str> {
+        match protocol {
+            StreamProtocol::Mp4 => self.urls.iter().find(|url| is_mp4(url)).map(String::as_str),
+            StreamProtocol::Hls => self.urls.iter().find(|url| is_hls(url)).map(String::as_str),
+            StreamProtocol::Auto => self
+                .urls
+                .iter()
+                .find(|url| is_mp4(url))
+                .or_else(|| self.urls.iter().find(|url| is_hls(url)))
+                .or_else(|| self.urls.first())
+                .map(String::as_str),
+        }
+    }
+}
+
+/// Прогрессивный MP4 (не HLS-манифест).
+fn is_mp4(url: &str) -> bool {
+    let path = url.split(['?', '#']).next().unwrap_or(url);
+    path.len() >= 4 && path[path.len() - 4..].eq_ignore_ascii_case(".mp4")
+}
+
+/// HLS-плейлист.
+fn is_hls(url: &str) -> bool {
+    let path = url.split(['?', '#']).next().unwrap_or(url);
+    path.len() >= 5 && path[path.len() - 5..].eq_ignore_ascii_case(".m3u8")
 }
 
 /// Разбирает страницу тайтла (фильм или сериал).
@@ -127,11 +161,23 @@ pub fn parse_streams(raw: &str) -> Vec<StreamEntry> {
             None => (after, ""),
         };
 
-        let url = url_part.split(" or ").next().unwrap_or_default().trim();
-        if !label.is_empty() && !url.is_empty() {
+        // Сайт даёт на качество несколько ссылок через ` or `: HLS-манифест
+        // и/или прогрессивный MP4 (иногда с повторами). Порядок сохраняем,
+        // дубликаты убираем.
+        let mut urls: Vec<String> = Vec::new();
+        for candidate in url_part.split(" or ") {
+            let candidate = candidate.trim();
+            if candidate.is_empty() {
+                continue;
+            }
+            if !urls.iter().any(|url| url == candidate) {
+                urls.push(candidate.to_string());
+            }
+        }
+        if !label.is_empty() && !urls.is_empty() {
             entries.push(StreamEntry {
                 quality: parse_quality(&label),
-                url: url.to_string(),
+                urls,
             });
         }
 

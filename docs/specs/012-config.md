@@ -37,6 +37,7 @@ retry_delay_secs = 5
 start_timeout_secs = 10
 priority = "video"          # video | subtitles
 backend = "rust"            # rust | aria2
+protocol = "auto"           # auto | mp4 | hls (ADR-0022)
 
 [failure]
 on_missing_quality = "downgrade"    # downgrade | skip_episode | fail_job

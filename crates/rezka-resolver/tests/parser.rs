@@ -3,7 +3,7 @@
 //! Фикстуры — фрагменты реальных страниц HDrezka (архив Wayback Machine,
 //! 2026-04 и 2025-09): только блоки, которые читает парсер. Сеть не нужна.
 
-use rezka_core::{Episode, EpisodeRef, Quality, Season, TitleKind, VoiceId};
+use rezka_core::{Episode, EpisodeRef, Quality, Season, StreamProtocol, TitleKind, VoiceId};
 use rezka_resolver::{ResolveError, parse_streams, parse_title_page};
 use url::Url;
 
@@ -199,11 +199,51 @@ fn parses_multi_quality_streams() {
 
     assert_eq!(streams.len(), 4);
     assert_eq!(streams[0].quality, Quality::Q360);
-    assert_eq!(streams[0].url, "https://stream.example/360.mp4");
+    assert_eq!(
+        streams[0].urls,
+        [
+            "https://stream.example/360.mp4",
+            "https://mirror.example/360.mp4"
+        ]
+    );
     assert_eq!(streams[1].quality, Quality::Q480);
     assert_eq!(streams[2].quality, Quality::Q720);
     assert_eq!(streams[3].quality, Quality::Q1080Ultra);
-    assert_eq!(streams[3].url, "https://stream.example/1080u.mp4");
+    assert_eq!(streams[3].urls, ["https://stream.example/1080u.mp4"]);
+}
+
+#[test]
+fn selects_progressive_mp4_over_hls() {
+    // Реальная форма ответа сайта: HLS-манифест и прогрессивный MP4,
+    // каждая ссылка продублирована (ADR-0022).
+    let raw = concat!(
+        "[1080p]https://cdn/7z422.mp4:hls:manifest.m3u8 ",
+        "or https://cdn/7z422.mp4:hls:manifest.m3u8 ",
+        "or https://cdn/7z422.mp4 or https://cdn/7z422.mp4,",
+        "[720p]https://cdn/720.mp4:hls:manifest.m3u8"
+    );
+    let streams = parse_streams(raw);
+
+    // Дубликаты убраны, порядок сайта сохранён.
+    assert_eq!(streams[0].urls.len(), 2);
+    assert_eq!(
+        streams[0].select(StreamProtocol::Auto),
+        Some("https://cdn/7z422.mp4")
+    );
+    assert_eq!(
+        streams[0].select(StreamProtocol::Hls),
+        Some("https://cdn/7z422.mp4:hls:manifest.m3u8")
+    );
+    assert_eq!(
+        streams[0].select(StreamProtocol::Mp4),
+        Some("https://cdn/7z422.mp4")
+    );
+    // Если прогрессивного нет — остаётся HLS.
+    assert_eq!(
+        streams[1].select(StreamProtocol::Auto),
+        Some("https://cdn/720.mp4:hls:manifest.m3u8")
+    );
+    assert_eq!(streams[1].select(StreamProtocol::Mp4), None);
 }
 
 #[test]
@@ -211,6 +251,7 @@ fn parses_streams_without_quality_prefix() {
     let streams = parse_streams("[1080p]https://x/1080.mp4");
     assert_eq!(streams.len(), 1);
     assert_eq!(streams[0].quality, Quality::Q1080);
+    assert_eq!(streams[0].urls, ["https://x/1080.mp4"]);
 }
 
 #[test]

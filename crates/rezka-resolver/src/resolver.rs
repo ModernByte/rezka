@@ -5,7 +5,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use async_trait::async_trait;
 use url::Url;
 
-use rezka_core::{EpisodeRef, Quality, RangeEnd, Season};
+use rezka_core::{EpisodeRef, Quality, RangeEnd, Season, StreamProtocol};
 use rezka_net::{HttpClient, HttpOptions};
 
 use crate::error::ResolveError;
@@ -145,7 +145,7 @@ impl RezkaHttpResolver {
             None
         };
         let streams = self.fetch_streams(title, &voice, episode).await?;
-        let entries = ordered_quality_entries(streams);
+        let entries = ordered_quality_entries(streams, opts.protocol);
 
         let sizes = if opts.probe_sizes {
             let mut sizes = self.probe_sizes(&entries).await;
@@ -246,8 +246,15 @@ impl Resolver for RezkaHttpResolver {
         for episode in episodes {
             let streams = self.fetch_streams(title, voice, episode).await?;
             let stream = pick_quality(&streams, selection.quality.as_ref())?;
+            let url = stream.select(opts.protocol).ok_or_else(|| {
+                ResolveError::NoMatch(format!(
+                    "для качества {} нет подходящего потока ({:?})",
+                    stream.quality.label(),
+                    opts.protocol
+                ))
+            })?;
             files.push(ResolvedFile {
-                url: stream.url.clone(),
+                url: url.to_string(),
                 quality: stream.quality.clone(),
                 voice_id: voice.id.clone(),
                 episode,
@@ -400,7 +407,10 @@ fn pick_quality<'a>(
 }
 
 /// Дедуплицирует потоки по качеству и сортирует от лучшего к худшему.
-fn ordered_quality_entries(streams: Vec<StreamEntry>) -> Vec<(Quality, String)> {
+fn ordered_quality_entries(
+    streams: Vec<StreamEntry>,
+    protocol: StreamProtocol,
+) -> Vec<(Quality, String)> {
     let mut entries: Vec<(Quality, String)> = Vec::new();
     for stream in streams {
         if entries
@@ -409,7 +419,11 @@ fn ordered_quality_entries(streams: Vec<StreamEntry>) -> Vec<(Quality, String)> 
         {
             continue;
         }
-        entries.push((stream.quality, stream.url));
+        let Some(url) = stream.select(protocol) else {
+            continue;
+        };
+        let url = url.to_string();
+        entries.push((stream.quality, url));
     }
     entries.sort_by_key(|entry| std::cmp::Reverse(entry.0.rank()));
     entries
@@ -587,15 +601,15 @@ mod tests {
         vec![
             StreamEntry {
                 quality: Quality::Q480,
-                url: "https://x/480.mp4".into(),
+                urls: vec!["https://x/480.mp4".into()],
             },
             StreamEntry {
                 quality: Quality::Q1080,
-                url: "https://x/1080.mp4".into(),
+                urls: vec!["https://x/1080.mp4".into()],
             },
             StreamEntry {
                 quality: Quality::Q720,
-                url: "https://x/720.mp4".into(),
+                urls: vec!["https://x/720.mp4".into()],
             },
         ]
     }
@@ -605,9 +619,9 @@ mod tests {
         let mut input = streams();
         input.push(StreamEntry {
             quality: Quality::Q1080,
-            url: "https://x/1080-mirror.mp4".into(),
+            urls: vec!["https://x/1080-mirror.mp4".into()],
         });
-        let entries = ordered_quality_entries(input);
+        let entries = ordered_quality_entries(input, StreamProtocol::Auto);
         assert_eq!(
             entries.iter().map(|(q, _)| q.clone()).collect::<Vec<_>>(),
             vec![Quality::Q1080, Quality::Q720, Quality::Q480]
@@ -649,7 +663,7 @@ mod tests {
     fn pick_requested_quality() {
         let streams = streams();
         let stream = pick_quality(&streams, Some(&Quality::Q720)).unwrap();
-        assert_eq!(stream.url, "https://x/720.mp4");
+        assert_eq!(stream.urls, ["https://x/720.mp4"]);
     }
 
     #[test]

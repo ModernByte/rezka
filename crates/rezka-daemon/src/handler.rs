@@ -5,7 +5,7 @@ use std::sync::{Arc, Mutex};
 use async_trait::async_trait;
 use rezka_core::{
     Category, DomainEvent, DownloadJob, EpisodeRange, FailurePolicy, JobId, JobStatus, Quality,
-    RangeEnd, SearchQuery, Source, Store, TitleKind, VoiceId,
+    RangeEnd, SearchQuery, Source, Store, StreamProtocol, TitleKind, VoiceId,
 };
 use rezka_ipc::{
     AddParams, ErrorBody, ErrorCode, GetParams, Handler, JobCmdParams, PosterParams, ProbeParams,
@@ -60,6 +60,8 @@ pub struct DaemonHandler {
     posters: Option<Arc<PosterCache>>,
     prober: Option<Arc<dyn QualityProbe>>,
     events: EventBus,
+    /// Предпочтение протокола потока (ADR-0022).
+    protocol: StreamProtocol,
 }
 
 impl DaemonHandler {
@@ -115,6 +117,7 @@ impl DaemonHandler {
             posters: None,
             prober: None,
             events: EventBus::default(),
+            protocol: StreamProtocol::Auto,
         }
     }
 
@@ -131,6 +134,20 @@ impl DaemonHandler {
     }
 
     /// Подключает кэш постеров (`poster`, FR-137).
+    /// Задаёт предпочтение протокола потока из конфига (ADR-0022).
+    pub fn with_protocol(mut self, protocol: StreamProtocol) -> Self {
+        self.protocol = protocol;
+        self
+    }
+
+    /// Опции resolve с протоколом из конфига.
+    fn resolve_opts(&self) -> ResolveOpts {
+        ResolveOpts {
+            protocol: self.protocol,
+            ..ResolveOpts::default()
+        }
+    }
+
     pub fn with_posters(mut self, posters: Arc<PosterCache>) -> Self {
         self.posters = Some(posters);
         self
@@ -189,7 +206,7 @@ impl DaemonHandler {
 
         let resolved = match self
             .resolver
-            .resolve(params.url.trim(), &ResolveOpts::default())
+            .resolve(params.url.trim(), &self.resolve_opts())
             .await
         {
             Ok(title) => title,
@@ -221,7 +238,7 @@ impl DaemonHandler {
         };
         let files = match self
             .resolver
-            .resolve_files(&resolved, &selection, &ResolveOpts::default())
+            .resolve_files(&resolved, &selection, &self.resolve_opts())
             .await
         {
             Ok(files) => files,
@@ -290,7 +307,7 @@ impl DaemonHandler {
 
         let resolved = match self
             .resolver
-            .resolve(&params.url, &ResolveOpts::default())
+            .resolve(&params.url, &self.resolve_opts())
             .await
         {
             Ok(title) => title,
@@ -325,7 +342,7 @@ impl DaemonHandler {
         };
         let files = match self
             .resolver
-            .resolve_files(&resolved, &selection, &ResolveOpts::default())
+            .resolve_files(&resolved, &selection, &self.resolve_opts())
             .await
         {
             Ok(files) => files,
@@ -484,6 +501,7 @@ impl DaemonHandler {
                 &ResolveOpts {
                     probe_sizes: true,
                     include_qualities: true,
+                    protocol: self.protocol,
                 },
             )
             .await
