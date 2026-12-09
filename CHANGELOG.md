@@ -3,6 +3,15 @@
 Формат основан на [Keep a Changelog](https://keepachangelog.com/ru/1.1.0/).
 Версионирование — [SemVer](https://semver.org/lang/ru/).
 
+## [0.36.3] - 2026-12-09
+
+### Fixed
+
+- `Cargo.lock` не обновлялся при подъёме версии workspace — `makepkg
+  --locked` в CI падал («cannot update the lock file»). Лок создан заново.
+- CI-job `packaging` теперь проверяет актуальность `Cargo.lock`
+  (`cargo metadata --locked`), чтобы это не повторилось.
+
 ## [0.36.2] - 2026-12-09
 
 ### Fixed
