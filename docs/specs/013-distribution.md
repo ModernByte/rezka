@@ -175,11 +175,15 @@ PR-сборки не подписывают и не публикуют арте�
       и `rezka doctor` работают (проверено на CachyOS, v0.34.1).
 - [x] `pkgver` в `PKGBUILD`/`.SRCINFO` совпадает с версией workspace
       (`packaging/arch/check-pkgver.sh`, job `packaging` в CI).
-- [ ] `namcap` не выдаёт ошибок; `pkgctl build` собирает пакет в чистом chroot.
+- [x] `namcap PKGBUILD` — без замечаний; `namcap` пакета — только
+      предупреждения (см. `packaging/arch/README.md`); пакет собирается в
+      чистом `archlinux:latest` без root (аналог `pkgctl build`) — проверено
+      для `v0.34.3`.
 - [ ] `pacman -S rezka` из собственного репозитория устанавливает подписанный
       пакет при `SigLevel = Required DatabaseOptional`.
 - [ ] `pacman -Syu` обновляет с предыдущей версии на новую.
-- [ ] `pacman -R rezka` не удаляет конфиг и данные пользователя.
+- [x] `pacman -R rezka` не удаляет конфиг и данные пользователя (проверено в
+      чистом Arch-контейнере).
 - [ ] Запрос в AUR отправлен; права переданы по согласованной схеме.
 - [ ] Инструкция покрывает импорт ключа, установку, обновление и удаление.
 

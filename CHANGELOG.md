@@ -3,6 +3,19 @@
 Формат основан на [Keep a Changelog](https://keepachangelog.com/ru/1.1.0/).
 Версионирование — [SemVer](https://semver.org/lang/ru/).
 
+## [0.34.4] - 2026-12-09
+
+### Docs
+
+- **FR-148: QA пакета Arch.** `namcap PKGBUILD` без замечаний; сборка в
+  чистом `archlinux:latest` (без root, аналог `pkgctl build`), установка
+  `pacman -U`, `rezka --version`/`rezka doctor`, `pacman -R` с сохранением
+  `~/.config/rezka` и `~/.local/share/rezka`.
+- `packaging/arch/README.md`: воспроизводимые команды QA в Docker и разбор
+  предупреждений `namcap` (`ld-linux` — особенность `rustc` 1.100, не
+  упаковки; `gcc-libs` входит в `base`, но объявлен намеренно).
+- SPEC 013 и план дистрибуции: критерии приёмки FR-148 отмечены.
+
 ## [0.34.3] - 2026-12-09
 
 ### Changed
