@@ -3,6 +3,15 @@
 Формат основан на [Keep a Changelog](https://keepachangelog.com/ru/1.1.0/).
 Версионирование — [SemVer](https://semver.org/lang/ru/).
 
+## [0.36.4] - 2026-12-09
+
+### Fixed
+
+- Workflow `package.yml`: шаги job-контейнера выполнялись вне рабочего каталога
+  workspace, из-за чего `packages/` был пуст и подпись падала на литерале
+  `*.pkg.tar.zst`. Все пути в `publish` переведены на абсолютные
+  (`$GITHUB_WORKSPACE`), добавлена диагностика `pwd`/`ls`.
+
 ## [0.36.3] - 2026-12-09
 
 ### Fixed

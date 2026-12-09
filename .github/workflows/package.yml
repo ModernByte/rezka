@@ -68,7 +68,7 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           name: packages
-          path: packages
+          path: ${{ github.workspace }}/packages
       - name: Инструменты
         # git нужен `gh` (даже для работы с релизами).
         run: pacman -Syu --noconfirm --needed gnupg github-cli git
@@ -87,6 +87,7 @@ jobs:
         run: |
           set -euo pipefail
           cd "$GITHUB_WORKSPACE"
+          echo "cwd=$(pwd)"; ls -la "$GITHUB_WORKSPACE"/packages | head -5
           mkdir -p repo
           # `--repo` — чтобы `gh` не искал git-репозиторий по рабочему каталогу
           # (в job-контейнере он может быть не найден).
@@ -100,7 +101,8 @@ jobs:
           PACMAN_GPG_KEY_ID: ${{ secrets.PACMAN_GPG_KEY_ID }}
         run: |
           set -euo pipefail
-          sh packaging/arch/publish-repo.sh packages repo | tee publish.log
+          sh "$GITHUB_WORKSPACE/packaging/arch/publish-repo.sh" \
+            "$GITHUB_WORKSPACE/packages" "$GITHUB_WORKSPACE/repo" | tee "$GITHUB_WORKSPACE/publish.log"
       - name: Публикация
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -109,8 +111,8 @@ jobs:
           cd "$GITHUB_WORKSPACE"
           # Публичный ключ — ассетом, чтобы инструкция `curl … rezka-signing-key.asc` работала.
           cp packaging/arch/keys/rezka-signing-key.asc repo/
-          gh release upload "$TAG" repo/* --repo "$GITHUB_REPOSITORY" --clobber
-          grep '^removed: ' publish.log | sed 's/^removed: //' | while read -r name; do
+          gh release upload "$TAG" "$GITHUB_WORKSPACE"/repo/* --repo "$GITHUB_REPOSITORY" --clobber
+          grep '^removed: ' "$GITHUB_WORKSPACE/publish.log" | sed 's/^removed: //' | while read -r name; do
             gh release delete-asset "$TAG" "$name" --repo "$GITHUB_REPOSITORY" --yes || true
           done
           echo "опубликовано: $(ls -1 repo/*.pkg.tar.zst | wc -l) пакетов"
