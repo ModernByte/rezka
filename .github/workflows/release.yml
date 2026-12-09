@@ -11,6 +11,8 @@ jobs:
   release:
     name: tag + release
     runs-on: ubuntu-latest
+    outputs:
+      created: ${{ steps.check.outputs.exists == 'false' }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -41,3 +43,13 @@ jobs:
             --target "${{ github.sha }}" \
             --title "v${version}" \
             --generate-notes
+
+  package:
+    name: package
+    needs: release
+    # Пакет собирается и публикуется только когда появился новый тег.
+    # Reusable workflow — событие tag push от GITHUB_TOKEN другие workflow
+    # не запускает.
+    if: needs.release.outputs.created == 'true'
+    uses: ./.github/workflows/package.yml
+    secrets: inherit
