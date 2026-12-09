@@ -10,16 +10,17 @@
 # Контрольная сумма источника — `SKIP`: tarball тега не публикуется, а хеш
 # git-клона зависит от упаковки. Целостность обеспечивает сам git-тег.
 pkgname=rezka
-pkgver=0.34.1
+pkgver=0.34.2
 pkgrel=1
 pkgdesc="Загрузчик медиа с HDrezka: демон, CLI и TUI"
 arch=('x86_64')
 url="https://github.com/ModernByte/rezka"
 license=('MIT')
 depends=('gcc-libs')
-makedepends=('rust' 'git')
+makedepends=('rust' 'git' 'cmake')
 conflicts=('rezka-bin')
 # `!debug` — отладочные символы не нужны в релизном пакете.
+# `cmake` в makedepends — сборка C-части `aws-lc-sys` (TLS, ADR-0019).
 # `!lto` — makepkg собирает C-часть зависимостей (ring) с `-flto=auto`, а
 # rust-lld не умеет читать GCC-биткод: линковка падает на
 # `undefined symbol: ring_core_...__LIMB_is_zero`. Rust-код LTO не использовал

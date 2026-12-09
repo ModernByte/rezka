@@ -38,8 +38,9 @@ AUR остаётся желаемым каналом, но по состояни
 
 - [x] `PKGBUILD` в корне: `pkgname=rezka`, `pkgver` из `Cargo.toml`,
       сборка `cargo build --release --locked`.
-- [x] `depends`: `gcc-libs`; `makedepends`: `rust`, `git` (в Arch `rust` уже
-      содержит `cargo`); `checkdepends` не нужны — тесты идут в CI до релиза.
+- [x] `depends`: `gcc-libs`; `makedepends`: `rust`, `git`, `cmake` (в Arch
+      `rust` уже содержит `cargo`; `cmake` — для `aws-lc-sys` из ADR-0019);
+      `checkdepends` не нужны — тесты идут в CI до релиза.
 - [x] Установка бинарника, systemd user unit, README/LICENSE/CHANGELOG.
 - [x] `options=('!debug' '!lto')` — без отладочных символов; `!lto`
       обязательно: makepkg собирает C-часть `ring` с `-flto=auto`, а rust-lld

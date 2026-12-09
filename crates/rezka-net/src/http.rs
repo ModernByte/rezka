@@ -502,12 +502,12 @@ async fn read_body_limited(
     mut response: reqwest::Response,
     max_bytes: usize,
 ) -> Result<Vec<u8>, HttpError> {
-    if let Some(len) = response.content_length() {
-        if len > max_bytes as u64 {
-            return Err(HttpError::Backend(format!(
-                "ответ слишком большой: {len} > {max_bytes} байт"
-            )));
-        }
+    if let Some(len) = response.content_length()
+        && len > max_bytes as u64
+    {
+        return Err(HttpError::Backend(format!(
+            "ответ слишком большой: {len} > {max_bytes} байт"
+        )));
     }
 
     let capacity = response

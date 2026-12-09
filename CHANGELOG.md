@@ -3,6 +3,42 @@
 Формат основан на [Keep a Changelog](https://keepachangelog.com/ru/1.1.0/).
 Версионирование — [SemVer](https://semver.org/lang/ru/).
 
+## [0.34.2] - 2026-12-09
+
+### Changed
+
+- **Стек зависимостей обновлён до актуальных версий:**
+  `ratatui` 0.29 → 0.30.2, `ratatui-image` 8 → 12.0.0, `crossterm` 0.28 →
+  0.29.0, `reqwest` 0.12 → 0.13.5, `scraper` 0.24 → 0.29.0, `sha2` 0.10 →
+  0.11.3, `uuid` → 1.29.3, `image` → 0.25.10, `tokio` → 1.54.1,
+  `tracing-subscriber` → 0.3.23, `clap` → 4.6.10.
+- **TLS:** `rustls` + `aws-lc-rs` (пост-квантовые обмены) и системные корни
+  через `rustls-platform-verifier` вместо `ring` + встроенных `webpki-roots`
+  ([ADR-0019](docs/adr/0019-tls-stack-aws-lc-rs.md)).
+- **HTTP/2 включён** (`reqwest` feature `http2`), `system-proxy` учитывает
+  системные прокси.
+- **Постеры:** пикер создаётся через `Picker::halfblocks()` +
+  `set_protocol_type` (ratatui-image 12; `from_fontsize` устарел и удалён
+  в 13), размер ячейки 10×20 — вместо `window_size`.
+- MSRV: `rust-version` 1.85 → **1.89** (требование `rusqlite` 0.43,
+  `uuid` 1.29, `image` 0.25.10).
+- Пакет Arch: `makedepends` дополнен `cmake` (сборка `aws-lc-sys`).
+
+### Fixed
+
+- `clippy` на новом тулчейне: `collapsible_if` (let-chains) в парсерах
+  поиска и серий.
+- `cargo audit`: `lru`, `fxhash`, `paste` ушли из дерева вместе с
+  обновлением `ratatui`/`scraper`; осталось одно предупреждение —
+  `chrono` unmaintained (RUSTSEC-2026-0543, миграция на `time` в follow-up).
+
+### Docs
+
+- [ADR-0019](docs/adr/0019-tls-stack-aws-lc-rs.md): TLS-стек reqwest 0.13.
+- ADR-0017: поправка про ratatui-image 12 и размер ячейки.
+- `tech-stack`: версии crates и TLS; SPEC 011: пикер и ячейка;
+  CONTRIBUTING: MSRV 1.89 и статус `cargo audit`.
+
 ## [0.34.1] - 2026-12-09
 
 ### Packaging

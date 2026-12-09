@@ -329,10 +329,9 @@ fn parse_seasons(doc: &Html) -> Result<Vec<Season>, ResolveError> {
                 .value()
                 .attr("data-season_id")
                 .and_then(|value| value.parse::<u32>().ok())
+                && !numbers.contains(&number)
             {
-                if !numbers.contains(&number) {
-                    numbers.push(number);
-                }
+                numbers.push(number);
             }
         }
         numbers.sort_unstable();

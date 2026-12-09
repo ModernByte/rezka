@@ -66,6 +66,13 @@ env детерминировано и не трогает ввод.
   рестарт, а память нужна загрузкам.
 - **`Picker::from_query_stdio`** — отвергнуто из-за перехвата stdin (см. выше).
 
+## Поправка 0.34.2 (ratatui-image 12)
+
+`Picker::from_fontsize` объявлен устаревшим (удалён в 13), поэтому пикер
+создаётся через `Picker::halfblocks()` + `set_protocol_type`. Размер ячейки
+фиксирован 10×20: `crossterm::terminal::window_size` больше не используется,
+потеря — доли миллиметра масштаба на Sixel/Kitty.
+
 ## Ссылки
 
 - [SPEC 003](../specs/003-ipc-protocol.md) — команда `poster`.

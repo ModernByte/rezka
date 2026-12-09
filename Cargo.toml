@@ -13,9 +13,9 @@ members = [
 ]
 
 [workspace.package]
-version = "0.34.1"
+version = "0.34.2"
 edition = "2024"
-rust-version = "1.85"
+rust-version = "1.89"
 license = "MIT"
 repository = "https://github.com/ModernByte/rezka"
 
@@ -33,13 +33,13 @@ uuid = { version = "1", features = ["v4"] }
 tokio = { version = "1", features = ["net", "io-util", "rt", "rt-multi-thread", "macros", "time", "sync", "signal"] }
 tokio-util = { version = "0.7", features = ["codec"] }
 futures-util = { version = "0.3", features = ["sink"] }
-reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "gzip", "brotli", "charset"] }
-scraper = "0.24"
-sha2 = "0.10"
+reqwest = { version = "0.13", default-features = false, features = ["rustls", "http2", "charset", "gzip", "brotli", "system-proxy", "form"] }
+scraper = "0.29"
+sha2 = "0.11"
 url = "2"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
-ratatui = "0.29"
-ratatui-image = { version = "8", default-features = false }
+ratatui = "0.30"
+ratatui-image = { version = "12", default-features = false }
 image = { version = "0.25", default-features = false, features = ["gif", "jpeg", "png", "webp"] }
-crossterm = "0.28"
+crossterm = "0.29"
