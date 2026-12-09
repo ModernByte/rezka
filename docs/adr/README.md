@@ -48,3 +48,4 @@
 | [0019](0019-tls-stack-aws-lc-rs.md) | TLS на reqwest 0.13: aws-lc-rs и системные корни | accepted |
 | [0020](0020-time-crate-instead-of-chrono.md) | Время: `time` вместо `chrono` | accepted |
 | [0021](0021-hls-download.md) | Загрузка HLS сегментами в один файл | accepted |
+| [0022](0022-progressive-mp4-over-hls.md) | Прогрессивный MP4 вместо HLS, когда сайт даёт оба | accepted |

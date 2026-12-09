@@ -16,7 +16,7 @@ use rezka_core::{
     ArtifactId, ArtifactKind, ArtifactStatus, Config, DomainEvent, DownloadJob, EpisodeFailAction,
     EpisodeRange, EpisodeRef, ErrorCategory, FailurePolicy, FileArtifact, JobError, JobId,
     JobStatus, MissingQualityAction, NamingConfig, NamingError, Quality, RangeEnd, Store,
-    StoreError, TitleKind, download_root, plan_path,
+    StoreError, StreamProtocol, TitleKind, download_root, plan_path,
 };
 use rezka_downloader::{DownloadOutcome, DownloadRequest, Downloader, ProgressSink};
 use rezka_resolver::{ResolveError, ResolveOpts, ResolvedFile, ResolvedTitle, Resolver, Selection};
@@ -38,6 +38,8 @@ pub struct RunnerConfig {
     pub progress_interval: Duration,
     /// Как часто проверять очередь без уведомления.
     pub poll_interval: Duration,
+    /// Какой протокол потока предпочитать (ADR-0022).
+    pub protocol: StreamProtocol,
 }
 
 impl RunnerConfig {
@@ -51,6 +53,7 @@ impl RunnerConfig {
                 as usize,
             progress_interval: Duration::from_secs(1),
             poll_interval: Duration::from_secs(1),
+            protocol: config.download.protocol,
         })
     }
 }
@@ -346,9 +349,10 @@ impl JobExecutor {
             )
         };
 
+        let opts = self.resolve_opts();
         let resolved = self
             .resolver
-            .resolve(&url, &ResolveOpts::default())
+            .resolve(&url, &opts)
             .await
             .map_err(map_resolve)?;
         let voice_name = resolved
@@ -362,8 +366,6 @@ impl JobExecutor {
                     false,
                 )
             })?;
-        let opts = ResolveOpts::default();
-
         let mut plans = Vec::new();
         if resolved.kind == TitleKind::Series {
             let episodes = episodes_in(&resolved, range.as_ref());
@@ -473,6 +475,14 @@ impl JobExecutor {
             .transition(ArtifactStatus::Queued)
             .map_err(map_artifact_transition)?;
         Ok(artifact)
+    }
+
+    /// Опции resolve из конфига: протокол потока (ADR-0022).
+    fn resolve_opts(&self) -> ResolveOpts {
+        ResolveOpts {
+            protocol: self.config.protocol,
+            ..ResolveOpts::default()
+        }
     }
 
     /// Разрешает одну серию (или фильм) с учётом `on_missing_quality`.
@@ -733,20 +743,14 @@ impl JobExecutor {
                 job.failure_policy,
             )
         };
+        let opts = self.resolve_opts();
         let resolved = self
             .resolver
-            .resolve(&url, &ResolveOpts::default())
+            .resolve(&url, &opts)
             .await
             .map_err(map_resolve)?;
         let plan = self
-            .resolve_episode(
-                &resolved,
-                &voice_id,
-                &quality,
-                episode,
-                &policy,
-                &ResolveOpts::default(),
-            )
+            .resolve_episode(&resolved, &voice_id, &quality, episode, &policy, &opts)
             .await?;
         let EpisodePlan::File { file, downgraded } = plan else {
             return Err(job_error(
@@ -1659,6 +1663,7 @@ mod tests {
             max_concurrent_artifacts: 2,
             progress_interval: Duration::from_millis(50),
             poll_interval: Duration::from_millis(20),
+            protocol: StreamProtocol::Auto,
         }
     }
 

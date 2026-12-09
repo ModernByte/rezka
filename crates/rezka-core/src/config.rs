@@ -100,6 +100,21 @@ pub struct DownloadConfig {
     pub priority: DownloadOrder,
     /// Backend загрузчика.
     pub backend: DownloadBackend,
+    /// Какой протокол потока предпочитать, если сайт даёт и MP4, и HLS.
+    pub protocol: StreamProtocol,
+}
+
+/// Предпочтение протокола потока (ADR-0022).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum StreamProtocol {
+    /// Прогрессивный MP4, если сайт его отдаёт, иначе HLS.
+    #[default]
+    Auto,
+    /// Только прогрессивный MP4 (ошибка, если его нет).
+    Mp4,
+    /// Только HLS-плейлист.
+    Hls,
 }
 
 impl Default for DownloadConfig {
@@ -112,6 +127,7 @@ impl Default for DownloadConfig {
             start_timeout_secs: 10,
             priority: DownloadOrder::Video,
             backend: DownloadBackend::Rust,
+            protocol: StreamProtocol::Auto,
         }
     }
 }
@@ -640,6 +656,15 @@ mod tests {
         let config = Config::from_toml("[recovery]\non_interrupt = \"pause\"\n").unwrap();
         assert_eq!(config.recovery.on_interrupt, RecoveryPolicy::Pause);
         assert_eq!(config.recovery.max_auto_retries, 5);
+    }
+
+    #[test]
+    fn stream_protocol_is_parsed() {
+        let config = Config::from_toml("[download]\nprotocol = \"hls\"\n").unwrap();
+        assert_eq!(config.download.protocol, StreamProtocol::Hls);
+        assert_eq!(Config::default().download.protocol, StreamProtocol::Auto);
+        let err = Config::from_toml("[download]\nprotocol = \"ftp\"\n").unwrap_err();
+        assert!(matches!(err, ConfigError::Toml(_)));
     }
 
     #[test]

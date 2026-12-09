@@ -67,10 +67,19 @@ Backends: `PureRustDownloader` (reqwest + Range, реализован),
    `rename` атомарен в пределах одной ФС; метаданные удаляются.
 6. Обрыв соединения → повтор с текущего размера `.part` (до `max_attempts`).
 
+## Протокол потока (v0.37, [ADR-0022](../adr/0022-progressive-mp4-over-hls.md))
+
+Сайт отдаёт на качество несколько ссылок: прогрессивный MP4 (`…mp4`) и
+HLS-манифест (`…mp4:hls:manifest.m3u8`). По умолчанию
+(`download.protocol = "auto"`) резолвер выбирает прогрессивный MP4 — файл
+получается настоящим `.mp4`, скачивается обычным движком (Range-докачка,
+точный `Content-Length`). HLS-движок ниже включается, если прогрессивной
+ссылки нет или задано `download.protocol = "hls"`.
+
 ## HLS (v0.35, [ADR-0021](../adr/0021-hls-download.md))
 
-Сайт отдаёт поток как HLS-плейлист (`...mp4:hls:manifest.m3u8`), а не файл:
-скачивание самого плейлиста даёт 64 КиБ текста вместо видео.
+HLS-плейлист скачивать как файл нельзя: на диск ложится 64 КиБ текста вместо
+видео, поэтому сегменты собираются движком.
 
 1. URL с `m3u8` в пути → `GET` плейлиста (лимит тела 2 МиБ) и проверка
    `#EXTM3U`.
@@ -171,7 +180,8 @@ backend = "rust"              # rust | aria2
   общий `HttpClient` (per-host лимит, таймауты, retry) и `ensure_safe_url`.
 - `DownloadOutcome::final_path` — исполнитель обновляет
   `artifact.target_path`/`filename` (fMP4 → `.mp4`).
-- `rezka_core::naming::extension_for`: `m3u8` → `ts`.
+- `rezka_core::naming::extension_for`: `m3u8` → `ts`; прогрессивный `mp4` →
+  `mp4` (ADR-0022).
 - Тесты: разбор (TS/fMP4/byterange/шифрование/live/master), сквозная загрузка
   на локальном сервере, resume с середины, fMP4.
 
