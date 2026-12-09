@@ -50,7 +50,7 @@
 ```bash
 curl -fsSLO https://github.com/ModernByte/rezka/releases/download/pacman-repo/rezka-signing-key.asc
 sudo pacman-key --add rezka-signing-key.asc
-sudo pacman-key --lsign-key 2D4B9C5D1599D299D22BA268B50D16A37103A4D4
+sudo pacman-key --lsign-key B2AFD7BAE1DE3373DC93F948DA7692C477319132
 ```
 
 ```ini
