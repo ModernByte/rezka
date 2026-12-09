@@ -1,0 +1,111 @@
+name: Package
+
+# Сборка пакета Arch, подпись и публикация в pacman-репозиторий (FR-142/143).
+#
+# Запуск: по тегу `v*` (создаёт workflow Release) и вручную (workflow_dispatch).
+# PR-сборки ничего не подписывают и не публикуют.
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  build:
+    name: build (arch)
+    runs-on: ubuntu-latest
+    container: archlinux:latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Пакеты для сборки
+        run: |
+          pacman -Syu --noconfirm --needed base-devel rust git cmake namcap
+          useradd -m builder
+      - name: Версия тега совпадает с pkgver
+        if: startsWith(github.ref, 'refs/tags/v')
+        run: |
+          set -euo pipefail
+          tag="${GITHUB_REF_NAME#v}"
+          pkgver=$(sed -n 's/^pkgver=\(.*\)$/\1/p' PKGBUILD | head -n1)
+          [ "$tag" = "$pkgver" ] || { echo "тег $tag ≠ pkgver $pkgver" >&2; exit 1; }
+      - name: makepkg
+        run: |
+          set -euo pipefail
+          chown -R builder "$GITHUB_WORKSPACE"
+          su builder -c "cd '$GITHUB_WORKSPACE' && makepkg -f --nocheck --noconfirm"
+      - name: namcap
+        run: |
+          set -euo pipefail
+          namcap PKGBUILD
+          namcap ./*.pkg.tar.zst
+      - name: Установка в чистом контейнере
+        run: |
+          set -euo pipefail
+          pacman -U --noconfirm ./*.pkg.tar.zst
+          rezka --version
+          rezka doctor
+      - uses: actions/upload-artifact@v4
+        with:
+          name: packages
+          path: "*.pkg.tar.zst"
+          retention-days: 30
+
+  publish:
+    name: sign + publish
+    needs: build
+    if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    container: archlinux:latest
+    env:
+      TAG: pacman-repo
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: packages
+          path: packages
+      - name: Инструменты
+        run: pacman -Syu --noconfirm --needed gnupg github-cli
+      - name: Импорт ключа подписи
+        env:
+          PACMAN_GPG_KEY: ${{ secrets.PACMAN_GPG_KEY }}
+        run: |
+          set -euo pipefail
+          [ -n "${PACMAN_GPG_KEY:-}" ] || { echo "нет секрета PACMAN_GPG_KEY" >&2; exit 1; }
+          install -d -m 700 /root/.gnupg
+          printf '%s\n' "$PACMAN_GPG_KEY" | gpg --batch --import
+          gpg --list-secret-keys --with-colons | grep -q '^sec'
+      - name: Забрать текущий репозиторий
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          mkdir -p repo
+          if ! gh release view "$TAG" >/dev/null 2>&1; then
+            gh release create "$TAG" --title "pacman repo" \
+              --notes "Подписанный pacman-репозиторий Rezka. Установка — packaging/arch/README.md"
+          fi
+          gh release download "$TAG" --dir repo --clobber || true
+      - name: Подпись, база, обрезка старых версий
+        env:
+          PACMAN_GPG_KEY_ID: ${{ secrets.PACMAN_GPG_KEY_ID }}
+        run: |
+          set -euo pipefail
+          sh packaging/arch/publish-repo.sh packages repo | tee publish.log
+      - name: Публикация
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          # Публичный ключ — ассетом, чтобы инструкция `curl … rezka-signing-key.asc` работала.
+          cp packaging/arch/keys/rezka-signing-key.asc repo/
+          gh release upload "$TAG" repo/* --clobber
+          grep '^removed: ' publish.log | sed 's/^removed: //' | while read -r name; do
+            gh release delete-asset "$TAG" "$name" --yes || true
+          done
+          echo "опубликовано: $(ls -1 repo/*.pkg.tar.zst | wc -l) пакетов"

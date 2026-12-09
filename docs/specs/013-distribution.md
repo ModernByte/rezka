@@ -85,30 +85,26 @@ sha256sums=('SKIP')
 
 ## Собственный pacman-репозиторий
 
-Репозиторий называется `rezka`, база — `rezka.db.tar.gz` (+ копия `rezka.db`),
-файлы — `rezka.files.tar.gz` (+ копия `rezka.files`). Пакеты и база
-подписываются GPG.
-
-Схема публикации:
+Репозиторий называется `rezka`. Раскладка **плоская** (все файлы в одном
+каталоге):
 
 ```text
-x86_64/
-  rezka-0.18.0-1-x86_64.pkg.tar.zst
-  rezka-0.18.0-1-x86_64.pkg.tar.zst.sig
-  rezka-bin-0.18.0-1-x86_64.pkg.tar.zst
-  rezka-bin-0.18.0-1-x86_64.pkg.tar.zst.sig
-rezka.db
-rezka.db.tar.gz
-rezka.db.tar.gz.sig
-rezka.files
-rezka.files.tar.gz
-rezka.files.tar.gz.sig
+rezka-0.35.1-1-x86_64.pkg.tar.zst
+rezka-0.35.1-1-x86_64.pkg.tar.zst.sig
+rezka.db, rezka.db.sig                      # копии rezka.db.tar.gz(+sig)
+rezka.db.tar.gz, rezka.db.tar.gz.sig
+rezka.files, rezka.files.sig                # копии rezka.files.tar.gz(+sig)
+rezka.files.tar.gz, rezka.files.tar.gz.sig
 ```
 
-Хостинг — отдельный тег GitHub Releases `pacman-repo` (при лимитах GitHub
-переезд на Cloudflare R2 без смены формата). GitHub Releases не поддерживает
-симлинки, поэтому `rezka.db` и `rezka.files` публикуются как **копии**
-`*.tar.gz`, а не ссылки.
+Почему плоская: GitHub Releases — это список ассетов, имя ассета не может
+содержать `/`, поэтому `x86_64/` там невыразим. Плоская раскладка даёт
+`Server = …/releases/download/pacman-repo` без `$arch` — pacman сам склеивает
+`$server/rezka.db` и `$server/<файл>`. При переезде на Cloudflare R2
+раскладка становится `x86_64/`, а в `Server` добавляется `/$arch`.
+
+`repo-add` создаёт `rezka.db` симлинком на `rezka.db.tar.gz`; GitHub Releases
+симлинки не поддерживает, поэтому публикуются **копии** (и копии `.sig`).
 
 Подключение у пользователя:
 
@@ -118,10 +114,54 @@ SigLevel = Required DatabaseOptional
 Server = https://github.com/ModernByte/rezka/releases/download/pacman-repo
 ```
 
-`SigLevel = Optional TrustAll` **запрещён**: он позволяет подменить пакет.
-Публичный ключ и его отпечаток публикуются в инструкции; пользователь
-импортирует ключ через `pacman-key --add` и локально подписывает его
-(`pacman-key --lsign-key`).
+`siglevel = Optional TrustAll` **запрещён**: он позволяет подменить пакет.
+
+Хранятся последние **5** версий пакетов; база содержит последнюю. Обрезку
+делает `packaging/arch/publish-repo.sh`, workflow удаляет ассеты из релиза.
+
+## Ключ подписи
+
+| Поле | Значение |
+|------|----------|
+| Отпечаток | `2D4B9C5D1599D299D22BA268B50D16A37103A4D4` |
+| Ключ | ed25519, только подпись (`scSC`), срок до 2031-12-08 |
+| Публичный ключ | [`packaging/arch/keys/rezka-signing-key.asc`](../../packaging/arch/keys/rezka-signing-key.asc) |
+| Приватный ключ | GitHub Actions secret `PACMAN_GPG_KEY` (отпечаток — в `PACMAN_GPG_KEY_ID`) |
+
+Ключ **без пароля**: это CI-ключ, защита — доступ к секретам репозитория.
+Личный ключ разработчика не используется. Сертификат отзыва лежит вне
+репозитория у владельца ключа; при компрометации: отозвать ключ, завести
+новый, перевыпустить пакеты и базу, обновить отпечаток в SPEC и инструкции.
+
+Пользователь импортирует ключ и подписывает его локально:
+
+```bash
+sudo pacman-key --add /путь/rezka-signing-key.asc
+sudo pacman-key --lsign-key 2D4B9C5D1599D299D22BA268B50D16A37103A4D4
+```
+
+## CI и проверки
+
+Workflow [`.github/workflows/package.yml`](../../.github/workflows/package.yml)
+запускается по тегу `v*` и вручную (`workflow_dispatch`); PR-сборки ничего не
+подписывают и не публикуют.
+
+`build` (контейнер `archlinux:latest`):
+
+1. `makepkg -f` из тега (для тегов дополнительно проверяется
+   `pkgver == версия тега`);
+2. `namcap PKGBUILD` и `namcap *.pkg.tar.zst`;
+3. установка пакета в том же чистом контейнере: `rezka --version`,
+   `rezka doctor`;
+4. артефакт `packages` (30 дней).
+
+`publish`:
+
+1. импорт ключа из `PACMAN_GPG_KEY`;
+2. скачивание текущих ассетов тега `pacman-repo`;
+3. `publish-repo.sh`: подпись каждого пакета, `repo-add --sign`, копии базы,
+   обрезка до последних 5 версий;
+4. загрузка ассетов и удаление выброшенных версий.
 
 ## CI и проверки
 
@@ -179,13 +219,14 @@ PR-сборки не подписывают и не публикуют арте�
       предупреждения (см. `packaging/arch/README.md`); пакет собирается в
       чистом `archlinux:latest` без root (аналог `pkgctl build`) — проверено
       для `v0.34.3`.
-- [ ] `pacman -S rezka` из собственного репозитория устанавливает подписанный
-      пакет при `SigLevel = Required DatabaseOptional`.
-- [ ] `pacman -Syu` обновляет с предыдущей версии на новую.
+- [x] `pacman -S rezka` из собственного репозитория ставит подписанный пакет
+      при `SigLevel = Required DatabaseOptional`.
+- [x] `pacman -Syu` обновляет с предыдущей версии на новую (0.35.0 → 0.35.1).
 - [x] `pacman -R rezka` не удаляет конфиг и данные пользователя (проверено в
       чистом Arch-контейнере).
 - [ ] Запрос в AUR отправлен; права переданы по согласованной схеме.
-- [ ] Инструкция покрывает импорт ключа, установку, обновление и удаление.
+- [x] Инструкция покрывает импорт ключа, установку, обновление и удаление
+      ([`packaging/arch/README.md`](../../packaging/arch/README.md), README).
 
 ## Открытые вопросы
 
