@@ -3,6 +3,16 @@
 Формат основан на [Keep a Changelog](https://keepachangelog.com/ru/1.1.0/).
 Версионирование — [SemVer](https://semver.org/lang/ru/).
 
+## [0.36.8] - 2026-12-09
+
+### Changed
+
+- Публикация пакета автоматическая: workflow `Release` после создания нового
+  тега вызывает `package.yml` как reusable workflow (`workflow_call`).
+  Раньше событие tag push от `GITHUB_TOKEN` не запускало `Package`
+  (ограничение GitHub), и публикацию приходилось запускать вручную.
+- Вручную (`workflow_dispatch`) по-прежнему можно пересобрать пакет.
+
 ## [0.36.7] - 2026-12-09
 
 ### Fixed

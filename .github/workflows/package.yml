@@ -2,12 +2,13 @@ name: Package
 
 # Сборка пакета Arch, подпись и публикация в pacman-репозиторий (FR-142/143).
 #
-# Запуск: по тегу `v*` (создаёт workflow Release) и вручную (workflow_dispatch).
-# PR-сборки ничего не подписывают и не публикуют.
+# Запуск: по тегу `v*`, вручную (workflow_dispatch) и из workflow Release
+# (reusable workflow — публикация после нового релиза). PR ничего не публикует.
 on:
   push:
     tags: ["v*"]
   workflow_dispatch:
+  workflow_call:
 
 permissions:
   contents: write
@@ -58,7 +59,7 @@ jobs:
   publish:
     name: sign + publish
     needs: build
-    if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
+    if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch' || github.event_name == 'workflow_call'
     runs-on: ubuntu-latest
     container: archlinux:latest
     env:
