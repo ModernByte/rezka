@@ -41,6 +41,21 @@ RUSTSEC-2025-0057) — они зафиксированы в CI.
 (`pkgctl build`) и smoke-install на Arch/CachyOS —
 [SPEC 013](docs/specs/013-distribution.md).
 
+### Пакет Arch
+
+`PKGBUILD` лежит в корне, `pkgver` обязан совпадать с
+`[workspace.package].version`:
+
+```bash
+packaging/arch/check-pkgver.sh      # то же проверяет CI (job packaging)
+makepkg --printsrcinfo > .SRCINFO   # после правок PKGBUILD
+makepkg -si                         # локальная сборка и установка
+```
+
+Источник — git-тег `v$pkgver`, поэтому пакет для новой версии собирается после
+того, как workflow релиза создаст тег. Подробности —
+[packaging/arch/README.md](packaging/arch/README.md).
+
 ## Структура workspace
 
 | Крейт | Ответственность | Состояние |

@@ -43,8 +43,27 @@
 
 ## Установка
 
-Пока только сборка из исходников. Нужен [Rust](https://rustup.rs/) 1.85 или
-новее и Linux.
+### Arch Linux / CachyOS — пакет
+
+```bash
+git clone https://github.com/ModernByte/rezka.git
+cd rezka
+makepkg -si
+```
+
+Ставится `/usr/bin/rezka` и user-юнит
+`/usr/lib/systemd/user/rezka.service` (сам не включается):
+
+```bash
+systemctl --user enable --now rezka.service
+```
+
+Конфиг и данные (`~/.config/rezka`, `~/.local/share/rezka`) в пакет не входят
+и при `pacman -R rezka` не удаляются.
+
+### Из исходников
+
+Нужен [Rust](https://rustup.rs/) 1.85 или новее и Linux.
 
 ```bash
 git clone https://github.com/ModernByte/rezka.git
@@ -54,10 +73,12 @@ cargo build --release
 
 Готовый бинарник — `target/release/rezka`.
 
-Готовых пакетов и записей в AUR пока нет. Планируется: `PKGBUILD` для установки
-через `makepkg -si`, собственный pacman-репозиторий с подписанными пакетами,
-затем AUR (регистрация там сейчас закрыта) и Chaotic-AUR/CachyOS. Подробности и
-порядок работ — в [плане дистрибуции](docs/plans/distribution.md).
+### Что дальше
+
+Готовится собственный pacman-репозиторий с подписанными пакетами и
+`rezka-bin` (установка без компиляции), затем AUR (регистрация там сейчас
+закрыта) и Chaotic-AUR/CachyOS. Подробности и порядок работ — в
+[плане дистрибуции](docs/plans/distribution.md).
 
 ## Быстрый старт
 

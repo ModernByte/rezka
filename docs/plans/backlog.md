@@ -118,7 +118,7 @@
 | FR-137 | Постер в терминале | [011](../specs/011-tui.md) | Done |
 | FR-138 | Горячие клавиши + справка | [011](../specs/011-tui.md) | Done |
 | FR-103 | Фильтры очереди | [011](../specs/011-tui.md) | Todo |
-| FR-140 | `PKGBUILD` + `.SRCINFO`, `makepkg -si` | [013](../specs/013-distribution.md) | Todo |
+| FR-140 | `PKGBUILD` + `.SRCINFO`, `makepkg -si` | [013](../specs/013-distribution.md) | Done |
 | FR-141 | GPG-подпись пакетов и базы | [013](../specs/013-distribution.md) | Todo |
 | FR-142 | Собственный pacman-репозиторий | [013](../specs/013-distribution.md) | Todo |
 | FR-143 | CI-сборка пакетов в чистом chroot | [013](../specs/013-distribution.md) | Todo |

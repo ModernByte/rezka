@@ -90,7 +90,7 @@
 ([ADR-0013](../adr/0013-distribution-channels.md),
 [SPEC 013](../specs/013-distribution.md), [план](../plans/distribution.md)).
 
-- [ ] `PKGBUILD` + `.SRCINFO`, установка `makepkg -si` — FR-140
+- [x] `PKGBUILD` + `.SRCINFO`, установка `makepkg -si` — FR-140
 - [ ] GPG-подпись пакетов и базы — FR-141
 - [ ] Собственный pacman-репозиторий на GitHub Releases/R2 — FR-142
 - [ ] CI: чистая chroot-сборка, `namcap`, smoke-install — FR-143/148

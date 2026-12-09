@@ -37,3 +37,11 @@ jobs:
           tool: cargo-audit
       - name: cargo audit
         run: cargo audit
+
+  packaging:
+    name: packaging (pkgver)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: pkgver совпадает с Cargo.toml и .SRCINFO
+        run: sh packaging/arch/check-pkgver.sh
