@@ -13,7 +13,6 @@
 
 use std::path::Path;
 
-use chrono::Utc;
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 
@@ -393,7 +392,7 @@ fn insert_event(conn: &Connection, event: &DomainEvent) -> Result<i64, StoreErro
         .to_string();
     let job_id = event.job_id().map(|id| id.as_str().to_string());
     let data = serde_json::to_string(&value)?;
-    let at_ms = Utc::now().timestamp_millis();
+    let at_ms = crate::clock::unix_millis(crate::clock::now());
 
     conn.execute(
         "INSERT INTO events (at_ms, job_id, kind, data) VALUES (?1, ?2, ?3, ?4)",
@@ -404,8 +403,8 @@ fn insert_event(conn: &Connection, event: &DomainEvent) -> Result<i64, StoreErro
 
 fn upsert_job(conn: &Connection, job: &DownloadJob) -> Result<(), StoreError> {
     let payload = serde_json::to_string(job)?;
-    let created_at = job.created_at.to_rfc3339();
-    let updated_at = job.updated_at.to_rfc3339();
+    let created_at = crate::clock::rfc3339(job.created_at);
+    let updated_at = crate::clock::rfc3339(job.updated_at);
 
     conn.execute(
         "INSERT INTO jobs (id, title, status, priority, created_at, updated_at, payload)

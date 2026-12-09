@@ -11,6 +11,7 @@
 
 pub mod artifact;
 pub mod cache;
+pub mod clock;
 pub mod config;
 pub mod event;
 pub mod failure;
@@ -25,6 +26,7 @@ pub mod value;
 
 pub use artifact::{ArtifactError, ArtifactKind, FileArtifact};
 pub use cache::TtlCache;
+pub use clock::{now, rfc3339, unix_millis};
 pub use config::{
     Config, ConfigError, DownloadConfig, LogFormat, NamingConfig, PosterMode, SearchConfig,
     TuiConfig,

@@ -3,6 +3,29 @@
 Формат основан на [Keep a Changelog](https://keepachangelog.com/ru/1.1.0/).
 Версионирование — [SemVer](https://semver.org/lang/ru/).
 
+## [0.34.3] - 2026-12-09
+
+### Changed
+
+- **Время: `time` 0.3 вместо `chrono` 0.4** ([ADR-0020](docs/adr/0020-time-crate-instead-of-chrono.md)).
+  `DownloadJob::created_at/updated_at` — `OffsetDateTime` с
+  `#[serde(with = "time::serde::rfc3339")]`; `rezka-core::clock` — единая
+  точка `now()`/`rfc3339()`/`unix_millis()` для БД и IPC.
+- Метки времени в TEXT-колонках и IPC пишутся как RFC3339 UTC с `Z`
+  (было `+00:00` у `chrono::to_rfc3339`); старые строки читаются без
+  миграции схемы.
+
+### Removed
+
+- `chrono` — последняя unmaintained-зависимость; `cargo audit` теперь
+  полностью зелёный (ни уязвимостей, ни предупреждений).
+
+### Docs
+
+- ADR-0020: почему `time`, совместимость времени в состоянии и IPC.
+- SPEC 002/003: формат меток времени; `tech-stack`; CONTRIBUTING: audit
+  без предупреждений.
+
 ## [0.34.2] - 2026-12-09
 
 ### Changed
