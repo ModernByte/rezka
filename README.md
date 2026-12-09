@@ -118,7 +118,7 @@ cargo build --release
 ```toml
 [download]
 max_concurrent_downloads = 4   # сколько файлов качать одновременно
-max_attempts = 3               # попыток на файл
+max_attempts = 5               # попыток на файл
 retry_delay_secs = 5           # пауза перед повтором
 ```
 

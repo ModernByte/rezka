@@ -12,6 +12,7 @@
 #![forbid(unsafe_code)]
 
 mod error;
+mod hls;
 mod limit;
 mod pure;
 mod types;

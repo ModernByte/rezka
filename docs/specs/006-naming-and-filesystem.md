@@ -88,6 +88,9 @@ subtitle_template = "{{title}}_S{{season:02}}E{{episode:02}}.{{voice}}.{{ext}}"
 - Корень: `naming.download_root` или `$HOME/Downloads`, плюс
   `naming.create_root_folder`/`root_folder_name`; сериалы — в подпапку при
   `per_series_folder`.
+- Расширение из URL: HLS-плейлист (`*.m3u8`) получает `.ts`
+  (v0.35, [ADR-0021](../adr/0021-hls-download.md)); fMP4-плейлист движок
+  переименовывает в `.mp4` по факту (`DownloadOutcome::final_path`).
 - `replace_spaces` заменяет пробелы на `_` во всём имени.
 - Тесты: 13 unit в `rezka-core::naming` (рендер, форматирование, ошибки,
   санитизация, коллизии, пути фильма/сериала).

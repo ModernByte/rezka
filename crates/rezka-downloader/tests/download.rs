@@ -92,6 +92,7 @@ fn request(url: String, target: std::path::PathBuf) -> DownloadRequest {
         target_path: target,
         kind: ArtifactKind::Video,
         quality: Some(Quality::Q720),
+        expected_bytes: None,
     }
 }
 
@@ -374,6 +375,7 @@ impl Downloader for FakeDownloader {
             resumed_from: 0,
             restarted: false,
             etag: None,
+            final_path: None,
         })
     }
 }
@@ -448,4 +450,190 @@ async fn start_timeout_reports_transient() {
         .unwrap_err();
 
     assert!(matches!(error, DownloadError::Transient(_)));
+}
+
+// ---------------------------------------------------------------------------
+// HLS (ADR-0021)
+// ---------------------------------------------------------------------------
+
+const HLS_MANIFEST: &str = "#EXTM3U\n\
+#EXT-X-TARGETDURATION:6\n\
+#EXTINF:6.000,\n\
+./seg-1.ts\n\
+#EXTINF:6.000,\n\
+./seg-2.ts\n\
+#EXTINF:6.000,\n\
+./seg-3.ts\n\
+#EXT-X-ENDLIST\n";
+
+fn noop_progress() -> impl Fn(u64, Option<u64>) + Send + Sync {
+    |_, _| {}
+}
+
+#[tokio::test]
+async fn hls_downloads_segments_into_one_file() {
+    let base = serve(4, |request, _| match request.path.as_str() {
+        "/manifest.m3u8" => response(
+            "200 OK",
+            &[("Content-Type", "application/vnd.apple.mpegurl")],
+            HLS_MANIFEST.as_bytes(),
+        ),
+        "/seg-1.ts" => response("200 OK", &[("Content-Type", "video/mp2t")], b"AAA"),
+        "/seg-2.ts" => response("200 OK", &[], b"BBB"),
+        "/seg-3.ts" => response("200 OK", &[], b"CCC"),
+        _ => response("404 Not Found", &[], b""),
+    })
+    .await;
+
+    let dir = TempDir::new().unwrap();
+    let target = dir.path().join("Матрица (1999).ts");
+    let outcome = downloader(1)
+        .download(
+            &request(format!("{base}/manifest.m3u8"), target.clone()),
+            &noop_progress(),
+        )
+        .await
+        .unwrap();
+
+    assert_eq!(outcome.bytes, 9);
+    assert_eq!(outcome.final_path.as_deref(), Some(target.as_path()));
+    assert_eq!(tokio::fs::read(&target).await.unwrap(), b"AAABBBCCC");
+    assert!(!dir.path().join("Матрица (1999).ts.part").exists());
+    assert!(!dir.path().join("Матрица (1999).ts.part.hls.json").exists());
+}
+
+#[tokio::test]
+async fn hls_resumes_from_saved_state() {
+    let requested = Arc::new(Mutex::new(Vec::new()));
+    let seen = Arc::clone(&requested);
+    let base = serve(3, move |request, _| {
+        seen.lock().unwrap().push(request.path.clone());
+        match request.path.as_str() {
+            "/manifest.m3u8" => response(
+                "200 OK",
+                &[("Content-Type", "application/vnd.apple.mpegurl")],
+                HLS_MANIFEST.as_bytes(),
+            ),
+            "/seg-2.ts" => response("200 OK", &[], b"BBB"),
+            "/seg-3.ts" => response("200 OK", &[], b"CCC"),
+            _ => response("404 Not Found", &[], b""),
+        }
+    })
+    .await;
+
+    let dir = TempDir::new().unwrap();
+    let target = dir.path().join("film.ts");
+    let url = format!("{base}/manifest.m3u8");
+    // Имитируем обрыв после первого сегмента.
+    tokio::fs::write(dir.path().join("film.ts.part"), b"AAA")
+        .await
+        .unwrap();
+    let state = format!(r#"{{"url":"{url}","segments":3,"next":1,"bytes":3}}"#);
+    tokio::fs::write(dir.path().join("film.ts.part.hls.json"), state)
+        .await
+        .unwrap();
+
+    let outcome = downloader(1)
+        .download(&request(url, target.clone()), &noop_progress())
+        .await
+        .unwrap();
+
+    assert_eq!(outcome.bytes, 9);
+    assert_eq!(outcome.resumed_from, 3);
+    assert_eq!(tokio::fs::read(&target).await.unwrap(), b"AAABBBCCC");
+    let paths = requested.lock().unwrap().clone();
+    assert!(
+        !paths.iter().any(|path| path == "/seg-1.ts"),
+        "скачанный сегмент не должен запрашиваться снова: {paths:?}"
+    );
+}
+
+#[tokio::test]
+async fn hls_fmp4_writes_init_segment_and_mp4_extension() {
+    let manifest = "#EXTM3U\n\
+#EXT-X-MAP:URI=\"init.mp4\",BYTERANGE=\"4@0\"\n\
+#EXTINF:6.000,\n\
+seg-1.m4s\n\
+#EXTINF:6.000,\n\
+seg-2.m4s\n\
+#EXT-X-ENDLIST\n";
+    let base = serve(4, |request, _| match request.path.as_str() {
+        "/manifest.m3u8" => response("200 OK", &[], manifest.as_bytes()),
+        "/init.mp4" => response(
+            "206 Partial Content",
+            &[("Content-Range", "bytes 0-3/4")],
+            b"INIT",
+        ),
+        "/seg-1.m4s" => response("200 OK", &[], b"ONE!"),
+        "/seg-2.m4s" => response("200 OK", &[], b"TWO!"),
+        _ => response("404 Not Found", &[], b""),
+    })
+    .await;
+
+    let dir = TempDir::new().unwrap();
+    let target = dir.path().join("film.ts");
+    let outcome = downloader(1)
+        .download(
+            &request(format!("{base}/manifest.m3u8"), target.clone()),
+            &noop_progress(),
+        )
+        .await
+        .unwrap();
+
+    let mp4 = dir.path().join("film.mp4");
+    assert_eq!(outcome.final_path.as_deref(), Some(mp4.as_path()));
+    assert_eq!(tokio::fs::read(&mp4).await.unwrap(), b"INITONE!TWO!");
+}
+
+#[tokio::test]
+async fn hls_encrypted_playlist_is_permanent_error() {
+    let manifest = "#EXTM3U\n\
+#EXT-X-KEY:METHOD=AES-128,URI=\"key.bin\"\n\
+#EXTINF:6.000,\n\
+seg-1.ts\n\
+#EXT-X-ENDLIST\n";
+    let base = serve(1, |_, _| response("200 OK", &[], manifest.as_bytes())).await;
+
+    let dir = TempDir::new().unwrap();
+    let target = dir.path().join("film.ts");
+    let result = downloader(1)
+        .download(
+            &request(format!("{base}/manifest.m3u8"), target),
+            &noop_progress(),
+        )
+        .await;
+
+    assert!(matches!(result, Err(DownloadError::Permanent(_))));
+}
+
+#[tokio::test]
+async fn hls_retries_playlist_fetch() {
+    // Первое соединение обрывается до ответа — плейлист должен быть запрошен
+    // повторно, а не уронить загрузку.
+    let base = serve(5, |request, index| {
+        if index == 0 {
+            return Vec::new();
+        }
+        match request.path.as_str() {
+            "/manifest.m3u8" => response("200 OK", &[], HLS_MANIFEST.as_bytes()),
+            "/seg-1.ts" => response("200 OK", &[], b"AAA"),
+            "/seg-2.ts" => response("200 OK", &[], b"BBB"),
+            "/seg-3.ts" => response("200 OK", &[], b"CCC"),
+            _ => response("404 Not Found", &[], b""),
+        }
+    })
+    .await;
+
+    let dir = TempDir::new().unwrap();
+    let target = dir.path().join("film.ts");
+    let outcome = downloader(2)
+        .download(
+            &request(format!("{base}/manifest.m3u8"), target.clone()),
+            &noop_progress(),
+        )
+        .await
+        .unwrap();
+
+    assert_eq!(outcome.bytes, 9);
+    assert_eq!(tokio::fs::read(&target).await.unwrap(), b"AAABBBCCC");
 }

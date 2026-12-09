@@ -156,7 +156,7 @@ Pending → ResolvingUrl → Queued → Downloading → Verifying → Completed
 [download]
 max_concurrent_downloads = 4
 max_concurrent_episodes_per_series = 4
-max_attempts = 3
+max_attempts = 5
 retry_delay_secs = 5
 start_timeout_secs = 10
 priority = "video"          # video | subtitles

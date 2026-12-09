@@ -47,3 +47,4 @@
 | [0018](0018-real-quality-probe.md) | Probe реального качества по MP4-заголовку | accepted |
 | [0019](0019-tls-stack-aws-lc-rs.md) | TLS на reqwest 0.13: aws-lc-rs и системные корни | accepted |
 | [0020](0020-time-crate-instead-of-chrono.md) | Время: `time` вместо `chrono` | accepted |
+| [0021](0021-hls-download.md) | Загрузка HLS сегментами в один файл | accepted |

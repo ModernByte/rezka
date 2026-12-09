@@ -14,6 +14,7 @@ use rezka_net::{HttpClient, HttpOptions, HttpStream};
 
 use crate::Downloader;
 use crate::error::DownloadError;
+use crate::hls;
 use crate::types::{DownloadOutcome, DownloadRequest, ProgressSink};
 
 /// Настройки pure-Rust backend'а.
@@ -82,6 +83,98 @@ impl PureRustDownloader {
                 ..PureRustOptions::default()
             },
         })
+    }
+
+    /// Скачивает HLS: плейлист → сегменты в один `.part` с состоянием.
+    async fn hls_download(
+        &self,
+        url: &Url,
+        request: &DownloadRequest,
+        progress: &dyn ProgressSink,
+    ) -> Result<DownloadOutcome, DownloadError> {
+        let mut last_error = None;
+        for attempt in 1..=self.options.max_attempts {
+            // Плейлист тоже может оборваться (DNS/CDN): повторяем вместе с
+            // сегментами, а не падаем после первой же сетевой ошибки.
+            let text = match self.client.get_text(url).await {
+                Ok(text) => text,
+                Err(err) => {
+                    let error = DownloadError::from(err);
+                    if !matches!(error, DownloadError::Transient(_))
+                        || attempt == self.options.max_attempts
+                    {
+                        return Err(error);
+                    }
+                    last_error = Some(error);
+                    self.pause(attempt).await;
+                    continue;
+                }
+            };
+
+            let playlist = hls::Playlist::parse(url, &text)?;
+            if playlist.encrypted {
+                return Err(DownloadError::Permanent(
+                    "HLS с шифрованием сегментов (AES-128) не поддержан".into(),
+                ));
+            }
+            if !playlist.endlist {
+                return Err(DownloadError::Permanent(
+                    "live-HLS (без #EXT-X-ENDLIST) не поддержан".into(),
+                ));
+            }
+            if playlist.segments.is_empty() {
+                return Err(DownloadError::Permanent(
+                    "HLS-плейлист без сегментов".into(),
+                ));
+            }
+
+            // Имя из URL плейлиста даёт `.ts`; fMP4 переименовываем по факту.
+            let target = match playlist.format() {
+                hls::Format::Ts => request.target_path.with_extension("ts"),
+                hls::Format::Mp4 => request.target_path.with_extension("mp4"),
+            };
+            let part = part_path(&target);
+            let state_path = hls::state_path(&part);
+            let items = playlist.items();
+            let mut state = hls::prepare(&part, &state_path, &request.url, items.len()).await?;
+            let resumed_from = state.bytes;
+
+            let fetcher = hls::Fetcher {
+                client: &self.client,
+                start_timeout: self.options.start_timeout,
+                total: request.expected_bytes,
+            };
+            match fetcher
+                .download(&items, &part, &state_path, &mut state, progress)
+                .await
+            {
+                Ok(bytes) => {
+                    tokio::fs::rename(&part, &target).await.map_err(io_error)?;
+                    let _ = tokio::fs::remove_file(&state_path).await;
+                    return Ok(DownloadOutcome {
+                        bytes,
+                        resumed_from,
+                        restarted: false,
+                        etag: None,
+                        final_path: Some(target),
+                    });
+                }
+                Err(err @ DownloadError::Transient(_)) if attempt < self.options.max_attempts => {
+                    last_error = Some(err);
+                    self.pause(attempt).await;
+                }
+                Err(err) => return Err(err),
+            }
+        }
+
+        Err(last_error
+            .unwrap_or_else(|| DownloadError::Internal("HLS: попытки исчерпаны без ошибки".into())))
+    }
+
+    /// Экспоненциальная пауза между попытками.
+    async fn pause(&self, attempt: u32) {
+        let factor = 2u32.saturating_pow(attempt - 1);
+        tokio::time::sleep(self.options.retry_delay * factor).await;
     }
 
     /// Открывает поток, ограничивая ожидание ответа `start_timeout`.
@@ -189,6 +282,7 @@ impl PureRustDownloader {
             resumed_from: if state.restarted { 0 } else { initial_resume },
             restarted: state.restarted,
             etag: meta.etag,
+            final_path: None,
         })
     }
 }
@@ -208,6 +302,11 @@ impl Downloader for PureRustDownloader {
             && !parent.as_os_str().is_empty()
         {
             tokio::fs::create_dir_all(parent).await.map_err(io_error)?;
+        }
+
+        // HLS: ссылка потока — плейлист, а не файл (ADR-0021).
+        if is_hls_url(&url) {
+            return self.hls_download(&url, request, progress).await;
         }
 
         let part = part_path(&request.target_path);
@@ -346,6 +445,11 @@ fn total_from_stream(stream: &HttpStream, resume_from: u64) -> Option<u64> {
     stream
         .content_length()
         .map(|length| length.saturating_add(resume_from))
+}
+
+/// Ссылка ведёт на HLS-плейлист.
+fn is_hls_url(url: &Url) -> bool {
+    url.path().to_ascii_lowercase().ends_with(".m3u8")
 }
 
 /// Путь частичного файла: `<target>.part`.

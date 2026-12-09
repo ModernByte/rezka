@@ -231,6 +231,71 @@ impl JobExecutor {
     }
 
     /// Остановлена ли задача извне (`Paused`/`Cancelled`).
+    /// Паузы между длинными повторами временных сбоев (сеть/CDN «отпускает»
+    /// не сразу). В тестах — миллисекунды, чтобы не тормозить прогон.
+    #[cfg(not(test))]
+    const TRANSIENT_PAUSES: [Duration; 4] = [
+        Duration::from_secs(15),
+        Duration::from_secs(30),
+        Duration::from_secs(60),
+        Duration::from_secs(120),
+    ];
+    /// См. `TRANSIENT_PAUSES`.
+    #[cfg(test)]
+    const TRANSIENT_PAUSES: [Duration; 4] = [Duration::from_millis(1); 4];
+
+    /// Скачивает артефакт, повторяя временные сбои с нарастающей паузой.
+    ///
+    /// Внутри `download_artifact` уже есть `max_attempts` подряд; здесь —
+    /// более длинные паузы на случай, когда CDN «отпускает» не сразу
+    /// (длинная загрузка переживает серию обрывов). Пауза не держит семафор
+    /// загрузчика и прерывается pause/cancel: `Ok(None)` — задачу остановили.
+    async fn download_with_backoff(
+        &self,
+        job: &Arc<Mutex<DownloadJob>>,
+        index: usize,
+    ) -> Result<Option<DownloadOutcome>, JobError> {
+        let mut pause = 0usize;
+        loop {
+            match self.download_artifact(job, index).await {
+                Err(error)
+                    if error.category == ErrorCategory::Transient
+                        && pause < Self::TRANSIENT_PAUSES.len() =>
+                {
+                    let delay = Self::TRANSIENT_PAUSES[pause];
+                    pause += 1;
+                    tracing::warn!(
+                        job = %lock_job(job)?.id,
+                        attempt = pause,
+                        delay_secs = delay.as_secs_f32(),
+                        "временный сбой загрузки, повтор"
+                    );
+                    if self.sleep_unless_controlled(job, delay).await? {
+                        return Ok(None);
+                    }
+                }
+                Ok(outcome) => return Ok(Some(outcome)),
+                Err(error) => return Err(error),
+            }
+        }
+    }
+
+    /// Ждёт `delay`, прерываясь при pause/cancel. `true` — задачу остановили.
+    async fn sleep_unless_controlled(
+        &self,
+        job: &Arc<Mutex<DownloadJob>>,
+        delay: Duration,
+    ) -> Result<bool, JobError> {
+        let deadline = Instant::now() + delay;
+        while Instant::now() < deadline {
+            if self.controlled(job)? {
+                return Ok(true);
+            }
+            tokio::time::sleep(Duration::from_millis(500)).await;
+        }
+        self.controlled(job)
+    }
+
     fn controlled(&self, job: &Arc<Mutex<DownloadJob>>) -> Result<bool, JobError> {
         Ok(matches!(
             self.stored_status(job)?,
@@ -561,8 +626,9 @@ impl JobExecutor {
         }
         self.prepare_artifact(job, index)?;
 
-        match self.download_artifact(job, index).await {
-            Ok(outcome) => self.complete_artifact(job, index, outcome),
+        match self.download_with_backoff(job, index).await {
+            Ok(Some(outcome)) => self.complete_artifact(job, index, outcome),
+            Ok(None) => Ok(()),
             Err(error) if error.category == ErrorCategory::Disk => {
                 self.fail_artifact(job, index, error.clone())?;
                 Err(error)
@@ -577,8 +643,9 @@ impl JobExecutor {
                         self.fail_artifact(job, index, refresh_error.clone())?;
                         return Err(refresh_error);
                     }
-                    match self.download_artifact(job, index).await {
-                        Ok(outcome) => self.complete_artifact(job, index, outcome),
+                    match self.download_with_backoff(job, index).await {
+                        Ok(Some(outcome)) => self.complete_artifact(job, index, outcome),
+                        Ok(None) => Ok(()),
                         Err(second) => {
                             self.fail_artifact(job, index, second.clone())?;
                             Err(second)
@@ -614,6 +681,7 @@ impl JobExecutor {
                 target_path: artifact.target_path.clone(),
                 kind: artifact.kind,
                 quality: artifact.declared_quality.clone(),
+                expected_bytes: artifact.size_bytes,
             }
         };
         if let Some(parent) = request.target_path.parent()
@@ -821,6 +889,13 @@ impl JobExecutor {
             artifact.downloaded_bytes = outcome.bytes;
             artifact.size_bytes = Some(outcome.bytes);
             artifact.etag = outcome.etag;
+            // HLS: движок мог выбрать `.mp4` вместо запланированного `.ts`.
+            if let Some(path) = outcome.final_path {
+                if let Some(name) = path.file_name().and_then(|name| name.to_str()) {
+                    artifact.filename = name.to_string();
+                }
+                artifact.target_path = path;
+            }
             artifact.attempts += 1;
             let artifact_id = artifact.id.clone();
             recompute_progress(&mut job);
@@ -1497,6 +1572,7 @@ mod tests {
                 resumed_from: 0,
                 restarted: false,
                 etag: Some("etag".into()),
+                final_path: None,
             })
         }
     }
@@ -1632,6 +1708,150 @@ mod tests {
         assert_eq!(stored.progress.downloaded_bytes, 10);
         assert_eq!(stored.progress.total_bytes, Some(10));
         assert_eq!(stored.progress.fraction(), Some(1.0));
+    }
+
+    /// HLS: ссылка ведёт на плейлист, а файл получает другое расширение.
+    struct HlsResolver;
+
+    #[async_trait]
+    impl Resolver for HlsResolver {
+        async fn resolve(
+            &self,
+            _url: &str,
+            _opts: &ResolveOpts,
+        ) -> Result<ResolvedTitle, ResolveError> {
+            Ok(movie_title())
+        }
+
+        async fn resolve_files(
+            &self,
+            _title: &ResolvedTitle,
+            selection: &Selection,
+            _opts: &ResolveOpts,
+        ) -> Result<Vec<ResolvedFile>, ResolveError> {
+            Ok(vec![ResolvedFile {
+                url: "https://cdn.example/movie.mp4:hls:manifest.m3u8".into(),
+                quality: selection.quality.clone().unwrap_or(Quality::Q1080),
+                voice_id: selection
+                    .voice_id
+                    .clone()
+                    .unwrap_or_else(|| rezka_core::VoiceId::new("3")),
+                episode: None,
+                size_bytes: None,
+            }])
+        }
+    }
+
+    struct RenamingDownloader;
+
+    #[async_trait]
+    impl Downloader for RenamingDownloader {
+        async fn download(
+            &self,
+            request: &DownloadRequest,
+            progress: &dyn ProgressSink,
+        ) -> Result<DownloadOutcome, rezka_downloader::DownloadError> {
+            if let Some(parent) = request.target_path.parent() {
+                std::fs::create_dir_all(parent).unwrap();
+            }
+            // fMP4: движок пишет `.mp4` вместо запланированного `.ts`.
+            let target = request.target_path.with_extension("mp4");
+            std::fs::write(&target, b"0123456789abcdef").unwrap();
+            progress.report(16, Some(16));
+            Ok(DownloadOutcome {
+                bytes: 16,
+                resumed_from: 0,
+                restarted: false,
+                etag: None,
+                final_path: Some(target),
+            })
+        }
+    }
+
+    /// Падает `left` раз временной ошибкой, потом скачивает файл.
+    struct FlakyDownloader {
+        left: AtomicUsize,
+    }
+
+    #[async_trait]
+    impl Downloader for FlakyDownloader {
+        async fn download(
+            &self,
+            request: &DownloadRequest,
+            progress: &dyn ProgressSink,
+        ) -> Result<DownloadOutcome, rezka_downloader::DownloadError> {
+            if self.left.load(Ordering::SeqCst) > 0 {
+                self.left.fetch_sub(1, Ordering::SeqCst);
+                return Err(rezka_downloader::DownloadError::Transient(
+                    "сеть отвалилась".into(),
+                ));
+            }
+            std::fs::write(&request.target_path, b"0123456789").unwrap();
+            progress.report(10, Some(10));
+            Ok(DownloadOutcome {
+                bytes: 10,
+                resumed_from: 0,
+                restarted: false,
+                etag: None,
+                final_path: None,
+            })
+        }
+    }
+
+    #[tokio::test]
+    async fn transient_failures_are_retried_with_backoff() {
+        let dir = TempDir::new().unwrap();
+        let store = store();
+        let job = job(&movie_title());
+        let executor = executor(
+            store.clone(),
+            Arc::new(MovieResolver::new()),
+            Arc::new(FlakyDownloader {
+                left: AtomicUsize::new(3),
+            }),
+            &dir,
+        );
+
+        executor.execute(job.clone()).await.unwrap();
+
+        let stored = stored(&store, &job);
+        assert_eq!(
+            stored.status,
+            JobStatus::Completed,
+            "серия временных сбоев не должна валить задачу"
+        );
+        assert_eq!(stored.artifacts[0].status, ArtifactStatus::Completed);
+    }
+
+    #[tokio::test]
+    async fn hls_final_path_updates_artifact_name() {
+        let dir = TempDir::new().unwrap();
+        let store = store();
+        let job = job(&movie_title());
+        let executor = executor(
+            store.clone(),
+            Arc::new(HlsResolver),
+            Arc::new(RenamingDownloader),
+            &dir,
+        );
+
+        executor.execute(job.clone()).await.unwrap();
+
+        let stored = stored(&store, &job);
+        let artifact = &stored.artifacts[0];
+        assert_eq!(
+            artifact.filename, "Матрица_(1999).mp4",
+            "имя должно следовать за final_path"
+        );
+        assert_eq!(
+            artifact
+                .target_path
+                .extension()
+                .and_then(|ext| ext.to_str()),
+            Some("mp4")
+        );
+        assert!(artifact.target_path.exists(), "файл записан по новому пути");
+        assert_eq!(artifact.size_bytes, Some(16));
     }
 
     #[tokio::test]
@@ -2016,6 +2236,7 @@ mod tests {
                 resumed_from: 0,
                 restarted: false,
                 etag: Some("etag".into()),
+                final_path: None,
             })
         }
     }
@@ -2312,6 +2533,7 @@ mod tests {
                 resumed_from: 0,
                 restarted: false,
                 etag: None,
+                final_path: None,
             })
         }
     }
@@ -2395,6 +2617,7 @@ mod tests {
                 resumed_from: 0,
                 restarted: false,
                 etag: Some("etag".into()),
+                final_path: None,
             })
         }
     }
