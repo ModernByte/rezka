@@ -3,6 +3,14 @@
 Формат основан на [Keep a Changelog](https://keepachangelog.com/ru/1.1.0/).
 Версионирование — [SemVer](https://semver.org/lang/ru/).
 
+## [0.36.7] - 2026-12-09
+
+### Fixed
+
+- Workflow `package.yml`: шаг публикации падал, когда нечего удалять —
+  `grep` без совпадений возвращает 1, а шаг работает под `set -e`.
+  Заменён на `sed -n 's/^removed: //p'`.
+
 ## [0.36.6] - 2026-12-09
 
 ### Fixed
