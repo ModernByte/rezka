@@ -1,6 +1,6 @@
 # SPEC 005: Движок скачивания
 
-- **Статус:** accepted (pure-Rust backend — v0.17.0; runner — v0.20.0; failure-политики — v0.21.0; лимиты/start_timeout — v0.23.0; aria2 — следующий шаг)
+- **Статус:** accepted (pure-Rust backend — v0.17.0; runner — v0.20.0; failure-политики — v0.21.0; лимиты/start_timeout — v0.23.0; HLS — v0.35.0; aria2 — следующий шаг)
 - **Дата:** 2026-12-03
 - **Требования:** FR-020, FR-030, FR-031, FR-032, FR-033
 - **Связанные:** ADR-0005, [`../engineering/performance.md`](../engineering/performance.md), [`../engineering/reliability.md`](../engineering/reliability.md)
@@ -37,6 +37,7 @@ pub struct DownloadOutcome {
     pub resumed_from: u64,   // 0 — качали с начала
     pub restarted: bool,     // сервер не поддержал Range / сменился ETag
     pub etag: Option<String>,
+    pub final_path: Option<PathBuf>, // HLS: .ts/.mp4 вместо запланированного
 }
 ```
 
@@ -66,6 +67,31 @@ Backends: `PureRustDownloader` (reqwest + Range, реализован),
    `rename` атомарен в пределах одной ФС; метаданные удаляются.
 6. Обрыв соединения → повтор с текущего размера `.part` (до `max_attempts`).
 
+## HLS (v0.35, [ADR-0021](../adr/0021-hls-download.md))
+
+Сайт отдаёт поток как HLS-плейлист (`...mp4:hls:manifest.m3u8`), а не файл:
+скачивание самого плейлиста даёт 64 КиБ текста вместо видео.
+
+1. URL с `m3u8` в пути → `GET` плейлиста (лимит тела 2 МиБ) и проверка
+   `#EXTM3U`.
+2. Разбор: `#EXT-X-MAP` (init-сегмент fMP4), `#EXT-X-BYTERANGE`,
+   `#EXT-X-KEY` (METHOD ≠ NONE), `#EXT-X-ENDLIST`, относительные URI.
+3. Шифрованные (`AES-128`) и live (без `#EXT-X-ENDLIST`) плейлисты —
+   `Permanent` с понятным сообщением; master-плейлист — тоже (выбор варианта
+   не соответствует выбранному качеству).
+4. Формат: с `#EXT-X-MAP` → fMP4 (`.mp4`), иначе TS (`.ts`). Цель —
+   `<target>.ts`/`<target>.mp4` (URL плейлиста даёт `.ts`, fMP4
+   переименовывается по факту, `final_path` сообщает исполнителю).
+5. Сегменты качаются последовательно в `<target>.part` (без каталога частей —
+   один объём на диске); init-сегмент — первый элемент списка.
+6. После каждого сегмента атомарно пишется `<target>.part.hls.json`:
+   `{url, segments, next, bytes}`. При старте `.part` обрезается до `bytes`,
+   загрузка продолжается с `next`; изменение плейлиста (URL/число сегментов)
+   → начать заново.
+7. Прогресс — байты на диске, `total = None` (размеров сегментов в плейлисте
+   нет).
+8. Завершение: `sync_all`, атомарный `rename` в цель, удаление состояния.
+
 ## Retry и классификация
 
 | Категория | Примеры | Действие |
@@ -88,7 +114,7 @@ Adaptive concurrency: при 429/503 временно снижать парал�
 [download]
 max_concurrent_downloads = 4
 max_concurrent_episodes_per_series = 4
-max_attempts = 3
+max_attempts = 5
 retry_delay_secs = 5
 start_timeout_secs = 10
 priority = "video"            # video | subtitles
@@ -103,6 +129,8 @@ backend = "rust"              # rust | aria2
 - [x] `start_timeout_secs` обрывает ожидание ответа сервера (`Transient`).
 - [x] Сервер без Range → перезапуск с явным предупреждением (`restarted`).
 - [x] Ошибка диска → `DownloadError::Disk` (job переводится в `Blocked`).
+- [x] HLS: сегменты склеиваются в один файл, resume с середины, fMP4 → `.mp4`.
+- [x] HLS: шифрованный/live/master плейлист — понятная `Permanent` ошибка.
 - [ ] Оба backend'а проходят один и тот же набор conformance-тестов (ждём aria2).
 
 ## Реализация (v0.17)
@@ -114,6 +142,9 @@ backend = "rust"              # rust | aria2
   демон оборачивает в него backend (`max_concurrent_downloads`).
 - `PureRustOptions::start_timeout`: ожидание заголовков ответа ограничено
   `start_timeout_secs`; таймаут классифицируется как `Transient`.
+- `download.max_attempts` по умолчанию 5 (было 3): сеть/CDN рвутся, и три
+  попытки за ~15 с не переживают серию DNS-сбоев; пауза растёт экспоненциально
+  (5/10/20/40 с).
 - `DownloadError`: `Transient` / `Permanent` / `Challenge` / `Disk` / `Internal`.
 - Прогресс: `ProgressSink`, не чаще ~200 мс и на финальном значении.
 - Тесты: 12 интеграционных на локальном HTTP-сервере (Range+If-Range, 200
@@ -125,6 +156,19 @@ backend = "rust"              # rust | aria2
 - Внутри задачи файлы качаются параллельно до
   `max_concurrent_episodes_per_series` (`buffer_unordered`), глобальный предел
   задаёт `LimitedDownloader`.
+
+## Реализация HLS (v0.35)
+
+- `rezka-downloader::hls`: разбор плейлиста (`Playlist`, `Segment`,
+  `Format::{Ts, Mp4}`) и `HlsState` (`url`, `segments`, `next`, `bytes`) рядом
+  с `.part`.
+- `PureRustDownloader` выбирает HLS по суффиксу URL; каждый сегмент идёт через
+  общий `HttpClient` (per-host лимит, таймауты, retry) и `ensure_safe_url`.
+- `DownloadOutcome::final_path` — исполнитель обновляет
+  `artifact.target_path`/`filename` (fMP4 → `.mp4`).
+- `rezka_core::naming::extension_for`: `m3u8` → `ts`.
+- Тесты: разбор (TS/fMP4/byterange/шифрование/live/master), сквозная загрузка
+  на локальном сервере, resume с середины, fMP4.
 
 ## Запуск в демоне (v0.20)
 

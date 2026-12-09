@@ -461,13 +461,13 @@ fn is_loopback(host: Option<&str>) -> bool {
 }
 
 fn map_request_error(err: reqwest::Error) -> HttpError {
-    if err.is_timeout() || err.is_connect() {
-        HttpError::Transient(format!("сеть: {err}"))
-    } else if err.is_redirect() {
-        HttpError::Backend("превышено число редиректов".into())
-    } else {
-        HttpError::Backend(format!("http: {err}"))
+    if err.is_redirect() {
+        return HttpError::Backend("превышено число редиректов".into());
     }
+    // Сеть, таймаут, обрыв/сброс соединения, неполный ответ — всё это имеет
+    // смысл повторить (SPEC 005: сеть/reset → Transient). Постоянные ошибки
+    // приходят статусами (`classify_status`) или политикой клиента.
+    HttpError::Transient(format!("сеть: {err}"))
 }
 
 /// Полный размер файла из `Content-Range: bytes 5-9/10`.
@@ -492,8 +492,9 @@ fn classify_status(status: reqwest::StatusCode, body: &str) -> HttpError {
         return HttpError::Challenge(format!("HTTP {status}: проверка браузера"));
     }
     match status.as_u16() {
-        429 | 502 | 503 | 504 => HttpError::Transient(format!("HTTP {status}")),
+        408 | 425 | 429 => HttpError::Transient(format!("HTTP {status}")),
         404 | 410 => HttpError::NotFound(format!("HTTP {status}")),
+        code if (500..=599).contains(&code) => HttpError::Transient(format!("HTTP {status}")),
         _ => HttpError::Backend(format!("HTTP {status}")),
     }
 }

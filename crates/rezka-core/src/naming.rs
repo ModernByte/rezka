@@ -234,6 +234,9 @@ pub fn extension_for(url: &str) -> String {
     let path = url.split(['?', '#']).next().unwrap_or(url);
     let file = path.rsplit('/').next().unwrap_or(path);
     match file.rsplit_once('.') {
+        // HLS-плейлист: на диск ложится поток сегментов (ADR-0021), а не
+        // сам текст плейлиста; fMP4 движок переименует в `.mp4`.
+        Some((_, ext)) if ext.eq_ignore_ascii_case("m3u8") => "ts".to_string(),
         Some((_, ext))
             if !ext.is_empty()
                 && ext.len() <= 5
@@ -462,6 +465,12 @@ mod tests {
         assert_eq!(extension_for("https://cdn/x/video.MKV"), "mkv");
         assert_eq!(extension_for("https://cdn/x/stream"), "mp4");
         assert_eq!(extension_for("https://cdn/x/video.toolongext"), "mp4");
+        // HLS: плейлист — не файл, на диск ложится `.ts` (ADR-0021).
+        assert_eq!(
+            extension_for("https://cdn/x/movie.mp4:hls:manifest.m3u8"),
+            "ts"
+        );
+        assert_eq!(extension_for("https://cdn/x/playlist.M3U8?t=1"), "ts");
     }
 
     #[test]

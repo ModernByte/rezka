@@ -15,6 +15,8 @@ pub struct DownloadRequest {
     pub kind: ArtifactKind,
     /// Заявленное качество (для отчёта/логов).
     pub quality: Option<Quality>,
+    /// Ожидаемый размер (HEAD до загрузки); для HLS — оценка прогресса.
+    pub expected_bytes: Option<u64>,
 }
 
 /// Результат успешного скачивания.
@@ -28,6 +30,9 @@ pub struct DownloadOutcome {
     pub restarted: bool,
     /// ETag итогового ответа, если сервер его отдал.
     pub etag: Option<String>,
+    /// Фактический путь, если он отличается от запланированного (HLS: `.ts`
+    /// или `.mp4` вместо имени из URL плейлиста).
+    pub final_path: Option<PathBuf>,
 }
 
 /// Приёмник прогресса.
