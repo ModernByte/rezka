@@ -3,6 +3,14 @@
 Формат основан на [Keep a Changelog](https://keepachangelog.com/ru/1.1.0/).
 Версионирование — [SemVer](https://semver.org/lang/ru/).
 
+## [0.36.2] - 2026-12-09
+
+### Fixed
+
+- Workflow `package.yml`: `gh` в job-контейнере не находил git-репозиторий по
+  рабочему каталогу — командам релиза добавлен явный `--repo
+  $GITHUB_REPOSITORY` и `cd "$GITHUB_WORKSPACE"`.
+
 ## [0.36.1] - 2026-12-09
 
 ### Fixed

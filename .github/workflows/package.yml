@@ -86,12 +86,15 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -euo pipefail
+          cd "$GITHUB_WORKSPACE"
           mkdir -p repo
-          if ! gh release view "$TAG" >/dev/null 2>&1; then
-            gh release create "$TAG" --title "pacman repo" \
+          # `--repo` — чтобы `gh` не искал git-репозиторий по рабочему каталогу
+          # (в job-контейнере он может быть не найден).
+          if ! gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --title "pacman repo" \
               --notes "Подписанный pacman-репозиторий Rezka. Установка — packaging/arch/README.md"
           fi
-          gh release download "$TAG" --dir repo --clobber || true
+          gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --dir repo --clobber || true
       - name: Подпись, база, обрезка старых версий
         env:
           PACMAN_GPG_KEY_ID: ${{ secrets.PACMAN_GPG_KEY_ID }}
@@ -103,10 +106,11 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -euo pipefail
+          cd "$GITHUB_WORKSPACE"
           # Публичный ключ — ассетом, чтобы инструкция `curl … rezka-signing-key.asc` работала.
           cp packaging/arch/keys/rezka-signing-key.asc repo/
-          gh release upload "$TAG" repo/* --clobber
+          gh release upload "$TAG" repo/* --repo "$GITHUB_REPOSITORY" --clobber
           grep '^removed: ' publish.log | sed 's/^removed: //' | while read -r name; do
-            gh release delete-asset "$TAG" "$name" --yes || true
+            gh release delete-asset "$TAG" "$name" --repo "$GITHUB_REPOSITORY" --yes || true
           done
           echo "опубликовано: $(ls -1 repo/*.pkg.tar.zst | wc -l) пакетов"
