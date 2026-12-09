@@ -4,8 +4,8 @@
 > Детали — в [roadmap](docs/plans/roadmap.md) и [backlog](docs/plans/backlog.md).
 
 - **Текущая фаза:** Phase 1 — Resolve + Download MVP (ядро)
-- **Текущая версия:** `0.34.0`
-- **Последний PR:** #43 — probe реального качества (FR-006/012/018)
+- **Текущая версия:** `0.34.1`
+- **Последний PR:** #44 — пакет Arch: `PKGBUILD` + `.SRCINFO` (FR-140)
 - **Обновлено:** 2026-12-07
 
 ---
@@ -88,13 +88,19 @@
 - [x] **#43** Probe реального качества (FR-006/012/018): HLS-плейлист /
   H.264 `SPS` / MP4 `tkhd`, IPC `probe` (v8), CLI `rezka probe`, пометка
   `(i) 720p` в TUI, `[tui].probe_quality` — ADR-0018.
+- [x] **#44** Пакет Arch (FR-140): `PKGBUILD` из git-тега, `.SRCINFO`,
+  `packaging/arch/README.md`, проверка `pkgver` в CI; установка проверена
+  на CachyOS.
 
 ## Следующее (ближайшие PR)
 
+- [ ] **FR-148**: `namcap`, `pkgctl build` в чистом chroot, smoke-install
+      Arch/CachyOS, проверка `pacman -R`.
+- [ ] **FR-141/142/143**: GPG-подпись, собственный pacman-репозиторий,
+      CI-сборка и публикация пакетов.
 - [ ] Субтитры и политики для них (FR-031/032): `ignore`/`skip` и
       `skip`/`retry`/`fail`; загрузка субтитров.
 - [ ] **`config.get/set` в IPC** (SPEC 003): сейчас конфиг правится CLI.
-- [ ] **Phase 2.5** — `PKGBUILD`, подпись, собственный pacman-репозиторий.
 
 ## Follow-ups
 

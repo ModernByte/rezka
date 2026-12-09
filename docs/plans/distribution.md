@@ -21,7 +21,7 @@ AUR остаётся желаемым каналом, но по состояни
 
 | Шаг | Что делаем | Зависит от | Требование |
 |-----|------------|------------|------------|
-| 1 | `PKGBUILD` + `.SRCINFO`, локальная установка `makepkg -si` | релиз `vX.Y.Z` | FR-140 |
+| 1 | `PKGBUILD` + `.SRCINFO`, локальная установка `makepkg -si` ✅ | релиз `vX.Y.Z` | FR-140 |
 | 2 | `namcap`, `pkgctl build`, smoke-install в чистом chroot | шаг 1 | FR-148 |
 | 3 | GPG-ключ, подпись пакетов и базы | шаг 1 | FR-141 |
 | 4 | CI-сборка и публикация в тег `pacman-repo` | шаги 2–3 | FR-142/143 |
@@ -36,19 +36,25 @@ AUR остаётся желаемым каналом, но по состояни
 
 ### FR-140 — PKGBUILD и `.SRCINFO`
 
-- [ ] `PKGBUILD` в корне: `pkgname=rezka`, `pkgver` из `Cargo.toml`,
+- [x] `PKGBUILD` в корне: `pkgname=rezka`, `pkgver` из `Cargo.toml`,
       сборка `cargo build --release --locked`.
-- [ ] `depends`: `gcc-libs`; `makedepends`: `rust`, `cargo`;
-      `checkdepends` не нужны — тесты идут в CI до релиза.
-- [ ] Установка бинарника, systemd user unit, README/LICENSE/CHANGELOG.
-- [ ] `options=(!lto)` только если измерено; по умолчанию не отключать.
-- [ ] `makepkg --printsrcinfo > .SRCINFO`.
-- [ ] `packaging/arch/rezka-bin/PKGBUILD` для готового бинарника
-      (`provides`/`conflicts`).
-- [ ] `packaging/arch/README.md` — локальная сборка и проверка.
+- [x] `depends`: `gcc-libs`; `makedepends`: `rust`, `git` (в Arch `rust` уже
+      содержит `cargo`); `checkdepends` не нужны — тесты идут в CI до релиза.
+- [x] Установка бинарника, systemd user unit, README/LICENSE/CHANGELOG.
+- [x] `options=('!debug' '!lto')` — без отладочных символов; `!lto`
+      обязательно: makepkg собирает C-часть `ring` с `-flto=auto`, а rust-lld
+      не читает GCC-биткод (`undefined symbol: ring_core_...__LIMB_is_zero`).
+      Rust-код LTO не использует, потерь нет.
+- [x] `makepkg --printsrcinfo > .SRCINFO`.
+- [x] `packaging/arch/README.md` — локальная сборка и проверка.
+- [x] `packaging/arch/check-pkgver.sh` + job `packaging` в CI: `pkgver`
+      совпадает с версией workspace и `.SRCINFO`.
+- [ ] `packaging/arch/rezka-bin/PKGBUILD` — перенесено в FR-142/143: без
+      бинарных артефактов релиза пакет не собирается, а `sha256sums=('SKIP')`
+      для готового бинарника недопустим.
 
 **Готово, когда:** на чистой Arch/CachyOS `makepkg -si` ставит `rezka`,
-`rezka --version` и `rezka doctor` работают.
+`rezka --version` и `rezka doctor` работают. → проверено на CachyOS (0.34.1).
 
 ### FR-148 — Проверка пакета
 

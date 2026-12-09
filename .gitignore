@@ -2,6 +2,14 @@
 /target/
 **/*.rs.bk
 
+# makepkg (PKGBUILD в корне)
+/src/
+/pkg/
+*.pkg.tar.zst
+*.pkg.tar.zst.sig
+*.pkg.tar.xz
+*.tar.gz
+
 # Editors / OS
 .DS_Store
 *.swp

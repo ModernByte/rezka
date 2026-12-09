@@ -3,6 +3,36 @@
 Формат основан на [Keep a Changelog](https://keepachangelog.com/ru/1.1.0/).
 Версионирование — [SemVer](https://semver.org/lang/ru/).
 
+## [0.34.1] - 2026-12-09
+
+### Packaging
+
+- **`PKGBUILD` + `.SRCINFO` (FR-140).** Сборка из git-тега `v$pkgver`
+  (`cargo build --release --locked`), установка `/usr/bin/rezka`, user-юнита
+  `rezka.service`, лицензии и документации; `depends=('gcc-libs')`,
+  `makedepends=('rust' 'git')`; `options=('!debug' '!lto')` — `ring` под
+  LTO-флагами makepkg даёт GCC-биткод, который не читает rust-lld.
+- `packaging/arch/check-pkgver.sh` и job `packaging` в CI: `pkgver` в
+  `PKGBUILD`/`.SRCINFO` обязан совпадать с версией workspace.
+- `packaging/arch/README.md`: локальная сборка, состав пакета, почему
+  источник — git-тег; `rezka-bin` перенесён к FR-142/143 (нужны бинарные
+  артефакты релиза).
+
+### Security
+
+- `serde_json` 1.0.154 → 1.0.157 и `serde` 1.0.229 → 1.0.230: закрыты
+  RUSTSEC-2026-0649/0650/0659 (переполнение стека при разборе `Value`,
+  пропуск валидации `RawValue`, не-UTF-8 в сообщении об ошибке); `serde`
+  1.0.229 был отозван (yanked).
+
+### Docs
+
+- SPEC 013: источник сборки (git-тег, `sha256sums=('SKIP')`), зависимости,
+  `options=('!debug' '!lto')`, пути упаковки, критерии приёмки.
+- README: установка через `makepkg -si`, включение user-юнита;
+  CONTRIBUTING: сборка и проверка пакета перед PR.
+- Roadmap/backlog: FR-140 → Done.
+
 ## [0.34.0] - 2026-12-07
 
 ### Added

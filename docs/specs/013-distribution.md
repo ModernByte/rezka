@@ -35,18 +35,25 @@
 | Пакет | Источник | Назначение |
 |-------|----------|------------|
 | `rezka` | тег `vX.Y.Z` из GitHub, сборка через `cargo build --release` | основной пакет для Arch/CachyOS |
-| `rezka-bin` | готовый бинарник из GitHub Releases | установка без компиляции |
+| `rezka-bin` | готовый бинарник из GitHub Releases | установка без компиляции; появляется вместе с бинарными артефактами релиза (FR-142/143) |
 
 Требования к обоим:
 
 - `pkgver` берётся из `[workspace.package].version` в `Cargo.toml`;
 - `pkgrel` увеличивается при изменении упаковки без смены версии;
 - `arch=('x86_64')` — другие архитектуры только после появления CI-сборки;
+- `depends=('gcc-libs')`, `makedepends=('rust' 'git')` — `rust` в Arch уже
+  содержит `cargo`, отдельного пакета `cargo` нет;
 - `license=('MIT')`;
-- `provides=('rezka')`, `conflicts=('rezka')` — чтобы `rezka` и `rezka-bin`
-  не ставились одновременно;
+- `rezka-bin` объявляет `provides=('rezka')` и `conflicts=('rezka')`, а
+  `rezka` — `conflicts=('rezka-bin')`: пакеты не ставятся одновременно
+  (своё имя в `provides` не дублируется);
 - файлы: `/usr/bin/rezka`, `/usr/lib/systemd/user/rezka.service`,
-  `/usr/share/doc/rezka/` (README, LICENSE, CHANGELOG);
+  `/usr/share/licenses/rezka/LICENSE`, `/usr/share/doc/rezka/` (README,
+  CHANGELOG);
+- `options=('!debug' '!lto')`: `!lto` обязателен — `ring` собирается makepkg с
+  `-flto=auto` (GCC-биткод), а rust-lld его не читает и линковка падает;
+  Rust-код LTO не использует;
 - systemd-юнит **не включается** автоматически: пользователь решает сам;
 - конфиг и данные (`~/.config/rezka`, `~/.local/share/rezka`) не входят в пакет
   и не удаляются при `pacman -R`.
@@ -56,9 +63,25 @@
 ```text
 PKGBUILD                         # пакет rezka (исходники)
 .SRCINFO                         # генерируется makepkg --printsrcinfo
-packaging/arch/rezka-bin/PKGBUILD
+packaging/arch/check-pkgver.sh   # pkgver == версия workspace (проверка в CI)
 packaging/arch/README.md         # как собрать и проверить локально
 ```
+
+## Источник сборки
+
+`source` — git-тег самого репозитория:
+
+```bash
+source=("$pkgname::git+$url.git#tag=v$pkgver")
+sha256sums=('SKIP')
+```
+
+Почему не tarball с контрольной суммой: тег создаётся workflow релиза из того
+же коммита, а `pkgver` обязан совпадать с версией workspace — хеш архива
+собственного тега нельзя вычислить до коммита (курица и яйцо). Git-тег и есть
+проверяемый источник; переход на tarball + `sha256sums` — вместе с публикацией
+бинарных артефактов (FR-142/143). Каталог git-источника — `$pkgname` (имя
+`source`), а не `$pkgname-$pkgver`.
 
 ## Собственный pacman-репозиторий
 
@@ -148,8 +171,10 @@ PR-сборки не подписывают и не публикуют арте�
 
 ## Критерии приёмки
 
-- [ ] `makepkg -si` на чистой Arch/CachyOS ставит `rezka`, `rezka --version`
-      и `rezka doctor` работают.
+- [x] `makepkg -si` на чистой Arch/CachyOS ставит `rezka`, `rezka --version`
+      и `rezka doctor` работают (проверено на CachyOS, v0.34.1).
+- [x] `pkgver` в `PKGBUILD`/`.SRCINFO` совпадает с версией workspace
+      (`packaging/arch/check-pkgver.sh`, job `packaging` в CI).
 - [ ] `namcap` не выдаёт ошибок; `pkgctl build` собирает пакет в чистом chroot.
 - [ ] `pacman -S rezka` из собственного репозитория устанавливает подписанный
       пакет при `SigLevel = Required DatabaseOptional`.
