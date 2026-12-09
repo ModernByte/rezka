@@ -22,6 +22,13 @@ keep=${3:-5}
 
 gpg_key=$PACMAN_GPG_KEY_ID
 
+# Подпись без интерактива: ключ CI без пароля, pinentry в CI недоступен
+# («Inappropriate ioctl for device»). Тот же флаг использует repo-add внутри.
+sign() {
+    gpg --batch --yes --pinentry-mode loopback --passphrase '' \
+        --local-user "$gpg_key" --detach-sign --output "$1.sig" "$1"
+}
+
 mkdir -p "$repo"
 # Копируем только новые пакеты: старые уже лежат в репозитории.
 cp -f "$src"/*.pkg.tar.zst "$repo"/
@@ -30,14 +37,17 @@ cd "$repo"
 # Подпись каждого пакета: `${pkg}.sig` рядом с файлом.
 for pkg in "$src"/*.pkg.tar.zst; do
     base=$(basename "$pkg")
-    gpg --batch --yes --local-user "$gpg_key" --detach-sign --output "$base.sig" "$base"
+    sign "$base"
 done
 
 # База: передаём только новые пакеты — запись с тем же именем заменяется,
 # версии для отката остаются файлами (в базе у пакета одна запись).
 new_packages=$(cd "$src" && ls -1 ./*.pkg.tar.zst | sed 's|^\./||')
 # shellcheck disable=SC2086 # список имён без пробелов
-repo-add --sign --key "$gpg_key" rezka.db.tar.gz $new_packages
+repo-add rezka.db.tar.gz $new_packages
+# Базу подписываем сами: `repo-add --sign` в CI упирается в pinentry.
+sign rezka.db.tar.gz
+sign rezka.files.tar.gz
 
 # GitHub Releases: копии вместо симлинков, включая `.sig` для `rezka.db`.
 rm -f rezka.db rezka.files rezka.db.sig rezka.files.sig
