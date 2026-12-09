@@ -70,6 +70,42 @@ Tarball тега не публикуется, а хеш git-клона зави�
 `rezka-$pkgver-x86_64.tar.gz` действительно публикуется в GitHub Releases.
 До этого единственный канал — сборка из исходников.
 
+## Репозиторий и подпись (FR-141/142)
+
+Пакеты и база публикуются в GitHub Release с тегом `pacman-repo`:
+
+```ini
+[rezka]
+SigLevel = Required DatabaseOptional
+Server = https://github.com/ModernByte/rezka/releases/download/pacman-repo
+```
+
+Импорт ключа подписи:
+
+```bash
+sudo pacman-key --add packaging/arch/keys/rezka-signing-key.asc
+sudo pacman-key --lsign-key 2D4B9C5D1599D299D22BA268B50D16A37103A4D4
+```
+
+Отпечаток: `2D4B9C5D1599D299D22BA268B50D16A37103A4D4` (ed25519, подпись, до
+2031-12-08). Приватный ключ живёт только в GitHub Actions secret
+`PACMAN_GPG_KEY` (без пароля: это CI-ключ; защита — доступ к секретам).
+
+Собрать репозиторий локально (например, после `makepkg`):
+
+```bash
+PACMAN_GPG_KEY_ID=2D4B9C5D1599D299D22BA268B50D16A37103A4D4 \
+  packaging/arch/publish-repo.sh <каталог-с-пакетами> <каталог-репозитория>
+```
+
+Скрипт подписывает каждый пакет, обновляет `rezka.db` (`repo-add --sign`),
+делает копии базы вместо симлинков и печатает `removed: <файл>` для
+выброшенных версий (хранятся последние 5).
+
+Публикация — workflow
+[`.github/workflows/package.yml`](../../.github/workflows/package.yml)
+(тег `v*` или ручной запуск).
+
 ## Проверки (FR-148)
 
 ```bash

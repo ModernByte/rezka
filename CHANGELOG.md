@@ -3,6 +3,31 @@
 Формат основан на [Keep a Changelog](https://keepachangelog.com/ru/1.1.0/).
 Версионирование — [SemVer](https://semver.org/lang/ru/).
 
+## [0.36.0] - 2026-12-09
+
+### Added
+
+- **Подписанный pacman-репозиторий (FR-141/142/143).** Пакеты и база
+  подписываются ключом проекта
+  (`2D4B9C5D1599D299D22BA268B50D16A37103A4D4`, ed25519) и публикуются в
+  GitHub Release `pacman-repo`; хранятся последние 5 версий.
+  Подключение: `Server = …/releases/download/pacman-repo` с
+  `SigLevel = Required DatabaseOptional`.
+- `packaging/arch/publish-repo.sh`: подпись каждого пакета,
+  `repo-add --sign`, копии базы вместо симлинков, обрезка версий.
+- Workflow [`.github/workflows/package.yml`](.github/workflows/package.yml):
+  сборка в чистом Arch, `namcap`, smoke-install, проверка `pkgver == тег`,
+  подпись и публикация (тег `v*` или ручной запуск).
+- Публичный ключ — `packaging/arch/keys/rezka-signing-key.asc`.
+
+### Docs
+
+- SPEC 013: раскладка репозитория (плоская для GitHub Releases),
+  ключ и его ротация, CI-конвейер, критерии приёмки.
+- README: установка из репозитория (импорт ключа, `pacman.conf`, обновление,
+  удаление); `packaging/arch/README.md`: ключ и сборка репозитория вручную;
+  план дистрибуции: FR-141/142/143 закрыты, кроме замера хостинга.
+
 ## [0.35.1] - 2026-12-09
 
 ### Fixed

@@ -43,7 +43,35 @@
 
 ## Установка
 
-### Arch Linux / CachyOS — пакет
+### Arch Linux / CachyOS — пакет из репозитория
+
+Импортируйте ключ подписи и добавьте репозиторий (один раз):
+
+```bash
+curl -fsSLO https://github.com/ModernByte/rezka/releases/download/pacman-repo/rezka-signing-key.asc
+sudo pacman-key --add rezka-signing-key.asc
+sudo pacman-key --lsign-key 2D4B9C5D1599D299D22BA268B50D16A37103A4D4
+```
+
+```ini
+# /etc/pacman.conf
+[rezka]
+SigLevel = Required DatabaseOptional
+Server = https://github.com/ModernByte/rezka/releases/download/pacman-repo
+```
+
+```bash
+sudo pacman -Sy rezka        # установка
+sudo pacman -Syu             # обновление
+sudo pacman -R rezka         # удаление (конфиг и данные остаются)
+```
+
+Публичный ключ лежит и в репозитории:
+[`packaging/arch/keys/rezka-signing-key.asc`](packaging/arch/keys/rezka-signing-key.asc).
+`siglevel = Optional TrustAll` использовать нельзя — он позволяет подменить
+пакет.
+
+### Arch Linux / CachyOS — сборка из тега
 
 ```bash
 git clone https://github.com/ModernByte/rezka.git

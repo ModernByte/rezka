@@ -73,28 +73,37 @@ AUR остаётся желаемым каналом, но по состояни
 
 ### FR-141 — Подпись
 
-- [ ] Отдельный GPG-ключ проекта (не личный ключ разработчика).
-- [ ] Публичный ключ и отпечаток — в инструкции и в репозитории.
-- [ ] `repo-add --sign`; подпись каждого `.pkg.tar.zst`.
-- [ ] Приватный ключ — только в CI-секрете, не в репозитории.
-- [ ] Инструкция использует `SigLevel = Required DatabaseOptional`;
+- [x] Отдельный GPG-ключ проекта (ed25519, только подпись, 2031) — не личный
+      ключ разработчика.
+- [x] Публичный ключ и отпечаток — в репозитории
+      (`packaging/arch/keys/`) и в SPEC 013.
+- [x] `repo-add --sign` и подпись каждого `.pkg.tar.zst`
+      (`packaging/arch/publish-repo.sh`).
+- [x] Приватный ключ — только в CI-секрете `PACMAN_GPG_KEY`.
+- [x] Инструкция использует `SigLevel = Required DatabaseOptional`;
       `TrustAll` запрещён.
 
 ### FR-142 — Собственный pacman-репозиторий
 
-- [ ] Тег `pacman-repo` (или R2) с раскладкой из SPEC 013.
-- [ ] `rezka.db`/`rezka.files` — копии `*.tar.gz`, не симлинки.
-- [ ] Хранить последние 5 версий, старые удалять вручную/скриптом.
-- [ ] Проверить `pacman -Sy rezka` и `pacman -Syu` на чистой системе.
+- [x] Тег `pacman-repo` с плоской раскладкой (SPEC 013: ассеты GitHub не
+      поддерживают `/`); `x86_64/` — при переезде на R2.
+- [x] `rezka.db`/`rezka.files` — копии `*.tar.gz` (+ копии `.sig`).
+- [x] Хранятся последние 5 версий: `publish-repo.sh` обрезает, workflow
+      удаляет ассеты.
+- [x] `pacman -S rezka` и `pacman -Syu` (0.35.0 → 0.35.1) на чистом
+      контейнере с `SigLevel = Required DatabaseOptional`.
 - [ ] Замерить размер и скорость; при лимитах GitHub переехать на R2.
 
 ### FR-143 — CI
 
-- [ ] Workflow по тегу `v*` и `workflow_dispatch`.
-- [ ] Сборка в чистом chroot, `namcap`, smoke-install.
-- [ ] Проверка `pkgver` = версия workspace.
-- [ ] Публикация только на теге; PR-сборки ничего не публикуют.
-- [ ] Артефакты и логи сохраняются 30 дней.
+- [x] Workflow `.github/workflows/package.yml` по тегу `v*` и
+      `workflow_dispatch`.
+- [x] Сборка в чистом `archlinux:latest`, `namcap`, smoke-install
+      (`rezka --version`, `rezka doctor`).
+- [x] Проверка `pkgver` = версия workspace (job `packaging` в CI) и
+      `pkgver` = версия тега (в workflow).
+- [x] Публикация только на теге/вручную; PR-сборки ничего не публикуют.
+- [x] Артефакты и логи сохраняются 30 дней.
 
 ### FR-144 — AUR через доверенного мейнтейнера
 
