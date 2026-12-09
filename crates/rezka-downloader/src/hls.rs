@@ -328,7 +328,8 @@ impl Fetcher<'_> {
 
     /// Открывает поток сегмента с ограничением ожидания заголовков.
     async fn open_segment(&self, url: &Url) -> Result<HttpStream, DownloadError> {
-        match tokio::time::timeout(self.start_timeout, self.client.get_stream(url, None, None)).await
+        match tokio::time::timeout(self.start_timeout, self.client.get_stream(url, None, None))
+            .await
         {
             Ok(Ok(stream)) => Ok(stream),
             Ok(Err(err)) => Err(DownloadError::from(err)),
