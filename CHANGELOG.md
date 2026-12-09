@@ -3,6 +3,15 @@
 Формат основан на [Keep a Changelog](https://keepachangelog.com/ru/1.1.0/).
 Версионирование — [SemVer](https://semver.org/lang/ru/).
 
+## [0.36.5] - 2026-12-09
+
+### Fixed
+
+- `publish-repo.sh`: `repo-add --sign` в CI упирался в pinentry
+  («Inappropriate ioctl for device»). База подписывается сама, через
+  `gpg --pinentry-mode loopback --passphrase ''` (как и пакеты); проверено,
+  что pacman принимает такую подпись при `SigLevel = Required`.
+
 ## [0.36.4] - 2026-12-09
 
 ### Fixed
