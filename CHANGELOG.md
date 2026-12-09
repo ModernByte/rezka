@@ -3,6 +3,15 @@
 Формат основан на [Keep a Changelog](https://keepachangelog.com/ru/1.1.0/).
 Версионирование — [SemVer](https://semver.org/lang/ru/).
 
+## [0.36.9] - 2026-12-09
+
+### Fixed
+
+- Автопубликация: job `sign + publish` пропускался при вызове из `Release`.
+  В reusable-вызове `github.event_name`/`github.ref` относятся к вызывающему
+  (`push` в `main`), поэтому условие по событию не срабатывало. Условие
+  убрано: workflow и так запускается только по тегу, вручную или из релиза.
+
 ## [0.36.8] - 2026-12-09
 
 ### Changed
