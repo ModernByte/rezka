@@ -3,6 +3,14 @@
 Формат основан на [Keep a Changelog](https://keepachangelog.com/ru/1.1.0/).
 Версионирование — [SemVer](https://semver.org/lang/ru/).
 
+## [0.36.1] - 2026-12-09
+
+### Fixed
+
+- Workflow `package.yml`: в job `publish` не хватало `git` — `gh` без него
+  падает («unable to find git executable in PATH»), из-за чего первая
+  публикация `pacman-repo` не состоялась.
+
 ## [0.36.0] - 2026-12-09
 
 ### Added
