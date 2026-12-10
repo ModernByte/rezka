@@ -290,6 +290,17 @@ impl Store {
         }
     }
 
+    /// Удаляет задачу и её артефакты. Возвращает `true`, если задача была.
+    ///
+    /// События остаются в append-only логе как аудит; `list` их не показывает.
+    pub fn delete_job(&self, id: &JobId) -> Result<bool, StoreError> {
+        let tx = self.conn.unchecked_transaction()?;
+        tx.execute("DELETE FROM artifacts WHERE job_id = ?1", [id.as_str()])?;
+        let removed = tx.execute("DELETE FROM jobs WHERE id = ?1", [id.as_str()])?;
+        tx.commit()?;
+        Ok(removed > 0)
+    }
+
     // ---- Recovery ----
 
     /// Восстанавливает состояние после рестарта.
@@ -660,6 +671,25 @@ mod tests {
         assert_eq!(store.last_assigned_seq().unwrap(), 1);
         // повторный snapshot не откатывается назад
         assert_eq!(store.create_snapshot().unwrap(), 1);
+    }
+
+    #[test]
+    fn delete_job_removes_job_and_artifacts() {
+        let store = Store::open_in_memory().unwrap();
+        let job = downloading_job();
+        store.save_job(&job).unwrap();
+        assert!(store.delete_job(&JobId::new("j1")).unwrap());
+        assert!(store.get_job(&JobId::new("j1")).unwrap().is_none());
+        let artifacts: i64 = store
+            .conn
+            .query_row(
+                "SELECT COUNT(*) FROM artifacts WHERE job_id = 'j1'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(artifacts, 0);
+        assert!(!store.delete_job(&JobId::new("j1")).unwrap());
     }
 
     #[test]

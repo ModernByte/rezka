@@ -6,13 +6,14 @@ use ratatui::Frame;
 use ratatui::layout::{Alignment, Constraint, Layout, Rect};
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span, Text};
-use ratatui::widgets::{Block, Clear, Gauge, List, ListItem, ListState, Paragraph, Wrap};
+use ratatui::widgets::{Block, Clear, List, ListItem, ListState, Paragraph, Wrap};
 use ratatui_image::StatefulImage;
 use serde_json::Value;
 
 use crate::theme;
 use crate::{
-    App, Combo, Focus, LayoutMode, Screen, SidebarItem, TitleBlock, subtitle_choice_label,
+    App, Combo, Focus, LayoutMode, PendingRemove, Screen, SidebarItem, TitleBlock,
+    subtitle_choice_label,
 };
 
 /// Рисует текущий экран.
@@ -36,6 +37,9 @@ pub fn draw(frame: &mut Frame<'_>, app: &mut App) {
 
     if app.help {
         draw_help(frame, area);
+    }
+    if app.pending_remove.is_some() {
+        draw_remove_confirm(frame, area, app);
     }
 }
 
@@ -727,124 +731,156 @@ fn draw_card(frame: &mut Frame<'_>, area: Rect, app: &mut App) {
 
 fn draw_options(frame: &mut Frame<'_>, area: Rect, app: &mut App) {
     let series = app.is_series();
-    let [
-        quality_area,
-        voice_area,
-        _filler,
-        range_area,
-        subs_area,
-        button_area,
-    ] = split_options(area, series);
+    let rects = Layout::vertical(options_constraints(series)).split(area);
+    let mut index = 0usize;
+    let quality_area = rects[index];
+    index += 2;
+    let voice_area = rects[index];
+    index += 2;
+    let range_area = if series {
+        let area = rects[index];
+        index += 2;
+        Some(area)
+    } else {
+        None
+    };
+    let subs_area = rects[index];
+    index += 2;
+    let button_area = rects[index];
 
     draw_qualities(frame, quality_area, app);
     draw_voices(frame, voice_area, app);
-    if series && range_area.height >= 3 {
+    if let Some(range_area) = range_area {
         draw_range(frame, range_area, app);
     }
     draw_subtitles(frame, subs_area, app);
     draw_add_button(frame, button_area, app);
 }
 
-/// Желаемая высота блока опций: три комбобокса по 3 строки, диапазон (4) и
-/// кнопка (3).
+/// Желаемая высота блока опций: компактная колонка с зазорами в одну строку.
 fn options_desired_height(series: bool) -> u16 {
-    if series { 16 } else { 12 }
+    if series { 20 } else { 15 }
 }
 
-/// Делит колонку опций. Комбобоксы занимают по три строки, лишняя высота
-/// уходит в промежуток между выбором и кнопкой, чтобы кнопка была внизу.
-fn split_options(area: Rect, series: bool) -> [Rect; 6] {
-    // Приоритет при нехватке места: качество и озвучка, затем кнопка, затем
-    // субтитры и диапазон.
-    let quality_h = 3u16.min(area.height);
-    let voice_h = 3u16.min(area.height.saturating_sub(quality_h));
-    let button_h = 3u16.min(area.height.saturating_sub(quality_h + voice_h));
-    let subs_h = 3u16.min(area.height.saturating_sub(quality_h + voice_h + button_h));
-    let range_h = if series {
-        4u16.min(
-            area.height
-                .saturating_sub(quality_h + voice_h + button_h + subs_h),
-        )
-    } else {
-        0
-    };
-    let filler_h = area
-        .height
-        .saturating_sub(quality_h + voice_h + button_h + subs_h + range_h);
-
-    Layout::vertical([
-        Constraint::Length(quality_h),
-        Constraint::Length(voice_h),
-        Constraint::Length(filler_h),
-        Constraint::Length(range_h),
-        Constraint::Length(subs_h),
-        Constraint::Length(button_h),
-    ])
-    .areas(area)
+/// Ограничения компактной колонки: 3 строки на комбобокс, 1 — зазор,
+/// 4 — диапазон серий, 3 — кнопка. Никаких «растяжек» между блоками.
+fn options_constraints(series: bool) -> Vec<Constraint> {
+    let mut constraints = vec![
+        Constraint::Length(3),
+        Constraint::Length(1),
+        Constraint::Length(3),
+        Constraint::Length(1),
+    ];
+    if series {
+        constraints.push(Constraint::Length(4));
+        constraints.push(Constraint::Length(1));
+    }
+    constraints.extend([
+        Constraint::Length(3),
+        Constraint::Length(1),
+        Constraint::Length(3),
+    ]);
+    constraints
 }
 
-/// Панель диапазона серий: два «комбобокса» — начало и конец (или «до конца»).
+/// Панель диапазона серий: «с · сезон > серия» и «до · конец/серия».
 fn draw_range(frame: &mut Frame<'_>, area: Rect, app: &mut App) {
-    let from_focused = app.focus == Focus::Content && app.title_block == TitleBlock::From;
-    let to_focused = app.focus == Focus::Content && app.title_block == TitleBlock::To;
-    let block = theme::panel_focused(" Диапазон серий · Enter ", from_focused || to_focused);
+    let content_focus = app.focus == Focus::Content;
+    let from_season_focused = content_focus && app.title_block == TitleBlock::FromSeason;
+    let from_episode_focused = content_focus && app.title_block == TitleBlock::FromEpisode;
+    let to_focused = content_focus && app.title_block == TitleBlock::To;
+    let block = theme::panel_focused(
+        " Загрузить сериал ",
+        from_season_focused || from_episode_focused || to_focused,
+    );
     let inner = block.inner(area);
     frame.render_widget(block, area);
+    if inner.height == 0 {
+        return;
+    }
 
-    let total = app.episodes.len();
-    let start = format!("  с  {}  \u{25be}", app.episode_label(app.range_from));
-    let start_count = format!(
-        "{} из {total} ",
-        app.range_from.min(total.saturating_sub(1)) + 1
+    let season_pos = app.start_season_pos();
+    let episode_pos = app.start_episode_pos();
+    let season = app.season_label(season_pos);
+    let episode = app.season_episode_label(season_pos, episode_pos);
+    let to_label = if app.range_to >= app.episodes.len() {
+        "конца сериала".to_string()
+    } else {
+        app.episode_label(app.range_to)
+    };
+
+    // Строка «с [Сезон N] > [Серия M]».
+    let row1 = Rect {
+        x: inner.x,
+        y: inner.y,
+        width: inner.width,
+        height: 1,
+    };
+    let [from_prefix, season_area, arrow_area, episode_area] = Layout::horizontal([
+        Constraint::Length(3),
+        Constraint::Min(8),
+        Constraint::Length(3),
+        Constraint::Min(8),
+    ])
+    .areas(row1);
+    frame.render_widget(
+        Paragraph::new(Line::from(Span::styled(
+            " с ",
+            Style::default().fg(theme::MUTED),
+        ))),
+        from_prefix,
     );
-    let end = if app.range_to >= total {
-        "  по  до конца  \u{25be}".to_string()
-    } else {
-        format!("  по  {}  \u{25be}", app.episode_label(app.range_to))
-    };
-    let end_count = if app.range_to >= total {
-        format!("все {total} ")
-    } else {
-        format!("{} из {total} ", app.range_to + 1)
-    };
-    let rows = [
-        (from_focused, start, start_count),
-        (to_focused, end, end_count),
-    ];
-    for (index, (focused, label, count)) in rows.iter().enumerate() {
-        if index as u16 >= inner.height {
-            break;
-        }
-        let row = Rect {
+    draw_combo_field(frame, season_area, &season, from_season_focused);
+    frame.render_widget(
+        Paragraph::new(Line::from(Span::styled(
+            " > ",
+            Style::default().fg(theme::DIM),
+        ))),
+        arrow_area,
+    );
+    draw_combo_field(frame, episode_area, &episode, from_episode_focused);
+    app.hits.from_season = Some(season_area);
+    app.hits.from_episode = Some(episode_area);
+
+    // Строка «до [конца сериала]».
+    if inner.height >= 2 {
+        let row2 = Rect {
             x: inner.x,
-            y: inner.y + index as u16,
+            y: inner.y + 1,
             width: inner.width,
             height: 1,
         };
-        app.hits.range.push(row);
-        let style = if *focused {
-            Style::default().bg(theme::ACCENT_TINT)
-        } else {
-            Style::default()
-        };
-        let [left, right] =
-            Layout::horizontal([Constraint::Min(10), Constraint::Length(10)]).areas(row);
+        let [to_prefix, to_area] =
+            Layout::horizontal([Constraint::Length(3), Constraint::Min(10)]).areas(row2);
         frame.render_widget(
             Paragraph::new(Line::from(Span::styled(
-                label.clone(),
-                style.fg(if *focused { theme::ACCENT } else { theme::TEXT }),
+                " до ",
+                Style::default().fg(theme::MUTED),
             ))),
-            left,
+            to_prefix,
         );
-        frame.render_widget(
-            Paragraph::new(Line::from(Span::styled(
-                count.clone(),
-                style.fg(theme::MUTED),
-            )))
-            .alignment(Alignment::Right),
-            right,
-        );
+        draw_combo_field(frame, to_area, &to_label, to_focused);
+        app.hits.to = Some(to_area);
     }
+}
+
+/// Отрисовывает значение комбобокса как поле с треугольником.
+fn draw_combo_field(frame: &mut Frame<'_>, area: Rect, value: &str, focused: bool) {
+    if area.width == 0 || area.height == 0 {
+        return;
+    }
+    let style = if focused {
+        Style::default().bg(theme::ACCENT_TINT).fg(theme::ACCENT)
+    } else {
+        Style::default().bg(theme::SELECT_BG).fg(theme::TEXT)
+    };
+    frame.render_widget(
+        Paragraph::new(Line::from(vec![
+            Span::styled(format!(" {value} "), style),
+            Span::styled("\u{25be} ", style.fg(theme::MUTED)),
+        ])),
+        area,
+    );
 }
 
 /// Смещение списка, при котором выбранная строка остаётся видимой.
@@ -1063,8 +1099,15 @@ fn draw_combo(frame: &mut Frame<'_>, area: Rect, app: &mut App) {
         Combo::Quality => format!(" Качество · {} ", items.len()),
         Combo::Voice => format!(" Озвучка · {} ", items.len()),
         Combo::Subtitles => " Субтитры ".to_string(),
-        Combo::RangeFrom => format!(" Начало · всего {} ", app.episodes.len()),
-        Combo::RangeTo => format!(" Конец · всего {} ", app.episodes.len()),
+        Combo::FromSeason => format!(" Сезон · всего {} ", app.season_groups.len()),
+        Combo::FromEpisode => format!(
+            " Серия · всего {} ",
+            app.season_groups
+                .get(app.start_season_pos())
+                .map(|(_, episodes)| episodes.len())
+                .unwrap_or(0)
+        ),
+        Combo::To => " Конец диапазона ".to_string(),
     };
     let rows = items.len();
     let height = (rows as u16 + 2).min(area.height.saturating_sub(2)).max(3);
@@ -1074,8 +1117,9 @@ fn draw_combo(frame: &mut Frame<'_>, area: Rect, app: &mut App) {
         Combo::Quality => app.hits.quality.first(),
         Combo::Voice => app.hits.voices.first(),
         Combo::Subtitles => app.hits.subtitles.first(),
-        Combo::RangeFrom => app.hits.range.first(),
-        Combo::RangeTo => app.hits.range.get(1),
+        Combo::FromSeason => app.hits.from_season.as_ref(),
+        Combo::FromEpisode => app.hits.from_episode.as_ref(),
+        Combo::To => app.hits.to.as_ref(),
     }
     .copied();
     let popup = match anchor {
@@ -1117,17 +1161,20 @@ fn draw_combo(frame: &mut Frame<'_>, area: Rect, app: &mut App) {
 
     let visible = inner.height as usize;
     let offset = list_offset(state.selected, rows, visible);
+    app.hits.combo_offset = offset;
     for (slot, index) in (offset..rows).take(visible).enumerate() {
         let (label, right) = &items[index];
         let selected = index == state.selected;
+        let row = Rect {
+            x: inner.x,
+            y: inner.y + slot as u16,
+            width: inner.width,
+            height: 1,
+        };
+        app.hits.combo_rows.push(row);
         draw_choice_row(
             frame,
-            Rect {
-                x: inner.x,
-                y: inner.y + slot as u16,
-                width: inner.width,
-                height: 1,
-            },
+            row,
             selected,
             false,
             theme::radio(selected),
@@ -1145,15 +1192,26 @@ fn combo_items(app: &App, combo: Combo) -> Vec<(String, Option<String>)> {
         Combo::Subtitles => (0..4)
             .map(|index| (subtitle_choice_label(index).to_string(), None))
             .collect(),
-        Combo::RangeFrom => (0..app.episodes.len())
-            .map(|index| (app.episode_label(index), None))
+        Combo::FromSeason => (0..app.season_groups.len())
+            .map(|index| (app.season_label(index), None))
             .collect(),
-        Combo::RangeTo => (0..app.episodes.len() + 1)
+        Combo::FromEpisode => {
+            let season_pos = app.start_season_pos();
+            let len = app
+                .season_groups
+                .get(season_pos)
+                .map(|(_, episodes)| episodes.len())
+                .unwrap_or(0);
+            (0..len)
+                .map(|index| (app.season_episode_label(season_pos, index), None))
+                .collect()
+        }
+        Combo::To => (0..app.episodes.len().saturating_sub(app.range_from) + 1)
             .map(|index| {
-                let label = if index == app.episodes.len() {
-                    "до конца".to_string()
+                let label = if index == 0 {
+                    "конца сериала".to_string()
                 } else {
-                    app.episode_label(index)
+                    app.episode_label(app.range_from + index - 1)
                 };
                 (label, None)
             })
@@ -1225,11 +1283,12 @@ fn draw_queue_panel(frame: &mut Frame<'_>, area: Rect, app: &mut App) {
     let block = theme::panel(format!(" Очередь загрузок ({}) ", app.jobs.len()));
     let inner = block.inner(area);
     frame.render_widget(block, area);
+    app.hits.queue_offset = 0;
 
     if app.jobs.is_empty() {
         frame.render_widget(
             Paragraph::new(Line::from(Span::styled(
-                "очередь пуста",
+                "очередь пуста — добавьте тайтл из карточки",
                 Style::default().fg(theme::MUTED),
             ))),
             inner,
@@ -1237,16 +1296,30 @@ fn draw_queue_panel(frame: &mut Frame<'_>, area: Rect, app: &mut App) {
         return;
     }
 
-    let rows = app.jobs.len() as u16;
-    let row_h = (inner.height / rows.max(1)).max(2);
-    for index in 0..app.jobs.len() {
-        let y = inner.y + index as u16 * row_h;
-        if y + 1 >= inner.y + inner.height {
+    let heights: Vec<u16> = (0..app.jobs.len())
+        .map(|index| queue_entry_height(app, index))
+        .collect();
+    let selected = app.job_selected.min(app.jobs.len() - 1);
+    let mut offset = 0usize;
+    while offset < selected {
+        let used: u16 = heights[offset..=selected].iter().sum();
+        if used <= inner.height {
             break;
         }
-        let selected = index == app.job_selected;
+        offset += 1;
+    }
+    app.hits.queue_offset = offset;
+
+    let bottom = inner.y + inner.height;
+    let mut y = inner.y;
+    let mut index = offset;
+    while index < app.jobs.len() && y < bottom {
+        let height = heights[index].min(bottom.saturating_sub(y));
+        if height == 0 {
+            break;
+        }
         let job = app.jobs[index].clone();
-        let height = row_h.min(inner.y + inner.height - y);
+        let is_selected = index == app.job_selected;
         app.hits.queue.push(Rect {
             x: inner.x,
             y,
@@ -1259,19 +1332,95 @@ fn draw_queue_panel(frame: &mut Frame<'_>, area: Rect, app: &mut App) {
                 x: inner.x,
                 y,
                 width: inner.width,
-                height,
+                height: height.min(2),
             },
             &job,
-            selected,
+            is_selected,
         );
+
+        let id = job["id"].as_str().unwrap_or("");
+        if app.expanded_job.as_deref() == Some(id) && height > 2 {
+            let files = queue_files(app, id);
+            let mut file_y = y + 2;
+            if files.is_empty() {
+                frame.render_widget(
+                    Paragraph::new(Line::from(Span::styled(
+                        "   загружаем список серий…",
+                        Style::default().fg(theme::MUTED),
+                    ))),
+                    Rect {
+                        x: inner.x,
+                        y: file_y,
+                        width: inner.width,
+                        height: 1,
+                    },
+                );
+            } else {
+                for file in &files {
+                    if file_y >= bottom {
+                        break;
+                    }
+                    draw_queue_file(
+                        frame,
+                        Rect {
+                            x: inner.x,
+                            y: file_y,
+                            width: inner.width,
+                            height: 1,
+                        },
+                        file,
+                    );
+                    file_y += 1;
+                }
+            }
+        }
+
+        y = y.saturating_add(height);
+        index += 1;
     }
 }
 
+/// Высота записи очереди: две строки + серии (если раскрыто) + зазор.
+fn queue_entry_height(app: &App, index: usize) -> u16 {
+    let job = &app.jobs[index];
+    let id = job["id"].as_str().unwrap_or("");
+    let mut height = 2u16;
+    if app.expanded_job.as_deref() == Some(id) {
+        let files = queue_files(app, id).len() as u16;
+        height += files.max(1);
+    }
+    height + 1
+}
+
+/// Видео-файлы из деталей раскрытой задачи.
+fn queue_files(app: &App, id: &str) -> Vec<Value> {
+    app.job_details
+        .get(id)
+        .and_then(|detail| detail["files"].as_array())
+        .map(|files| {
+            files
+                .iter()
+                .filter(|file| file["kind"].as_str() != Some("subtitle"))
+                .cloned()
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// Запись задачи: название/статус/скорость и общий прогресс-бар.
 fn draw_queue_row(frame: &mut Frame<'_>, area: Rect, job: &Value, selected: bool) {
     let status = job["status"].as_str().unwrap_or("?");
     let (icon, color) = status_icon(status);
     let title = job["title"].as_str().unwrap_or("?");
-    let fraction = job["progress"].as_f64().unwrap_or(0.0);
+    let fraction = job["progress"].as_f64().unwrap_or(0.0).clamp(0.0, 1.0);
+    let downloaded = job["downloaded_bytes"].as_u64().unwrap_or(0);
+    let exact_total = job["total_bytes"].as_u64();
+    let total = exact_total.or_else(|| job["estimated_total_bytes"].as_u64());
+    let approx = exact_total.is_none() && total.is_some();
+    let speed = job["speed_bps"].as_u64();
+    let eta = job["eta_seconds"].as_u64();
+    let files_total = job["files_total"].as_u64().unwrap_or(0);
+    let files_done = job["files_done"].as_u64().unwrap_or(0);
 
     let prefix = if selected { "▌" } else { " " };
     let row_bg = if selected {
@@ -1280,7 +1429,7 @@ fn draw_queue_row(frame: &mut Frame<'_>, area: Rect, job: &Value, selected: bool
         Style::default()
     };
 
-    let title_line = Line::from(vec![
+    let mut spans = vec![
         Span::styled(prefix, Style::default().fg(theme::ACCENT)),
         Span::styled(format!(" {icon} "), Style::default().fg(color)),
         Span::styled(
@@ -1293,9 +1442,29 @@ fn draw_queue_row(frame: &mut Frame<'_>, area: Rect, job: &Value, selected: bool
             format!("  ·  {}", status_label(status)),
             Style::default().fg(color),
         ),
-    ]);
+    ];
+    if files_total > 1 {
+        spans.push(Span::styled(
+            format!("  ·  серии {files_done}/{files_total}"),
+            Style::default().fg(theme::MUTED),
+        ));
+    }
+    if status == "downloading" {
+        if let Some(speed) = speed.filter(|speed| *speed > 0) {
+            spans.push(Span::styled(
+                format!("  ·  {}/с", format_bytes(speed)),
+                Style::default().fg(theme::TEAL),
+            ));
+        }
+        if let Some(eta) = eta {
+            spans.push(Span::styled(
+                format!("  ·  осталось {}", format_eta(eta)),
+                Style::default().fg(theme::MUTED),
+            ));
+        }
+    }
     frame.render_widget(
-        Paragraph::new(title_line).style(row_bg),
+        Paragraph::new(Line::from(spans)).style(row_bg),
         Rect {
             x: area.x,
             y: area.y,
@@ -1304,30 +1473,114 @@ fn draw_queue_row(frame: &mut Frame<'_>, area: Rect, job: &Value, selected: bool
         },
     );
 
-    if area.height >= 2 {
-        let bar_width = area.width.saturating_sub(16);
-        let [bar_area, pct_area] =
-            Layout::horizontal([Constraint::Length(bar_width), Constraint::Min(6)]).areas(Rect {
-                x: area.x,
-                y: area.y + 1,
-                width: area.width,
-                height: 1,
-            });
-        frame.render_widget(
-            Gauge::default()
-                .ratio(fraction.clamp(0.0, 1.0))
-                .gauge_style(Style::default().fg(color).bg(theme::TRACK))
-                .label(""),
-            bar_area,
-        );
-        frame.render_widget(
-            Paragraph::new(Line::from(Span::styled(
-                format!("{:>3.0}%", fraction * 100.0),
-                Style::default().fg(theme::MUTED),
-            ))),
-            pct_area,
-        );
+    if area.height < 2 {
+        return;
     }
+    let info = match total.filter(|total| *total > 0) {
+        Some(total) => format!(
+            "{:>3.0}%  {} / {}{}",
+            fraction * 100.0,
+            format_bytes(downloaded),
+            if approx { "≈" } else { "" },
+            format_bytes(total)
+        ),
+        None => format!("{:>3.0}%  {}", fraction * 100.0, format_bytes(downloaded)),
+    };
+    let info_width = 34u16.min(area.width.saturating_sub(10));
+    let [bar_area, info_area] =
+        Layout::horizontal([Constraint::Min(10), Constraint::Length(info_width)]).areas(Rect {
+            x: area.x,
+            y: area.y + 1,
+            width: area.width,
+            height: 1,
+        });
+    draw_bar(frame, bar_area, fraction, color, false);
+    frame.render_widget(
+        Paragraph::new(Line::from(Span::styled(
+            info,
+            Style::default().fg(theme::MUTED),
+        )))
+        .alignment(Alignment::Right),
+        info_area,
+    );
+}
+
+/// Строка серии: `S01E02  [бар]  42%  1.2 / 2.8 ГБ`.
+fn draw_queue_file(frame: &mut Frame<'_>, area: Rect, file: &Value) {
+    let status = file["status"].as_str().unwrap_or("?");
+    let (icon, color) = status_icon(status);
+    let label = match (file["season"].as_u64(), file["episode"].as_u64()) {
+        (Some(season), Some(episode)) => format!("S{season:02}E{episode:02}"),
+        _ => "Видео".to_string(),
+    };
+    let downloaded = file["downloaded_bytes"].as_u64().unwrap_or(0);
+    let size = file["size_bytes"].as_u64();
+    let fraction = size
+        .filter(|size| *size > 0)
+        .map(|size| (downloaded as f64 / size as f64).clamp(0.0, 1.0))
+        .unwrap_or(0.0);
+    let info = match size {
+        Some(size) => format!(
+            "{:>3.0}%  {} / {}",
+            fraction * 100.0,
+            format_bytes(downloaded),
+            format_bytes(size)
+        ),
+        None => format!("{:>3.0}%  {}", fraction * 100.0, format_bytes(downloaded)),
+    };
+
+    let info_width = 34u16.min(area.width.saturating_sub(20));
+    let label_width = 20u16.min(area.width.saturating_sub(info_width + 10));
+    let [label_area, bar_area, info_area] = Layout::horizontal([
+        Constraint::Length(label_width),
+        Constraint::Min(6),
+        Constraint::Length(info_width),
+    ])
+    .areas(area);
+    frame.render_widget(
+        Paragraph::new(Line::from(vec![
+            Span::styled(format!("   {icon} "), Style::default().fg(color)),
+            Span::styled(format!("{label} "), Style::default().fg(theme::TEXT)),
+        ])),
+        label_area,
+    );
+    draw_bar(frame, bar_area, fraction, color, false);
+    frame.render_widget(
+        Paragraph::new(Line::from(Span::styled(
+            info,
+            Style::default().fg(theme::MUTED),
+        )))
+        .alignment(Alignment::Right),
+        info_area,
+    );
+}
+
+/// Простой прогресс-бар из блоков: предсказуемо на любом терминале.
+fn draw_bar(
+    frame: &mut Frame<'_>,
+    area: Rect,
+    ratio: f64,
+    color: ratatui::style::Color,
+    selected: bool,
+) {
+    if area.width == 0 || area.height == 0 {
+        return;
+    }
+    let width = area.width as usize;
+    let filled = ((ratio.clamp(0.0, 1.0) * width as f64).round() as usize).min(width);
+    let line = Line::from(vec![
+        Span::styled("█".repeat(filled), Style::default().fg(color)),
+        Span::styled(
+            "░".repeat(width - filled),
+            Style::default().fg(theme::TRACK),
+        ),
+    ]);
+    let style = if selected {
+        Style::default().bg(theme::SELECT_BG)
+    } else {
+        Style::default()
+    };
+    frame.render_widget(Paragraph::new(line).style(style), area);
 }
 
 fn status_icon(status: &str) -> (&'static str, ratatui::style::Color) {
@@ -1395,6 +1648,16 @@ fn draw_footer(frame: &mut Frame<'_>, area: Rect, app: &App, mode: LayoutMode) {
             format!(" {status}"),
             Style::default().fg(theme::MUTED),
         ))
+    } else if mode == LayoutMode::Full && app.screen == Screen::Queue {
+        key_hints(&[
+            ("↑↓", "Задача"),
+            ("Enter", "Серии"),
+            ("d", "Удалить"),
+            ("D", "Без файлов"),
+            ("X", "Очистить"),
+            ("Space", "Пауза"),
+            ("?", "Помощь"),
+        ])
     } else if mode == LayoutMode::Full {
         key_hints(&[
             ("↑↓", "Навигация"),
@@ -1431,6 +1694,64 @@ fn key_hints(hints: &[(&str, &str)]) -> Line<'static> {
     Line::from(spans)
 }
 
+/// Подтверждение опасного удаления.
+fn draw_remove_confirm(frame: &mut Frame<'_>, area: Rect, app: &App) {
+    let popup = centered(area, 54, 24);
+    frame.render_widget(Clear, popup);
+    let block = theme::panel_focused(" Удаление ", true);
+    let inner = block.inner(popup);
+    frame.render_widget(block, popup);
+
+    let (question, files) = match app.pending_remove.as_ref() {
+        Some(PendingRemove::Job {
+            title,
+            delete_files,
+            ..
+        }) => (format!("Удалить «{title}» из очереди?"), *delete_files),
+        Some(PendingRemove::All { delete_files }) => {
+            ("Очистить всю очередь загрузок?".to_string(), *delete_files)
+        }
+        None => return,
+    };
+    let note = if files {
+        "Файлы на диске (включая .part) будут удалены."
+    } else {
+        "Файлы на диске останутся."
+    };
+    let lines = vec![
+        Line::from(""),
+        Line::from(Span::styled(
+            format!("  {question}"),
+            Style::default()
+                .fg(theme::TEXT)
+                .add_modifier(Modifier::BOLD),
+        )),
+        Line::from(""),
+        Line::from(Span::styled(
+            format!("  {note}"),
+            Style::default().fg(theme::MUTED),
+        )),
+        Line::from(""),
+        Line::from(vec![
+            Span::styled(
+                "  [y]",
+                Style::default()
+                    .fg(theme::ACCENT)
+                    .add_modifier(Modifier::BOLD),
+            ),
+            Span::styled(" Да    ", Style::default().fg(theme::TEXT)),
+            Span::styled(
+                " [n]",
+                Style::default()
+                    .fg(theme::ACCENT)
+                    .add_modifier(Modifier::BOLD),
+            ),
+            Span::styled(" Нет", Style::default().fg(theme::TEXT)),
+        ]),
+    ];
+    frame.render_widget(Paragraph::new(lines).wrap(Wrap { trim: false }), inner);
+}
+
 fn draw_help(frame: &mut Frame<'_>, area: Rect) {
     let popup = centered(area, 60, 60);
     frame.render_widget(Clear, popup);
@@ -1441,6 +1762,9 @@ fn draw_help(frame: &mut Frame<'_>, area: Rect) {
         Line::from("Enter    открыть карточку / скачать"),
         Line::from("j/k ↑↓   перемещение"),
         Line::from("Space    пауза / возобновить"),
+        Line::from("Enter    раскрыть серии в очереди"),
+        Line::from("d / D    удалить (с файлами / без)"),
+        Line::from("X        очистить очередь"),
         Line::from("c        отменить задачу"),
         Line::from("r        повторить"),
         Line::from("+/-      приоритет"),
@@ -1477,13 +1801,29 @@ fn centered(area: Rect, percent_x: u16, percent_y: u16) -> Rect {
 }
 
 fn format_bytes(bytes: u64) -> String {
-    const MB: f64 = 1024.0 * 1024.0;
+    const KB: f64 = 1024.0;
+    const MB: f64 = KB * 1024.0;
     const GB: f64 = MB * 1024.0;
     let value = bytes as f64;
     if value >= GB {
         format!("{:.1} ГБ", value / GB)
-    } else {
+    } else if value >= MB {
         format!("{:.0} МБ", value / MB)
+    } else if value >= KB {
+        format!("{:.0} КБ", value / KB)
+    } else {
+        format!("{bytes} Б")
+    }
+}
+
+/// Оценка времени до завершения: секунды/минуты/часы.
+fn format_eta(seconds: u64) -> String {
+    if seconds < 60 {
+        format!("{seconds} с")
+    } else if seconds < 3600 {
+        format!("{} мин", seconds / 60)
+    } else {
+        format!("{} ч {} мин", seconds / 3600, (seconds % 3600) / 60)
     }
 }
 
@@ -1578,24 +1918,28 @@ mod tests {
     }
 
     #[test]
-    fn options_split_fills_column_without_series() {
-        let areas = split_options(Rect::new(0, 0, 38, 32), false);
+    fn options_column_is_compact_and_top_aligned() {
+        let areas = Layout::vertical(options_constraints(false)).split(Rect::new(0, 0, 38, 32));
         assert_eq!(areas[0].height, 3, "комбобокс качества");
-        assert_eq!(areas[1].height, 3, "комбобокс озвучки");
-        assert_eq!(areas[3].height, 0, "без диапазона");
+        assert_eq!(areas[2].height, 3, "комбобокс озвучки");
         assert_eq!(areas[4].height, 3, "субтитры");
-        assert_eq!(areas[5].height, 3, "кнопка");
-        let total: u16 = areas.iter().map(|area| area.height).sum();
-        assert_eq!(total, 32, "высота опций должна заполнять колонку");
+        assert_eq!(areas[6].height, 3, "кнопка");
+        let used: u16 = areas.iter().map(|area| area.height).sum();
+        assert_eq!(used, 15, "колонка не растягивается на всю высоту");
+        assert_eq!(options_desired_height(false), 15);
     }
 
     #[test]
-    fn options_split_compresses_without_overflow() {
-        let areas = split_options(Rect::new(0, 0, 38, 9), true);
-        let total: u16 = areas.iter().map(|area| area.height).sum();
-        assert_eq!(total, 9);
-        assert_eq!(areas[0].height, 3, "качество сохраняется первым");
-        assert_eq!(areas[1].height, 3, "озвучка сохраняется второй");
+    fn series_options_fit_desired_height() {
+        let used: u16 = options_constraints(true)
+            .iter()
+            .map(|constraint| match constraint {
+                Constraint::Length(value) => *value,
+                _ => 0,
+            })
+            .sum();
+        assert_eq!(used, 20);
+        assert_eq!(options_desired_height(true), 20);
     }
 
     #[test]
@@ -1641,13 +1985,14 @@ mod tests {
             }
         })));
         let text = buffer_text(&mut app, 140, 60);
-        assert!(text.contains("Диапазон серий"), "панель диапазона");
-        assert!(text.contains("S01E01"), "начало диапазона");
-        assert!(text.contains("до конца"), "конец по умолчанию");
-        assert!(text.contains("1 из 2"), "счётчик начала");
-        assert!(text.contains("все 2"), "счётчик конца");
+        assert!(text.contains("Загрузить сериал"), "панель диапазона");
+        assert!(text.contains("Сезон 1"), "сезон начала");
+        assert!(text.contains("Серия 1"), "серия начала");
+        assert!(text.contains("конца сериала"), "конец по умолчанию");
         assert!(text.contains("\u{25be}"), "маркер комбобокса");
-        assert_eq!(app.hits.range.len(), 2, "две кликабельные строки");
+        assert!(app.hits.from_season.is_some(), "сезон кликабелен");
+        assert!(app.hits.from_episode.is_some(), "серия кликабельна");
+        assert!(app.hits.to.is_some(), "конец кликабелен");
     }
 
     #[test]
@@ -1665,12 +2010,12 @@ mod tests {
             }
         })));
         app.combo = Some(crate::ComboState {
-            combo: crate::Combo::RangeTo,
+            combo: crate::Combo::To,
             selected: 3,
         });
         let text = buffer_text(&mut app, 140, 60);
-        assert!(text.contains("Конец · всего 3"), "заголовок списка");
-        for label in ["S01E01", "S01E02", "S01E03", "до конца"] {
+        assert!(text.contains("Конец диапазона"), "заголовок списка");
+        for label in ["S01E01", "S01E02", "S01E03", "конца сериала"] {
             assert!(text.contains(label), "в списке нет {label}");
         }
     }
@@ -1679,8 +2024,76 @@ mod tests {
     fn movie_card_has_no_episode_range_panel() {
         let mut app = sample_app();
         let text = buffer_text(&mut app, 140, 60);
-        assert!(!text.contains("Диапазон серий"));
-        assert!(app.hits.range.is_empty());
+        assert!(!text.contains("Загрузить сериал"));
+        assert!(app.hits.from_season.is_none());
+        assert!(app.hits.from_episode.is_none());
+        assert!(app.hits.to.is_none());
+    }
+
+    #[test]
+    fn queue_rows_do_not_stretch_to_full_height() {
+        let mut app = sample_app();
+        app.screen = crate::Screen::Queue;
+        let _ = buffer_text(&mut app, 140, 60);
+        let row = app.hits.queue.first().expect("задача отрисована");
+        assert!(
+            row.height <= 3,
+            "запись очереди должна быть компактной, height={}",
+            row.height
+        );
+    }
+
+    #[test]
+    fn expanded_queue_shows_episode_progress() {
+        let mut app = sample_app();
+        app.screen = crate::Screen::Queue;
+        app.jobs[0] = json!({
+            "id": "job-1",
+            "title": "Сериал",
+            "status": "downloading",
+            "progress": 0.35,
+            "downloaded_bytes": 700u64,
+            "total_bytes": 2000u64,
+            "speed_bps": 5_000_000u64,
+            "eta_seconds": 300u64,
+            "files_total": 3,
+            "files_done": 1,
+        });
+        app.expanded_job = Some("job-1".into());
+        app.job_details.insert(
+            "job-1".into(),
+            json!({
+                "id": "job-1",
+                "files": [
+                    { "kind": "video", "status": "completed", "season": 1, "episode": 1,
+                      "downloaded_bytes": 1000u64, "size_bytes": 1000u64 },
+                    { "kind": "video", "status": "downloading", "season": 1, "episode": 2,
+                      "downloaded_bytes": 500u64, "size_bytes": 1000u64 },
+                    { "kind": "video", "status": "pending", "season": 1, "episode": 3,
+                      "downloaded_bytes": 0u64, "size_bytes": 1000u64 }
+                ]
+            }),
+        );
+        let text = buffer_text(&mut app, 140, 60);
+        assert!(text.contains("S01E01"));
+        assert!(text.contains("S01E02"));
+        assert!(text.contains("S01E03"));
+        assert!(text.contains("осталось"), "ETA в заголовке задачи");
+        assert!(text.contains("МБ/с"), "скорость загрузки");
+    }
+
+    #[test]
+    fn remove_confirmation_is_rendered() {
+        let mut app = sample_app();
+        app.pending_remove = Some(PendingRemove::Job {
+            id: "job-1".into(),
+            title: "Одни из нас".into(),
+            delete_files: true,
+        });
+        let text = buffer_text(&mut app, 140, 60);
+        assert!(text.contains("Удалить «Одни из нас»"));
+        assert!(text.contains("Файлы на диске"));
+        assert!(text.contains("[y]"));
     }
 
     #[test]

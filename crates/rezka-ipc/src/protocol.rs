@@ -15,7 +15,7 @@ use rezka_core::Priority;
 /// v6: команда `set_priority` и событие `job.priority`.
 /// v7: команда `poster` — локальный файл постера из кэша демона.
 /// v8: команда `probe` — реальное качество потока (FR-006/012/018).
-pub const PROTOCOL_VERSION: u32 = 8;
+pub const PROTOCOL_VERSION: u32 = 9;
 
 /// Входящий запрос от клиента.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -314,6 +314,22 @@ pub struct JobCmdParams {
     /// Применить ко всем подходящим задачам.
     #[serde(default)]
     pub all: bool,
+}
+
+/// Параметры команды `remove` (удаление задач из очереди).
+///
+/// Нужно указать ровно одно из полей: `id` или `all = true`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RemoveParams {
+    /// Идентификатор задачи.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<String>,
+    /// Удалить все задачи.
+    #[serde(default)]
+    pub all: bool,
+    /// Удалить вместе с файлами на диске (включая `.part` и состояние resume).
+    #[serde(default)]
+    pub delete_files: bool,
 }
 
 #[cfg(test)]

@@ -6,7 +6,7 @@ use time::OffsetDateTime;
 use crate::artifact::FileArtifact;
 use crate::failure::FailurePolicy;
 use crate::ids::{JobId, VoiceId};
-use crate::status::{JobStatus, JobTransitionError};
+use crate::status::{ArtifactStatus, JobStatus, JobTransitionError};
 use crate::title::{EpisodeRange, Title};
 use crate::value::{Priority, Quality};
 
@@ -40,8 +40,12 @@ pub struct JobError {
 /// Агрегированный прогресс по задаче.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct JobProgress {
-    /// Общий размер (если известен).
+    /// Общий размер (если известны размеры всех файлов).
     pub total_bytes: Option<u64>,
+    /// Оценка общего размера, пока известны не все файлы (средний размер
+    /// известных × число файлов). Используется только для ETA/подсказки.
+    #[serde(default)]
+    pub estimated_total_bytes: Option<u64>,
     /// Скачано байт.
     pub downloaded_bytes: u64,
     /// Текущая скорость, байт/с.
@@ -162,9 +166,50 @@ impl DownloadJob {
         self.updated_at = crate::clock::now();
     }
 
-    /// Доля загрузки `0.0..=1.0`, если общий размер известен.
+    /// Доля загрузки `0.0..=1.0`.
+    ///
+    /// Если размеры всех файлов известны — считаем по байтам. Иначе (сериал,
+    /// где размеры серий ещё не получены) — как среднее по файлам: завершённый
+    /// файл даёт `1.0`, текущий — `downloaded / size`, неизвестный — `0.0`.
+    /// Такой знаменатель не меняется по мере появления размеров и прогресс
+    /// не «прыгает» назад между сериями.
     pub fn progress_fraction(&self) -> Option<f64> {
-        self.progress.fraction()
+        // До появления артефактов (старые снапшоты/ручные тесты) доверяем
+        // агрегированным полям `JobProgress`.
+        if self.artifacts.is_empty() {
+            return self.progress.fraction();
+        }
+        let artifacts: Vec<&FileArtifact> = self
+            .artifacts
+            .iter()
+            .filter(|artifact| artifact.status != ArtifactStatus::Skipped)
+            .collect();
+        if artifacts.is_empty() {
+            return None;
+        }
+        let total: Option<u64> = artifacts
+            .iter()
+            .map(|artifact| artifact.size_bytes)
+            .collect::<Option<Vec<_>>>()
+            .map(|sizes| sizes.into_iter().sum());
+        if let Some(total) = total.filter(|total| *total > 0) {
+            let downloaded: u64 = artifacts
+                .iter()
+                .map(|artifact| artifact.downloaded_bytes)
+                .sum();
+            return Some((downloaded as f64 / total as f64).clamp(0.0, 1.0));
+        }
+        let sum: f64 = artifacts
+            .iter()
+            .map(|artifact| match artifact.size_bytes {
+                _ if artifact.status == ArtifactStatus::Completed => 1.0,
+                Some(size) if size > 0 => {
+                    (artifact.downloaded_bytes as f64 / size as f64).clamp(0.0, 1.0)
+                }
+                _ => 0.0,
+            })
+            .sum();
+        Some((sum / artifacts.len() as f64).clamp(0.0, 1.0))
     }
 }
 
@@ -256,6 +301,61 @@ mod tests {
         j.progress.total_bytes = Some(1000);
         j.progress.downloaded_bytes = 250;
         assert_eq!(j.progress_fraction(), Some(0.25));
+    }
+
+    #[test]
+    fn progress_fraction_with_unknown_sizes_is_monotonic() {
+        use crate::artifact::{ArtifactKind, FileArtifact};
+        use crate::ids::ArtifactId;
+
+        fn artifact(size: Option<u64>, downloaded: u64) -> FileArtifact {
+            let mut artifact =
+                FileArtifact::new(ArtifactId::new("a1"), JobId::new("j1"), ArtifactKind::Video);
+            artifact.size_bytes = size;
+            artifact.downloaded_bytes = downloaded;
+            artifact
+        }
+
+        let mut j = job();
+        j.artifacts = vec![
+            artifact(Some(100), 100),
+            artifact(None, 50),
+            artifact(None, 0),
+        ];
+        let first = j.progress_fraction().unwrap();
+        // 1 завершённый файл из 3, у текущего размер неизвестен.
+        assert!((first - 1.0 / 3.0).abs() < 1e-9);
+
+        // Размер текущего файла стал известен — прогресс только вырос.
+        j.artifacts[1].size_bytes = Some(100);
+        let second = j.progress_fraction().unwrap();
+        assert!(second > first, "{second} > {first}");
+        assert!((second - (1.0 + 0.5) / 3.0).abs() < 1e-9);
+
+        // Завершение серии не уменьшает общий прогресс.
+        j.artifacts[1].downloaded_bytes = 100;
+        let third = j.progress_fraction().unwrap();
+        assert!(third > second);
+    }
+
+    #[test]
+    fn progress_fraction_uses_bytes_when_all_sizes_known() {
+        use crate::artifact::{ArtifactKind, FileArtifact};
+        use crate::ids::ArtifactId;
+
+        let mut j = job();
+        for (index, size) in [100u64, 300].into_iter().enumerate() {
+            let mut artifact = FileArtifact::new(
+                ArtifactId::new(format!("a{index}")),
+                JobId::new("j1"),
+                ArtifactKind::Video,
+            );
+            artifact.size_bytes = Some(size);
+            j.artifacts.push(artifact);
+        }
+        j.artifacts[0].downloaded_bytes = 100;
+        j.artifacts[1].downloaded_bytes = 150;
+        assert_eq!(j.progress_fraction(), Some(250.0 / 400.0));
     }
 
     #[test]

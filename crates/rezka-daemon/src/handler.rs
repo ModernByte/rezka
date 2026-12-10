@@ -1,15 +1,18 @@
 //! Обработчик IPC-команд демона: очередь, задачи и resolve (SPEC 003/004/008).
 
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use async_trait::async_trait;
 use rezka_core::{
-    Category, DomainEvent, DownloadJob, EpisodeRange, FailurePolicy, JobId, JobStatus, Quality,
-    RangeEnd, SearchQuery, Source, Store, StreamProtocol, TitleKind, VoiceId,
+    ArtifactStatus as RezkaArtifactStatus, Category, DomainEvent, DownloadJob, EpisodeRange,
+    FailurePolicy, FileArtifact as RezkaFileArtifact, JobId, JobStatus, Quality, RangeEnd,
+    SearchQuery, Source, Store, StreamProtocol, TitleKind, VoiceId,
 };
 use rezka_ipc::{
     AddParams, ErrorBody, ErrorCode, GetParams, Handler, JobCmdParams, PosterParams, ProbeParams,
-    Request, ResolveParams, Response, SearchParams, SetPriorityParams,
+    RemoveParams, Request, ResolveParams, Response, SearchParams, SetPriorityParams,
 };
 use rezka_resolver::{
     QualityProbe, RealQuality, ResolveError, ResolveOpts, ResolvedTitle, ResolvedVoice, Resolver,
@@ -656,6 +659,128 @@ impl DaemonHandler {
         )
     }
 
+    /// Удаляет задачи из очереди (с файлами или без).
+    async fn remove(&self, request: Request) -> Response {
+        let params: RemoveParams = match serde_json::from_value(request.params.clone()) {
+            Ok(params) => params,
+            Err(err) => {
+                return bad_request(request.id, format!("некорректные параметры: {err}"));
+            }
+        };
+        let all = params.all;
+        let id = match (params.id, all) {
+            (Some(id), false) => Some(JobId::new(id)),
+            (None, true) => None,
+            _ => {
+                return bad_request(
+                    request.id,
+                    "укажите ровно одно: id задачи или all = true".to_string(),
+                );
+            }
+        };
+
+        let jobs = if all {
+            match self.store.lock() {
+                Ok(store) => match store.load_jobs() {
+                    Ok(jobs) => jobs,
+                    Err(err) => {
+                        tracing::error!(error = %err, "не удалось загрузить задачи");
+                        return internal_error(request.id);
+                    }
+                },
+                Err(_) => return internal_error(request.id),
+            }
+        } else {
+            let id = id.expect("id задан для одиночного удаления");
+            match self.store.lock() {
+                Ok(store) => match store.get_job(&id) {
+                    Ok(Some(job)) => vec![job],
+                    Ok(None) => {
+                        return not_found(request.id, format!("задача не найдена: {id}"));
+                    }
+                    Err(err) => {
+                        tracing::error!(error = %err, job = %id, "не удалось прочитать задачу");
+                        return internal_error(request.id);
+                    }
+                },
+                Err(_) => return internal_error(request.id),
+            }
+        };
+
+        // Останавливаем активные загрузки и помечаем их отменёнными, чтобы
+        // планировщик не подхватил задачу повторно между проверкой и удалением.
+        for job in &jobs {
+            if matches!(
+                job.status,
+                JobStatus::Pending
+                    | JobStatus::Resolving
+                    | JobStatus::Ready
+                    | JobStatus::Downloading
+            ) {
+                let mut cancelled = job.clone();
+                let from = cancelled.status;
+                cancelled.status = JobStatus::Cancelled;
+                cancelled.touch();
+                let event = DomainEvent::JobStatusChanged {
+                    job_id: cancelled.id.clone(),
+                    from,
+                    to: JobStatus::Cancelled,
+                };
+                if let Ok(store) = self.store.lock()
+                    && let Err(err) = store.persist(&cancelled, std::slice::from_ref(&event))
+                {
+                    tracing::warn!(error = %err, job = %job.id, "не удалось отменить перед удалением");
+                }
+                self.events.publish(&event);
+            }
+            self.control.signal(&job.id);
+        }
+
+        // Ждём, пока исполнитель отпустит задачи: иначе `after_control`
+        // успеет записать задачу обратно в хранилище после удаления.
+        for _ in 0..40 {
+            if jobs.iter().all(|job| !self.control.is_active(&job.id)) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+
+        let files: Vec<PathBuf> = jobs
+            .iter()
+            .flat_map(|job| job.artifacts.iter())
+            .flat_map(artifact_file_paths)
+            .collect();
+
+        let mut affected = 0usize;
+        for job in &jobs {
+            let removed = match self.store.lock() {
+                Ok(store) => store.delete_job(&job.id),
+                Err(_) => return internal_error(request.id),
+            };
+            match removed {
+                Ok(true) => affected += 1,
+                Ok(false) => {}
+                Err(err) => {
+                    tracing::error!(error = %err, job = %job.id, "не удалось удалить задачу");
+                    return internal_error(request.id);
+                }
+            }
+        }
+
+        let mut files_removed = 0usize;
+        if params.delete_files {
+            for path in files {
+                if path.is_file() && std::fs::remove_file(&path).is_ok() {
+                    files_removed += 1;
+                }
+            }
+        }
+        Response::ok(
+            request.id,
+            json!({ "affected": affected, "files_removed": files_removed }),
+        )
+    }
+
     fn applies(action: JobAction, status: JobStatus) -> bool {
         match action {
             JobAction::Pause => matches!(
@@ -717,6 +842,7 @@ impl Handler for DaemonHandler {
             "resume" => self.control(request, JobAction::Resume),
             "cancel" => self.control(request, JobAction::Cancel),
             "retry" => self.control(request, JobAction::Retry),
+            "remove" => self.remove(request).await,
             "set_priority" => self.set_priority(request),
             "poster" => self.poster(request).await,
             "probe" => self.probe(request).await,
@@ -866,13 +992,62 @@ fn probe_info(real: &RealQuality) -> Value {
     })
 }
 
+/// Возможные пути файла артефакта: финальный, `.part`, метаданные resume и
+/// состояние HLS. Охватывает оба варианта расширения (`.mp4`/`.ts`), на
+/// случай HLS, где движок мог выбрать формат иначе, чем в плане.
+fn artifact_file_paths(artifact: &RezkaFileArtifact) -> Vec<PathBuf> {
+    let mut targets = vec![artifact.target_path.clone()];
+    for extension in ["mp4", "ts"] {
+        let candidate = artifact.target_path.with_extension(extension);
+        if !targets.contains(&candidate) {
+            targets.push(candidate);
+        }
+    }
+    let mut paths = Vec::new();
+    for target in targets {
+        for suffix in [
+            "",
+            ".part",
+            ".part.meta.json",
+            ".part.hls.json",
+            ".part.hls.json.tmp",
+        ] {
+            let mut os = target.as_os_str().to_os_string();
+            os.push(suffix);
+            paths.push(PathBuf::from(os));
+        }
+    }
+    paths
+}
+
 fn job_summary(job: &DownloadJob) -> Value {
+    let artifacts: Vec<&RezkaFileArtifact> = job
+        .artifacts
+        .iter()
+        .filter(|artifact| {
+            artifact.kind == rezka_core::ArtifactKind::Video
+                && artifact.status != RezkaArtifactStatus::Skipped
+        })
+        .collect();
+    let files_total = artifacts.len();
+    let files_done = artifacts
+        .iter()
+        .filter(|artifact| artifact.status == RezkaArtifactStatus::Completed)
+        .count();
     json!({
         "id": job.id.as_str(),
         "title": job.title.title,
         "status": job.status.as_str(),
         "priority": job.priority.as_i32(),
         "progress": job.progress_fraction(),
+        "downloaded_bytes": job.progress.downloaded_bytes,
+        "total_bytes": job.progress.total_bytes,
+        "estimated_total_bytes": job.progress.estimated_total_bytes,
+        "speed_bps": job.progress.speed_bps,
+        "eta_seconds": job.progress.eta_seconds,
+        "files_total": files_total,
+        "files_done": files_done,
+        "files_skipped": job.progress.skipped_files,
         "quality": job.selected_quality.label(),
     })
 }
@@ -899,7 +1074,10 @@ fn job_detail(job: &DownloadJob) -> Value {
         "progress": {
             "downloaded_bytes": job.progress.downloaded_bytes,
             "total_bytes": job.progress.total_bytes,
+            "estimated_total_bytes": job.progress.estimated_total_bytes,
             "fraction": job.progress_fraction(),
+            "speed_bps": job.progress.speed_bps,
+            "eta_seconds": job.progress.eta_seconds,
             "skipped_files": job.progress.skipped_files,
         },
         "error": job.error.as_ref().map(|error| json!({
@@ -972,7 +1150,9 @@ fn internal_error(id: String) -> Response {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rezka_core::{Episode, EpisodeRef, Priority, Quality, Season};
+    use rezka_core::{
+        ArtifactId, ArtifactKind, Episode, EpisodeRef, FileArtifact, Priority, Quality, Season,
+    };
     use rezka_resolver::{ResolvedFile, ResolvedQuality};
     use serde_json::json;
     use std::sync::Mutex as StdMutex;
@@ -1776,6 +1956,108 @@ mod tests {
         let response = call(&handler, "pause", json!({ "id": id })).await;
         assert!(!response.ok);
         assert_eq!(response.error.unwrap().code, "conflict");
+    }
+
+    #[tokio::test]
+    async fn remove_deletes_job_from_queue() {
+        let (handler, _store) = shared_handler();
+        let id = add_movie(&handler).await;
+
+        let result = ok_result(call(&handler, "remove", json!({ "id": id })).await);
+        assert_eq!(result["affected"], 1);
+        assert_eq!(result["files_removed"], 0);
+
+        let response = call(&handler, "get", json!({ "id": id })).await;
+        assert!(!response.ok);
+        assert_eq!(response.error.unwrap().code, "not_found");
+    }
+
+    #[tokio::test]
+    async fn remove_requires_id_or_all() {
+        let (handler, _store) = shared_handler();
+        let response = call(&handler, "remove", json!({})).await;
+        assert!(!response.ok);
+        assert_eq!(response.error.unwrap().code, "bad_request");
+    }
+
+    #[tokio::test]
+    async fn remove_all_clears_queue() {
+        let (handler, _store) = shared_handler();
+        add_movie(&handler).await;
+        add_movie(&handler).await;
+
+        let result = ok_result(call(&handler, "remove", json!({ "all": true })).await);
+        assert_eq!(result["affected"], 2);
+        let list = ok_result(call(&handler, "list", json!({})).await);
+        assert_eq!(list["jobs"].as_array().unwrap().len(), 0);
+    }
+
+    #[tokio::test]
+    async fn remove_with_files_deletes_media_and_part() {
+        let (handler, store) = shared_handler();
+        let id = add_movie(&handler).await;
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("Матрица_(1999).mp4");
+        let part = dir.path().join("Матрица_(1999).mp4.part");
+        std::fs::write(&target, b"video").unwrap();
+        std::fs::write(&part, b"part").unwrap();
+        {
+            let store = store.lock().unwrap();
+            let mut job = store.get_job(&JobId::new(id.clone())).unwrap().unwrap();
+            let mut artifact = FileArtifact::new(
+                ArtifactId::new("a1"),
+                JobId::new(id.clone()),
+                ArtifactKind::Video,
+            );
+            artifact.target_path = target.clone();
+            job.artifacts = vec![artifact];
+            store.save_job(&job).unwrap();
+        }
+
+        let result = ok_result(
+            call(
+                &handler,
+                "remove",
+                json!({ "id": id, "delete_files": true }),
+            )
+            .await,
+        );
+        assert_eq!(result["affected"], 1);
+        assert!(result["files_removed"].as_u64().unwrap() >= 2);
+        assert!(!target.exists(), "финальный файл удалён");
+        assert!(!part.exists(), "частичный файл удалён");
+    }
+
+    #[tokio::test]
+    async fn remove_without_files_keeps_media() {
+        let (handler, store) = shared_handler();
+        let id = add_movie(&handler).await;
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("Матрица_(1999).mp4");
+        std::fs::write(&target, b"video").unwrap();
+        {
+            let store = store.lock().unwrap();
+            let mut job = store.get_job(&JobId::new(id.clone())).unwrap().unwrap();
+            let mut artifact = FileArtifact::new(
+                ArtifactId::new("a1"),
+                JobId::new(id.clone()),
+                ArtifactKind::Video,
+            );
+            artifact.target_path = target.clone();
+            job.artifacts = vec![artifact];
+            store.save_job(&job).unwrap();
+        }
+
+        ok_result(call(&handler, "remove", json!({ "id": id })).await);
+        assert!(target.exists(), "файл остался без delete_files");
+    }
+
+    #[tokio::test]
+    async fn remove_unknown_job_is_not_found() {
+        let (handler, _store) = shared_handler();
+        let response = call(&handler, "remove", json!({ "id": "missing" })).await;
+        assert!(!response.ok);
+        assert_eq!(response.error.unwrap().code, "not_found");
     }
 
     #[tokio::test]

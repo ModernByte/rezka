@@ -106,6 +106,8 @@ async fn main() -> ExitCode {
         Command::Resume { id, all } => client_control(&socket, "resume", id, all).await,
         Command::Cancel { id, all } => client_control(&socket, "cancel", id, all).await,
         Command::Retry { id, all } => client_control(&socket, "retry", id, all).await,
+        Command::Remove { id, all, files } => client_remove(&socket, id, all, files).await,
+        Command::Clear { files } => client_remove(&socket, None, true, files).await,
         Command::Priority { id, priority, json } => {
             client_set_priority(&socket, id, priority, json).await
         }
@@ -233,6 +235,41 @@ async fn client_list(socket: &Path, status: Option<&str>, json: bool) -> ExitCod
         );
     }
     ExitCode::from(exit_code::OK)
+}
+
+async fn client_remove(socket: &Path, id: Option<String>, all: bool, files: bool) -> ExitCode {
+    let mut client = match connect_client(socket).await {
+        Ok(client) => client,
+        Err(code) => return code,
+    };
+    let params = if all {
+        json!({ "all": true, "delete_files": files })
+    } else {
+        json!({ "id": id.unwrap_or_default(), "delete_files": files })
+    };
+    match client.call(Request::new("remove", "remove", params)).await {
+        Ok(response) if response.ok => {
+            let result = response.result.unwrap_or(Value::Null);
+            let affected = result["affected"].as_u64().unwrap_or(0);
+            let removed = result["files_removed"].as_u64().unwrap_or(0);
+            if files {
+                println!("удалено задач: {affected}, файлов: {removed}");
+            } else {
+                println!("удалено задач: {affected}");
+            }
+            ExitCode::from(exit_code::OK)
+        }
+        Ok(response) => {
+            if let Some(error) = response.error {
+                eprintln!("rezka: {}: {}", error.code, error.message);
+            }
+            ExitCode::from(exit_code::ERROR)
+        }
+        Err(err) => {
+            eprintln!("rezka: {err}");
+            ExitCode::from(exit_code::ERROR)
+        }
+    }
 }
 
 async fn client_control(socket: &Path, cmd: &str, id: Option<String>, all: bool) -> ExitCode {

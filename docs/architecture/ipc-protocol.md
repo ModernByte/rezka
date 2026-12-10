@@ -80,16 +80,18 @@ JSON Lines (одна команда / событие = одна строка).
 | `resume` | Возобновить (`id` или `all`) | ✓ |
 | `cancel` | Отменить (`id` или `all`) | ✓ |
 | `retry` | Повторить failed (`id` или `all`) | ✓ |
+| `remove` | Удалить задачи, опционально с файлами (`id` или `all`) | ✓ |
 | `set_priority` | Изменить приоритет | ✓ |
 | `config.get` / `config.set` | Конфигурация | — |
 | `subscribe` | Подписка на события | ✓ |
 | `doctor` | Диагностика | ✓ |
 
-Актуальная версия протокола — **8**: `add` принимает `from`/`to` (а не строку
+Актуальная версия протокола — **9**: `add` принимает `from`/`to` (а не строку
 `episodes`), добавлены `get`, `progress.skipped_files`, статус `skipped`,
-`pause`/`resume`/`cancel`/`retry`, `set_priority`, `poster` (локальный файл
-постера из кэша демона), `probe` (реальное качество по заголовку MP4) и
-`subscribe` (поток событий в соединении).
+`pause`/`resume`/`cancel`/`retry`, `remove` (удаление задач вместе с файлами),
+`set_priority`, `poster` (локальный файл постера из кэша демона), `probe`
+(реальное качество по заголовку MP4) и `subscribe` (поток событий в
+соединении).
 Обработчик команд асинхронный
 ([ADR-0014](../adr/0014-async-ipc-handler.md)). Полный контракт —
 [SPEC 003](../specs/003-ipc-protocol.md).
@@ -138,7 +140,7 @@ JSON Lines (одна команда / событие = одна строка).
 В каждом соединении клиент сначала отправляет:
 
 ```json
-{ "cmd": "hello", "params": { "protocol_version": 8, "client": "noctalia-plugin/0.1" } }
+{ "cmd": "hello", "params": { "protocol_version": 9, "client": "noctalia-plugin/0.1" } }
 ```
 
 Сервер отвечает поддерживаемой версией и capabilities.

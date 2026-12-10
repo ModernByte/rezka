@@ -124,8 +124,10 @@ pub(crate) enum TitleBlock {
     Quality,
     /// Выбор озвучки.
     Voice,
-    /// Начало диапазона серий (только сериал).
-    From,
+    /// Сезон начала диапазона (только сериал).
+    FromSeason,
+    /// Серия начала диапазона (только сериал).
+    FromEpisode,
     /// Конец диапазона серий (только сериал).
     To,
     /// Чекбоксы субтитров.
@@ -139,7 +141,8 @@ impl TitleBlock {
     pub(crate) fn all(series: bool) -> Vec<TitleBlock> {
         let mut blocks = vec![TitleBlock::Quality, TitleBlock::Voice];
         if series {
-            blocks.push(TitleBlock::From);
+            blocks.push(TitleBlock::FromSeason);
+            blocks.push(TitleBlock::FromEpisode);
             blocks.push(TitleBlock::To);
         }
         blocks.push(TitleBlock::Subtitles);
@@ -178,10 +181,12 @@ pub(crate) enum Combo {
     Voice,
     /// Субтитры.
     Subtitles,
-    /// Начало диапазона серий.
-    RangeFrom,
-    /// Конец диапазона серий.
-    RangeTo,
+    /// Сезон начала диапазона серий.
+    FromSeason,
+    /// Серия начала диапазона серий.
+    FromEpisode,
+    /// Конец диапазона серий (серия или «до конца»).
+    To,
 }
 
 /// Состояние раскрытого списка: что открыто и какая строка подсвечена.
@@ -259,10 +264,38 @@ pub(crate) struct HitAreas {
     pub(crate) quality: Vec<Rect>,
     pub(crate) voices: Vec<Rect>,
     pub(crate) subtitles: Vec<Rect>,
-    /// Строки диапазона серий: [начало, конец].
-    pub(crate) range: Vec<Rect>,
+    /// Поля начала диапазона: сезон и серия.
+    pub(crate) from_season: Option<Rect>,
+    pub(crate) from_episode: Option<Rect>,
+    /// Поле конца диапазона.
+    pub(crate) to: Option<Rect>,
     pub(crate) add_button: Option<Rect>,
+    /// Строки раскрытого комбобокса.
+    pub(crate) combo_rows: Vec<Rect>,
+    /// Смещение первой видимой строки комбобокса.
+    pub(crate) combo_offset: usize,
     pub(crate) queue: Vec<Rect>,
+    /// Индекс первой видимой задачи в очереди.
+    pub(crate) queue_offset: usize,
+}
+
+/// Подтверждение удаления загрузки.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum PendingRemove {
+    /// Одна задача.
+    Job {
+        /// Идентификатор.
+        id: String,
+        /// Название (для вопроса).
+        title: String,
+        /// Удалить вместе с файлами.
+        delete_files: bool,
+    },
+    /// Вся очередь.
+    All {
+        /// Удалить вместе с файлами.
+        delete_files: bool,
+    },
 }
 
 /// Состояние интерфейса.
@@ -277,6 +310,8 @@ pub(crate) struct App {
     pub(crate) subtitle_selected: usize,
     /// Плоский список доступных серий `(сезон, серия)` (пусто у фильмов).
     pub(crate) episodes: Vec<(u32, u32)>,
+    /// Сезоны и их серии для комбобоксов диапазона.
+    pub(crate) season_groups: Vec<(u32, Vec<u32>)>,
     /// Начало диапазона — индекс в `episodes`.
     pub(crate) range_from: usize,
     /// Конец диапазона — индекс в `episodes`; `episodes.len()` означает
@@ -284,6 +319,12 @@ pub(crate) struct App {
     pub(crate) range_to: usize,
     /// Открытый combobox карточки.
     pub(crate) combo: Option<ComboState>,
+    /// Развёрнутая задача в очереди (id).
+    pub(crate) expanded_job: Option<String>,
+    /// Детали развёрнутой задачи (`get`).
+    pub(crate) job_details: HashMap<String, Value>,
+    /// Ожидаемое подтверждение удаления.
+    pub(crate) pending_remove: Option<PendingRemove>,
     /// Выбранный пункт боковой навигации.
     pub(crate) sidebar_selected: usize,
     /// Режим ввода текста (поиск).
@@ -358,9 +399,13 @@ impl App {
             title_block: TitleBlock::Quality,
             subtitle_selected: 0,
             episodes: Vec::new(),
+            season_groups: Vec::new(),
             range_from: 0,
             range_to: 0,
             combo: None,
+            expanded_job: None,
+            job_details: HashMap::new(),
+            pending_remove: None,
             sidebar_selected: 0,
             input_mode: false,
             query: String::new(),
@@ -541,39 +586,100 @@ impl App {
         }
     }
 
-    /// Плоский список серий и границы диапазона из карточки.
+    /// Плоский список серий, сезоны и границы диапазона из карточки.
     fn reset_range(&mut self) {
-        self.episodes = self
+        self.season_groups = self
             .title
             .as_ref()
             .and_then(|title| title["seasons"].as_array())
             .map(|seasons| {
-                let mut episodes: Vec<(u32, u32)> = seasons
+                let mut groups: Vec<(u32, Vec<u32>)> = seasons
                     .iter()
-                    .flat_map(|season| {
-                        let number = season["number"].as_u64().unwrap_or(0) as u32;
-                        season["episodes"]
+                    .filter_map(|season| {
+                        let number = season["number"].as_u64()? as u32;
+                        let mut episodes: Vec<u32> = season["episodes"]
                             .as_array()
                             .map(|items| {
                                 items
                                     .iter()
-                                    .filter_map(|episode| {
-                                        episode["number"].as_u64().map(|n| (number, n as u32))
-                                    })
-                                    .collect::<Vec<_>>()
+                                    .filter_map(|episode| episode["number"].as_u64())
+                                    .map(|number| number as u32)
+                                    .collect()
                             })
-                            .unwrap_or_default()
+                            .unwrap_or_default();
+                        episodes.sort_unstable();
+                        episodes.dedup();
+                        Some((number, episodes))
                     })
                     .collect();
-                episodes.sort_unstable();
-                episodes.dedup();
-                episodes
+                groups.sort_by_key(|(season, _)| *season);
+                groups
             })
             .unwrap_or_default();
+        self.episodes = self
+            .season_groups
+            .iter()
+            .flat_map(|(season, episodes)| episodes.iter().map(move |episode| (*season, *episode)))
+            .collect();
         self.range_from = 0;
         // По умолчанию — все серии: начало в первой, конец «до конца».
         self.range_to = self.episodes.len();
         self.combo = None;
+    }
+
+    /// Позиция сезона начала диапазона в `season_groups`.
+    pub(crate) fn start_season_pos(&self) -> usize {
+        self.episodes
+            .get(self.range_from)
+            .and_then(|(season, _)| {
+                self.season_groups
+                    .iter()
+                    .position(|(number, _)| number == season)
+            })
+            .unwrap_or(0)
+    }
+
+    /// Позиция серии начала диапазона внутри её сезона.
+    pub(crate) fn start_episode_pos(&self) -> usize {
+        let Some((season, episode)) = self.episodes.get(self.range_from) else {
+            return 0;
+        };
+        self.season_groups
+            .iter()
+            .find(|(number, _)| number == season)
+            .and_then(|(_, episodes)| episodes.iter().position(|number| number == episode))
+            .unwrap_or(0)
+    }
+
+    /// Плоский индекс серии по позициям сезона и серии.
+    pub(crate) fn flat_episode_index(&self, season_pos: usize, episode_pos: usize) -> usize {
+        let Some((season, episodes)) = self.season_groups.get(season_pos) else {
+            return 0;
+        };
+        let Some(episode) = episodes.get(episode_pos) else {
+            return 0;
+        };
+        self.episodes
+            .iter()
+            .position(|(s, e)| s == season && e == episode)
+            .unwrap_or(0)
+    }
+
+    /// Подпись сезона для комбобокса.
+    pub(crate) fn season_label(&self, pos: usize) -> String {
+        self.season_groups
+            .get(pos)
+            .map(|(season, _)| format!("Сезон {season}"))
+            .unwrap_or_default()
+    }
+
+    /// Подпись серии внутри сезона для комбобокса.
+    pub(crate) fn season_episode_label(&self, season_pos: usize, episode_pos: usize) -> String {
+        self.season_groups
+            .get(season_pos)
+            .and_then(|(_, episodes)| episodes.get(episode_pos))
+            .map(|episode| format!("Серия {episode}"))
+            .unwrap_or_default()
     }
 
     /// Сериал ли открытый тайтл (есть список серий).
@@ -621,13 +727,36 @@ impl App {
         Some((from, to))
     }
 
-    /// Сдвигает начало диапазона (не дальше выбранного конца).
-    pub(crate) fn move_range_from(&mut self, delta: isize) {
-        if self.episodes.is_empty() {
+    /// Сдвигает сезон начала диапазона; серия сбрасывается на первую.
+    pub(crate) fn move_from_season(&mut self, delta: isize) {
+        if self.season_groups.is_empty() {
             return;
         }
-        let max = self.range_to.min(self.episodes.len().saturating_sub(1)) as isize;
-        self.range_from = (self.range_from as isize + delta).clamp(0, max) as usize;
+        let current = self.start_season_pos();
+        let max = self.season_groups.len().saturating_sub(1) as isize;
+        let next = (current as isize + delta).clamp(0, max) as usize;
+        self.range_from = self.flat_episode_index(next, 0);
+        if self.range_to < self.range_from {
+            self.range_to = self.range_from;
+        }
+    }
+
+    /// Сдвигает серию начала диапазона внутри текущего сезона.
+    pub(crate) fn move_from_episode(&mut self, delta: isize) {
+        let season_pos = self.start_season_pos();
+        let Some((_, episodes)) = self.season_groups.get(season_pos) else {
+            return;
+        };
+        if episodes.is_empty() {
+            return;
+        }
+        let current = self.start_episode_pos();
+        let max = episodes.len().saturating_sub(1) as isize;
+        let next = (current as isize + delta).clamp(0, max) as usize;
+        self.range_from = self.flat_episode_index(season_pos, next);
+        if self.range_to < self.range_from {
+            self.range_to = self.range_from;
+        }
     }
 
     /// Сдвигает конец диапазона; `episodes.len()` — «до конца».
@@ -648,6 +777,8 @@ impl App {
                 self.status = format!("добавлено: {id}");
                 self.screen = Screen::Queue;
                 self.job_selected = 0;
+                self.expanded_job = None;
+                self.job_details.clear();
                 self.daemon_error = None;
             }
             Err(error) => {
@@ -665,6 +796,17 @@ impl App {
                     self.job_selected = 0;
                 } else if self.job_selected >= self.jobs.len() {
                     self.job_selected = self.jobs.len() - 1;
+                }
+                let ids: Vec<String> = self
+                    .jobs
+                    .iter()
+                    .filter_map(|job| job["id"].as_str().map(str::to_string))
+                    .collect();
+                self.job_details.retain(|id, _| ids.contains(id));
+                if let Some(expanded) = &self.expanded_job
+                    && !ids.contains(expanded)
+                {
+                    self.expanded_job = None;
                 }
                 self.daemon_error = None;
                 self.online = true;
@@ -690,6 +832,43 @@ impl App {
             }
         }
     }
+
+    fn apply_job_detail(&mut self, result: Result<Value, String>) {
+        match result {
+            Ok(value) => {
+                let job = value["job"].clone();
+                if let Some(id) = job["id"].as_str() {
+                    self.job_details.insert(id.to_string(), job);
+                }
+                self.daemon_error = None;
+            }
+            Err(error) => {
+                self.status = format!("ошибка деталей задачи: {error}");
+                self.daemon_error = Some(error);
+            }
+        }
+    }
+
+    fn apply_removed(&mut self, result: Result<Value, String>) {
+        self.pending_remove = None;
+        match result {
+            Ok(value) => {
+                let affected = value["affected"].as_u64().unwrap_or(0);
+                let files = value["files_removed"].as_u64().unwrap_or(0);
+                self.status = if files > 0 {
+                    format!("удалено задач: {affected}, файлов: {files}")
+                } else {
+                    format!("удалено задач: {affected}")
+                };
+                self.expanded_job = None;
+                self.daemon_error = None;
+            }
+            Err(error) => {
+                self.status = format!("ошибка удаления: {error}");
+                self.daemon_error = Some(error);
+            }
+        }
+    }
 }
 
 /// Сообщения цикла событий.
@@ -700,6 +879,10 @@ enum Msg {
     Added(Result<Value, String>),
     Jobs(Result<Value, String>),
     Control(Result<Value, String>),
+    /// Детали выбранной задачи (для раскрытия серий).
+    JobDetail(Result<Value, String>),
+    /// Результат удаления задач.
+    Removed(Result<Value, String>),
     /// Событие демона (подписка `subscribe`).
     Daemon(rezka_ipc::Event),
     /// Результат probe реального качества (ключ выбора, результат).
@@ -741,6 +924,7 @@ pub async fn run(options: TuiOptions) -> Result<(), TuiError> {
     let mut app = App::new(picker);
     app.probe_enabled = options.probe_quality;
     let mut jobs_inflight = false;
+    let mut detail_inflight = false;
     // Подписка ускоряет обновление очереди; опрос — резервный путь, если
     // событий нет (старый демон, переподключение).
     let mut refresh = tokio::time::interval(Duration::from_secs(1));
@@ -764,8 +948,31 @@ pub async fn run(options: TuiOptions) -> Result<(), TuiError> {
                     Msg::Jobs(result) => {
                         jobs_inflight = false;
                         app.apply_jobs(result);
+                        if let Some(id) = app.expanded_job.clone()
+                            && !detail_inflight
+                        {
+                            detail_inflight = true;
+                            spawn_call(
+                                &socket,
+                                "get",
+                                json!({ "id": id }),
+                                tx.clone(),
+                                Msg::JobDetail,
+                            );
+                        }
                     }
                     Msg::Control(result) => app.apply_control(result),
+                    Msg::JobDetail(result) => {
+                        detail_inflight = false;
+                        app.apply_job_detail(result);
+                    }
+                    Msg::Removed(result) => {
+                        app.apply_removed(result);
+                        if !jobs_inflight {
+                            jobs_inflight = true;
+                            spawn_call(&socket, "list", json!({}), tx.clone(), Msg::Jobs);
+                        }
+                    }
                     Msg::Probe { key, result } => app.apply_probe(key, result),
                     Msg::Poster { url, result } => app.apply_poster(url, result),
                     Msg::Daemon(event) => {
@@ -1042,6 +1249,19 @@ fn handle_key(key: KeyEvent, app: &mut App, tx: &mpsc::UnboundedSender<Msg>, soc
         app.help = false;
         return;
     }
+    if app.pending_remove.is_some() {
+        match key.code {
+            KeyCode::Char('y') | KeyCode::Char('Y') | KeyCode::Enter => {
+                confirm_remove(app, tx, socket);
+            }
+            KeyCode::Esc | KeyCode::Char('n') | KeyCode::Char('N') => {
+                app.pending_remove = None;
+                app.status = "удаление отменено".to_string();
+            }
+            _ => {}
+        }
+        return;
+    }
     if app.combo.is_some() {
         handle_combo_key(key, app);
         return;
@@ -1161,6 +1381,19 @@ fn handle_click(
     // во время изменения состояния.
     let hits = app.hits.clone();
 
+    // Открытый комбобокс перехватывает клик: выбор строки или закрытие.
+    if let Some(state) = app.combo {
+        for (slot, rect) in hits.combo_rows.iter().enumerate() {
+            if hit(rect, column, row) {
+                apply_combo_choice(app, state.combo, hits.combo_offset + slot);
+                app.combo = None;
+                return;
+            }
+        }
+        app.combo = None;
+        return;
+    }
+
     for (index, rect) in hits.sidebar.iter().enumerate() {
         if hit(rect, column, row) {
             app.sidebar_selected = index;
@@ -1211,19 +1444,21 @@ fn handle_click(
         return;
     }
 
-    for (index, rect) in hits.range.iter().enumerate() {
-        if hit(rect, column, row) {
+    let range_fields = [
+        (hits.from_season, TitleBlock::FromSeason, Combo::FromSeason),
+        (
+            hits.from_episode,
+            TitleBlock::FromEpisode,
+            Combo::FromEpisode,
+        ),
+        (hits.to, TitleBlock::To, Combo::To),
+    ];
+    for (rect, block, combo) in range_fields {
+        if let Some(rect) = rect
+            && hit(&rect, column, row)
+        {
             app.focus = Focus::Content;
-            let combo = if index == 0 {
-                Combo::RangeFrom
-            } else {
-                Combo::RangeTo
-            };
-            app.title_block = if index == 0 {
-                TitleBlock::From
-            } else {
-                TitleBlock::To
-            };
+            app.title_block = block;
             open_combo(app, combo);
             return;
         }
@@ -1240,11 +1475,12 @@ fn handle_click(
 
     for (index, rect) in hits.queue.iter().enumerate() {
         if hit(rect, column, row) {
-            if app.job_selected == index {
+            let job = hits.queue_offset + index;
+            if app.job_selected == job {
                 toggle_pause(app, tx, socket);
             } else {
-                app.job_selected = index;
-                app.selected = index;
+                app.job_selected = job;
+                app.selected = job;
             }
             return;
         }
@@ -1252,6 +1488,18 @@ fn handle_click(
 }
 
 fn scroll(app: &mut App, delta: isize, column: u16, row: u16) {
+    // Колесо внутри раскрытого списка двигает подсветку, а не очередь.
+    if let Some(state) = app.combo {
+        let len = combo_len(app, state.combo);
+        if len > 0 {
+            let selected = clamp_move(state.selected, delta, len);
+            app.combo = Some(ComboState {
+                combo: state.combo,
+                selected,
+            });
+        }
+        return;
+    }
     if app.hits.results.iter().any(|rect| hit(rect, column, row)) {
         app.selected = clamp_move(app.selected, delta, app.results.len());
         return;
@@ -1450,7 +1698,8 @@ fn handle_title_key(key: KeyEvent, app: &mut App, tx: &mpsc::UnboundedSender<Msg
             TitleBlock::Voice => {
                 app.voice_selected = clamp_move(app.voice_selected, 1, voice_count(app));
             }
-            TitleBlock::From => app.move_range_from(1),
+            TitleBlock::FromSeason => app.move_from_season(1),
+            TitleBlock::FromEpisode => app.move_from_episode(1),
             TitleBlock::To => app.move_range_to(1),
             TitleBlock::Subtitles => {
                 app.subtitle_selected = clamp_move(app.subtitle_selected, 1, SUBTITLE_CHOICES);
@@ -1465,7 +1714,8 @@ fn handle_title_key(key: KeyEvent, app: &mut App, tx: &mpsc::UnboundedSender<Msg
             TitleBlock::Voice => {
                 app.voice_selected = clamp_move(app.voice_selected, -1, voice_count(app));
             }
-            TitleBlock::From => app.move_range_from(-1),
+            TitleBlock::FromSeason => app.move_from_season(-1),
+            TitleBlock::FromEpisode => app.move_from_episode(-1),
             TitleBlock::To => app.move_range_to(-1),
             TitleBlock::Subtitles => {
                 app.subtitle_selected = clamp_move(app.subtitle_selected, -1, SUBTITLE_CHOICES);
@@ -1488,8 +1738,9 @@ fn combo_for_block(block: TitleBlock) -> Combo {
         TitleBlock::Quality => Combo::Quality,
         TitleBlock::Voice => Combo::Voice,
         TitleBlock::Subtitles => Combo::Subtitles,
-        TitleBlock::From => Combo::RangeFrom,
-        TitleBlock::To => Combo::RangeTo,
+        TitleBlock::FromSeason => Combo::FromSeason,
+        TitleBlock::FromEpisode => Combo::FromEpisode,
+        TitleBlock::To => Combo::To,
         TitleBlock::AddButton => Combo::Quality,
     }
 }
@@ -1553,8 +1804,13 @@ fn combo_len(app: &App, combo: Combo) -> usize {
         Combo::Quality => raw_quality_count(app),
         Combo::Voice => voice_count(app),
         Combo::Subtitles => SUBTITLE_CHOICES,
-        Combo::RangeFrom => app.episodes.len(),
-        Combo::RangeTo => app.episodes.len() + 1,
+        Combo::FromSeason => app.season_groups.len(),
+        Combo::FromEpisode => app
+            .season_groups
+            .get(app.start_season_pos())
+            .map(|(_, episodes)| episodes.len())
+            .unwrap_or(0),
+        Combo::To => app.episodes.len().saturating_sub(app.range_from) + 1,
     }
 }
 
@@ -1565,7 +1821,9 @@ fn open_combo(app: &mut App, combo: Combo) {
         app.status = match combo {
             Combo::Quality => "сайт не вернул список качеств".to_string(),
             Combo::Voice => "у тайтла нет доступных озвучек".to_string(),
-            Combo::RangeFrom | Combo::RangeTo => "у тайтла нет списка серий".to_string(),
+            Combo::FromSeason | Combo::FromEpisode | Combo::To => {
+                "у тайтла нет списка серий".to_string()
+            }
             Combo::Subtitles => return,
         };
         return;
@@ -1574,8 +1832,15 @@ fn open_combo(app: &mut App, combo: Combo) {
         Combo::Quality => app.quality_selected,
         Combo::Voice => app.voice_selected,
         Combo::Subtitles => app.subtitle_selected,
-        Combo::RangeFrom => app.range_from,
-        Combo::RangeTo => app.range_to,
+        Combo::FromSeason => app.start_season_pos(),
+        Combo::FromEpisode => app.start_episode_pos(),
+        Combo::To => {
+            if app.range_to >= app.episodes.len() {
+                0
+            } else {
+                app.range_to.saturating_sub(app.range_from) + 1
+            }
+        }
     };
     app.combo = Some(ComboState {
         combo,
@@ -1609,6 +1874,18 @@ fn handle_combo_key(key: KeyEvent, app: &mut App) {
             app.combo = None;
             return;
         }
+        KeyCode::Tab => {
+            apply_combo_choice(app, state.combo, index);
+            app.combo = None;
+            cycle_title_block(app, 1);
+            return;
+        }
+        KeyCode::BackTab => {
+            apply_combo_choice(app, state.combo, index);
+            app.combo = None;
+            cycle_title_block(app, -1);
+            return;
+        }
         _ => {}
     }
     app.combo = Some(ComboState {
@@ -1633,15 +1910,26 @@ fn apply_combo_choice(app: &mut App, combo: Combo, index: usize) {
             app.apply_subtitle_choice();
             app.title_block = TitleBlock::Subtitles;
         }
-        Combo::RangeFrom => {
-            app.range_from = index.min(app.episodes.len().saturating_sub(1));
+        Combo::FromSeason => {
+            app.range_from = app.flat_episode_index(index, 0);
             if app.range_to < app.range_from {
                 app.range_to = app.range_from;
             }
-            app.title_block = TitleBlock::From;
+            app.title_block = TitleBlock::FromSeason;
         }
-        Combo::RangeTo => {
-            app.range_to = index.max(app.range_from);
+        Combo::FromEpisode => {
+            app.range_from = app.flat_episode_index(app.start_season_pos(), index);
+            if app.range_to < app.range_from {
+                app.range_to = app.range_from;
+            }
+            app.title_block = TitleBlock::FromEpisode;
+        }
+        Combo::To => {
+            app.range_to = if index == 0 {
+                app.episodes.len()
+            } else {
+                (app.range_from + index - 1).min(app.episodes.len())
+            };
             app.title_block = TitleBlock::To;
         }
     }
@@ -1664,12 +1952,80 @@ fn handle_queue_key(key: KeyEvent, app: &mut App, tx: &mpsc::UnboundedSender<Msg
             app.selected = app.job_selected;
         }
         KeyCode::Char(' ') => toggle_pause(app, tx, socket),
+        KeyCode::Enter => toggle_expanded(app),
         KeyCode::Char('c') => control(app, tx, socket, "cancel"),
         KeyCode::Char('r') => control(app, tx, socket, "retry"),
+        KeyCode::Char('d') => request_remove(app, true, true),
+        KeyCode::Char('D') => request_remove(app, true, false),
+        KeyCode::Char('X') | KeyCode::Char('x') => request_remove(app, false, true),
         KeyCode::Char('+') | KeyCode::Char('=') => shift_priority(app, tx, socket, 1),
         KeyCode::Char('-') | KeyCode::Char('_') => shift_priority(app, tx, socket, -1),
         _ => {}
     }
+}
+
+/// Разворачивает/сворачивает выбранную задачу (серии и их прогресс).
+fn toggle_expanded(app: &mut App) {
+    let Some(job) = app.jobs.get(app.job_selected) else {
+        app.status = "в очереди нет задач".to_string();
+        return;
+    };
+    let Some(id) = job["id"].as_str().map(str::to_string) else {
+        return;
+    };
+    if app.expanded_job.as_deref() == Some(id.as_str()) {
+        app.expanded_job = None;
+    } else {
+        app.expanded_job = Some(id);
+    }
+}
+
+/// Готовит подтверждение удаления: выбранной задачи или всей очереди.
+fn request_remove(app: &mut App, single: bool, delete_files: bool) {
+    if single {
+        let Some(job) = app.jobs.get(app.job_selected) else {
+            app.status = "в очереди нет задач".to_string();
+            return;
+        };
+        let Some(id) = job["id"].as_str().map(str::to_string) else {
+            return;
+        };
+        let title = job["title"].as_str().unwrap_or("?").to_string();
+        app.pending_remove = Some(PendingRemove::Job {
+            id,
+            title,
+            delete_files,
+        });
+    } else {
+        if app.jobs.is_empty() {
+            app.status = "очередь уже пуста".to_string();
+            return;
+        }
+        app.pending_remove = Some(PendingRemove::All { delete_files });
+    }
+}
+
+/// Подтверждает удаление и отправляет `remove` демону.
+fn confirm_remove(app: &mut App, tx: &mpsc::UnboundedSender<Msg>, socket: &Path) {
+    let Some(pending) = app.pending_remove.take() else {
+        return;
+    };
+    let (params, label) = match pending {
+        PendingRemove::Job {
+            id,
+            title,
+            delete_files,
+        } => (
+            json!({ "id": id, "delete_files": delete_files }),
+            format!("удаление «{title}»"),
+        ),
+        PendingRemove::All { delete_files } => (
+            json!({ "all": true, "delete_files": delete_files }),
+            "очистка очереди".to_string(),
+        ),
+    };
+    app.status = format!("{label}…");
+    spawn_call(socket, "remove", params, tx.clone(), Msg::Removed);
 }
 
 fn toggle_pause(app: &mut App, tx: &mpsc::UnboundedSender<Msg>, socket: &Path) {
@@ -2039,38 +2395,54 @@ mod tests {
             vec![
                 TitleBlock::Quality,
                 TitleBlock::Voice,
-                TitleBlock::From,
+                TitleBlock::FromSeason,
+                TitleBlock::FromEpisode,
                 TitleBlock::To,
                 TitleBlock::Subtitles,
                 TitleBlock::AddButton,
             ]
         );
-        assert_eq!(TitleBlock::To.index(true), 3);
-        assert_eq!(TitleBlock::Subtitles.index(true), 4);
+        assert_eq!(TitleBlock::To.index(true), 4);
+        assert_eq!(TitleBlock::Subtitles.index(true), 5);
     }
 
     #[test]
-    fn range_keys_move_and_clamp() {
+    fn season_and_episode_keys_move_and_clamp() {
         let mut app = App::new(None);
         app.apply_title(Ok(series_title()));
         let (tx, _rx) = mpsc::unbounded_channel();
         let socket = Path::new("/tmp/rezka-test.sock");
         let press = |code| KeyEvent::new(code, KeyModifiers::NONE);
 
-        app.title_block = TitleBlock::From;
+        // Сезон: S1 -> S2, дальше некуда.
+        app.title_block = TitleBlock::FromSeason;
         handle_title_key(press(KeyCode::Down), &mut app, &tx, socket);
-        assert_eq!(app.range_from, 1);
-        // Начало не может уйти дальше выбранного конца.
+        assert_eq!(app.range_from, 3, "начало второго сезона");
         for _ in 0..10 {
             handle_title_key(press(KeyCode::Down), &mut app, &tx, socket);
         }
-        assert_eq!(app.range_from, 4, "начало упирается в конец");
+        assert_eq!(app.range_from, 3, "сезоны упираются в последний");
+
+        // Серия: S02E01 -> S02E02.
+        app.title_block = TitleBlock::FromEpisode;
+        handle_title_key(press(KeyCode::Down), &mut app, &tx, socket);
+        assert_eq!(app.range_from, 4);
         assert_eq!(app.range_params(), Some(("S02E02".into(), "end".into())));
+        for _ in 0..10 {
+            handle_title_key(press(KeyCode::Down), &mut app, &tx, socket);
+        }
+        assert_eq!(app.range_from, 4, "серия упирается в конец сезона");
+
+        // Сезон назад: серия сбрасывается на первую.
+        app.title_block = TitleBlock::FromSeason;
+        handle_title_key(press(KeyCode::Up), &mut app, &tx, socket);
+        assert_eq!(app.range_from, 0);
+        assert_eq!(app.range_params(), None, "снова весь сериал");
 
         app.title_block = TitleBlock::To;
         handle_title_key(press(KeyCode::Up), &mut app, &tx, socket);
         assert_eq!(app.range_to, 4);
-        assert_eq!(app.range_params(), Some(("S02E02".into(), "S02E02".into())));
+        assert_eq!(app.range_params(), Some(("S01E01".into(), "S02E02".into())));
         for _ in 0..10 {
             handle_title_key(press(KeyCode::Up), &mut app, &tx, socket);
         }
@@ -2082,37 +2454,51 @@ mod tests {
     }
 
     #[test]
-    fn combo_selects_range_start_and_end() {
+    fn combo_selects_season_episode_and_end() {
         let mut app = App::new(None);
         app.apply_title(Ok(series_title()));
         let (tx, _rx) = mpsc::unbounded_channel();
         let socket = Path::new("/tmp/rezka-test.sock");
         let press = |code| KeyEvent::new(code, KeyModifiers::NONE);
 
-        app.title_block = TitleBlock::From;
+        // Сезон начала: S1 -> S2.
+        app.title_block = TitleBlock::FromSeason;
         handle_key(press(KeyCode::Enter), &mut app, &tx, socket);
         assert_eq!(
             app.combo,
             Some(ComboState {
-                combo: Combo::RangeFrom,
+                combo: Combo::FromSeason,
                 selected: 0
             })
         );
         handle_key(press(KeyCode::Down), &mut app, &tx, socket);
-        handle_key(press(KeyCode::Down), &mut app, &tx, socket);
         handle_key(press(KeyCode::Enter), &mut app, &tx, socket);
         assert_eq!(app.combo, None);
-        assert_eq!(app.range_from, 2);
-        assert_eq!(app.range_params(), Some(("S01E03".into(), "end".into())));
+        assert_eq!(app.range_from, 3);
+        assert_eq!(app.range_params(), Some(("S02E01".into(), "end".into())));
 
-        // Конец: последний пункт — «до конца», а ниже начала опуститься нельзя.
+        // Серия начала: S02E01 -> S02E02.
+        app.title_block = TitleBlock::FromEpisode;
+        handle_key(press(KeyCode::Enter), &mut app, &tx, socket);
+        assert_eq!(
+            app.combo,
+            Some(ComboState {
+                combo: Combo::FromEpisode,
+                selected: 0
+            })
+        );
+        handle_key(press(KeyCode::Down), &mut app, &tx, socket);
+        handle_key(press(KeyCode::Enter), &mut app, &tx, socket);
+        assert_eq!(app.range_from, 4);
+
+        // Конец: по умолчанию «конца сериала», можно выбрать серию.
         app.title_block = TitleBlock::To;
         handle_key(press(KeyCode::Enter), &mut app, &tx, socket);
         assert_eq!(
             app.combo,
             Some(ComboState {
-                combo: Combo::RangeTo,
-                selected: 5
+                combo: Combo::To,
+                selected: 0
             })
         );
         handle_key(press(KeyCode::Home), &mut app, &tx, socket);
@@ -2278,6 +2664,71 @@ mod tests {
         handle_key(press(KeyCode::Down), &mut app, &tx, socket);
         assert_eq!(app.voice_selected, 1);
         assert_eq!(app.quality_selected, 0, "качество не двигается");
+    }
+
+    #[test]
+    fn queue_keys_toggle_episodes_and_request_removal() {
+        let mut app = App::new(None);
+        app.jobs = vec![job("downloading")];
+        let (tx, _rx) = mpsc::unbounded_channel();
+        let socket = Path::new("/tmp/rezka-test.sock");
+
+        handle_queue_key(
+            KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE),
+            &mut app,
+            &tx,
+            socket,
+        );
+        assert_eq!(app.expanded_job.as_deref(), Some("job-1"));
+        handle_queue_key(
+            KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE),
+            &mut app,
+            &tx,
+            socket,
+        );
+        assert_eq!(app.expanded_job, None);
+
+        handle_queue_key(
+            KeyEvent::new(KeyCode::Char('d'), KeyModifiers::NONE),
+            &mut app,
+            &tx,
+            socket,
+        );
+        assert_eq!(
+            app.pending_remove,
+            Some(PendingRemove::Job {
+                id: "job-1".into(),
+                title: "Матрица".into(),
+                delete_files: true,
+            })
+        );
+
+        app.pending_remove = None;
+        handle_queue_key(
+            KeyEvent::new(KeyCode::Char('D'), KeyModifiers::NONE),
+            &mut app,
+            &tx,
+            socket,
+        );
+        assert_eq!(
+            app.pending_remove,
+            Some(PendingRemove::Job {
+                id: "job-1".into(),
+                title: "Матрица".into(),
+                delete_files: false,
+            })
+        );
+
+        handle_queue_key(
+            KeyEvent::new(KeyCode::Char('X'), KeyModifiers::NONE),
+            &mut app,
+            &tx,
+            socket,
+        );
+        assert_eq!(
+            app.pending_remove,
+            Some(PendingRemove::All { delete_files: true })
+        );
     }
 
     #[test]
