@@ -3,6 +3,19 @@
 Формат основан на [Keep a Changelog](https://keepachangelog.com/ru/1.1.0/).
 Версионирование — [SemVer](https://semver.org/lang/ru/).
 
+## [0.42.2] - 2026-12-10
+
+### Fixed
+
+- `rezka doctor` больше не считает `/bin`, `/sbin` и `/usr/sbin` отдельными
+  копиями `rezka`: пути канонизируются, поэтому на Arch (usrmerge) ложного
+  предупреждения «несколько rezka в PATH» нет. Реальные копии
+  (`/usr/local/bin/rezka` vs `/usr/bin/rezka`) по-прежнему видны.
+
+### Notes
+
+- Тесты: **420**.
+
 ## [0.42.1] - 2026-12-10
 
 ### Added
