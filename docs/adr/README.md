@@ -49,3 +49,5 @@
 | [0020](0020-time-crate-instead-of-chrono.md) | Время: `time` вместо `chrono` | accepted |
 | [0021](0021-hls-download.md) | Загрузка HLS сегментами в один файл | accepted |
 | [0022](0022-progressive-mp4-over-hls.md) | Прогрессивный MP4 вместо HLS, когда сайт даёт оба | accepted |
+| [0023](0023-monotonic-job-progress.md) | Монотонный прогресс задачи по файлам | accepted |
+| [0024](0024-remove-downloads-with-files.md) | Удаление загрузок вместе с файлами | accepted |

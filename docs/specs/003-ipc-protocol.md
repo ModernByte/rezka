@@ -64,6 +64,7 @@
 | `pause` / `resume` | приостановить / возобновить |
 | `cancel` | отменить |
 | `retry` | повторить failed |
+| `remove` | удалить задачу(и) из очереди, опционально с файлами |
 | `set_priority` | изменить приоритет |
 | `config.get` / `config.set` | конфигурация |
 | `subscribe` | подписка на поток событий |
@@ -71,7 +72,7 @@
 
 > **Реализация v0.34:** работают `hello`, `ping`, `add`, `search`, `resolve`,
 > `poster`, `probe`, `list`, `get`, `pause`, `resume`, `cancel`, `retry`,
-> `set_priority`, `subscribe`, `doctor`;
+> `remove`, `set_priority`, `subscribe`, `doctor`;
 > загрузчик в демоне обновляет статусы и прогресс, `get` отдаёт `files`.
 > Остальные команды — контракт на будущее.
 
@@ -195,6 +196,25 @@
   остаётся; `cancel` переводит незавершённые артефакты в `interrupted`.
 - `resume`/`retry` будят runner через тот же `Notify`, что и `add`.
 
+### Удаление (`remove`)
+
+```json
+{ "id": "r1", "cmd": "remove", "params": { "id": "...", "delete_files": true } }
+{ "id": "r2", "cmd": "remove", "params": { "all": true, "delete_files": false } }
+```
+
+Ровно одно из `id` / `all = true`; `delete_files` по умолчанию `false`.
+
+Ответ: `{ "affected": 2, "files_removed": 5 }`.
+
+- Активные задачи сначала переводятся в `cancelled` и получают сигнал остановки;
+  обработчик ждёт до 2 с, пока исполнитель отпустит задачу, чтобы она не была
+  записана обратно.
+- Задача и её артефакты удаляются из БД; события остаются в append-only логе.
+- `delete_files`: удаляются финальный файл, `.part`, `.part.meta.json` и
+  `.part.hls.json` (для `.mp4`/`.ts`).
+- Неизвестный `id` → `not_found`; отсутствие/оба поля → `bad_request`.
+
 ### Приоритет (`set_priority`)
 
 ```json
@@ -244,7 +264,10 @@
     "status": "pending", "priority": 2,
     "voice": { "id": "56", "name": "Дубляж" },
     "quality": "1080p", "episode_range": null, "subtitles": false,
-    "progress": { "downloaded_bytes": 0, "total_bytes": null, "fraction": null },
+    "progress": { "downloaded_bytes": 0, "total_bytes": null,
+                  "estimated_total_bytes": null, "fraction": null,
+                  "speed_bps": null, "eta_seconds": null,
+                  "skipped_files": 0 },
     "error": null, "created_at": "…", "updated_at": "…", "artifacts": 0,
     "files": [] } } }
 ```
@@ -261,7 +284,10 @@
 "to":{"exact":{"season":2,"episode":1}}}` или `"to":"end_of_series"`.
 
 `list` отдаёт компактную форму: `id`, `title`, `status`, `priority`,
-`progress` (доля `0..1` или `null`), `quality`.
+`progress` (доля `0..1` или `null`), `quality`, `downloaded_bytes`,
+`total_bytes`, `estimated_total_bytes`, `speed_bps`, `eta_seconds`,
+`files_total`, `files_done`, `files_skipped`. Прогресс монотонен и не зависит
+от порядка появления размеров серий (ADR-0023).
 
 ### Подписка (`subscribe`)
 
@@ -294,7 +320,7 @@
 Первое сообщение соединения:
 
 ```json
-{ "cmd": "hello", "params": { "protocol_version": 8, "client": "noctalia-plugin/0.1" } }
+{ "cmd": "hello", "params": { "protocol_version": 9, "client": "noctalia-plugin/0.1" } }
 ```
 
 Сервер отвечает поддерживаемой версией и списком capabilities. Несовместимость
@@ -307,7 +333,8 @@
 `progress.skipped_files` и статус файла `skipped` (SPEC 007); v5 — команда
 `subscribe` и capability `subscribe` (FR-101); v6 — команда `set_priority` и
 событие `job.priority` (FR-134); v7 — команда `poster` и код ошибки
-`poster_failed` (FR-137); v8 — команда `probe` (FR-006/012/018).
+`poster_failed` (FR-137); v8 — команда `probe` (FR-006/012/018);
+v9 — команда `remove` (удаление задач вместе с файлами).
 
 ## Ошибки
 
@@ -316,7 +343,7 @@
 `unsupported_version`. Флаг `retryable` указывает клиенту, имеет ли смысл
 повторить.
 
-## Реализация сервера (v8)
+## Реализация сервера (v9)
 
 - `rezka-ipc::Server::bind(path)` создаёт Unix-сокет и выставляет права `0600`.
 - Устаревший сокет удаляется **только** если это действительно сокет; если на
@@ -329,8 +356,8 @@
   [ADR-0014](../adr/0014-async-ipc-handler.md).
 - Демон (`rezka-daemon`) реализует `add`, `get`, `list`, `poster`, `probe`,
   `doctor`; capabilities: `ping`, `list`, `get`, `add`, `search`, `resolve`,
-  `poster`, `probe`, `pause`, `resume`, `cancel`, `retry`, `set_priority`,
-  `subscribe`, `doctor`.
+  `poster`, `probe`, `pause`, `resume`, `cancel`, `retry`, `remove`,
+  `set_priority`, `subscribe`, `doctor`.
 - `subscribe`: сервер отвечает ack и пересылает события из
   `rezka-daemon::EventBus` (broadcast); доменные события публикуются после
   успешной записи в event log.

@@ -8,6 +8,7 @@
 //! См. ADR-0015, SPEC 005 и SPEC 006.
 
 use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
@@ -114,6 +115,14 @@ impl JobControl {
                 }
                 None => false,
             },
+            Err(_) => false,
+        }
+    }
+
+    /// Выполняется ли задача прямо сейчас.
+    pub fn is_active(&self, id: &JobId) -> bool {
+        match self.senders.lock() {
+            Ok(senders) => senders.contains_key(id),
             Err(_) => false,
         }
     }
@@ -711,6 +720,7 @@ impl JobExecutor {
             index,
             interval: self.config.progress_interval,
             last: Mutex::new(Instant::now() - self.config.progress_interval),
+            meter: Mutex::new(SpeedMeter::default()),
         };
         let outcome = self.downloader.download(&request, &sink).await;
         drop(sink);
@@ -806,6 +816,9 @@ impl JobExecutor {
                     .transition(ArtifactStatus::Skipped)
                     .map_err(map_artifact_transition)?;
             }
+            // Пропущенная серия не должна оставлять после себя `.part`:
+            // иначе после завершения задачи на диске остаются «битые» файлы.
+            remove_partial_files(&artifact.target_path);
             let mut events = Vec::new();
             if let (Some(season), Some(episode)) = (artifact.season, artifact.episode) {
                 events.push(DomainEvent::EpisodeSkipped {
@@ -930,6 +943,10 @@ impl JobExecutor {
                     .transition(ArtifactStatus::Failed)
                     .map_err(map_artifact_transition)?;
             }
+            // Постоянная ошибка: частичный файл уже не пригодится для resume.
+            if !error.retryable {
+                remove_partial_files(&artifact.target_path);
+            }
             artifact.attempts += 1;
             let event = DomainEvent::ArtifactFailed {
                 job_id,
@@ -950,6 +967,13 @@ impl JobExecutor {
             let from = job.status;
             job.transition(next)
                 .map_err(|err| internal_error(err.to_string()))?;
+            if matches!(
+                next,
+                JobStatus::Completed | JobStatus::Failed | JobStatus::Paused
+            ) {
+                job.progress.speed_bps = None;
+                job.progress.eta_seconds = None;
+            }
             let event = DomainEvent::JobStatusChanged {
                 job_id: job.id.clone(),
                 from,
@@ -1156,6 +1180,52 @@ struct JobProgressSink {
     index: usize,
     interval: Duration,
     last: Mutex<Instant>,
+    /// Сглаженная скорость и ETA по агрегированному прогрессу задачи.
+    meter: Mutex<SpeedMeter>,
+}
+
+/// Измерение скорости по приросту байт между отчётами.
+#[derive(Default)]
+struct SpeedMeter {
+    last_bytes: u64,
+    last_at: Option<Instant>,
+    ema: Option<f64>,
+}
+
+impl SpeedMeter {
+    /// Обновляет скорость и ETA; `None`, пока не накоплено окно измерения.
+    fn sample(&mut self, bytes: u64, total: Option<u64>) -> (Option<u64>, Option<u64>) {
+        let now = Instant::now();
+        let Some(last_at) = self.last_at else {
+            self.last_at = Some(now);
+            self.last_bytes = bytes;
+            return (None, None);
+        };
+        let elapsed = now.duration_since(last_at).as_secs_f64();
+        if elapsed < 0.2 {
+            return (
+                self.ema.map(|speed| speed.max(0.0) as u64),
+                eta(self.ema, bytes, total),
+            );
+        }
+        let delta = bytes.saturating_sub(self.last_bytes) as f64;
+        let instant = (delta / elapsed).max(0.0);
+        // EMA сглаживает всплески при завершении серии/смене файла.
+        let ema = self.ema.map_or(instant, |prev| prev * 0.7 + instant * 0.3);
+        self.ema = Some(ema);
+        self.last_bytes = bytes;
+        self.last_at = Some(now);
+        let speed = (ema >= 1.0).then_some(ema as u64);
+        (speed, eta(Some(ema), bytes, total))
+    }
+}
+
+/// Оценка времени до завершения (секунды) по текущей скорости.
+fn eta(speed: Option<f64>, bytes: u64, total: Option<u64>) -> Option<u64> {
+    let speed = speed.filter(|speed| *speed > 1.0)?;
+    let total = total?;
+    let remaining = total.saturating_sub(bytes) as f64;
+    Some((remaining / speed).ceil() as u64)
 }
 
 impl ProgressSink for JobProgressSink {
@@ -1169,6 +1239,17 @@ impl ProgressSink for JobProgressSink {
                     }
                 }
                 recompute_progress(&mut job);
+                let aggregate = job.progress.downloaded_bytes;
+                let total = job
+                    .progress
+                    .total_bytes
+                    .or(job.progress.estimated_total_bytes);
+                let (speed, eta) = match self.meter.lock() {
+                    Ok(mut meter) => meter.sample(aggregate, total),
+                    Err(_) => (None, None),
+                };
+                job.progress.speed_bps = speed;
+                job.progress.eta_seconds = eta;
                 job.clone()
             }
             Err(_) => return,
@@ -1216,22 +1297,61 @@ impl ProgressSink for JobProgressSink {
     }
 }
 
+/// Удаляет незавершённые файлы артефакта (`.part`, resume-метаданные, HLS-состояние).
+fn remove_partial_files(target: &Path) -> usize {
+    let mut targets = vec![target.to_path_buf()];
+    for extension in ["mp4", "ts"] {
+        let candidate = target.with_extension(extension);
+        if !targets.contains(&candidate) {
+            targets.push(candidate);
+        }
+    }
+    let mut removed = 0;
+    for target in targets {
+        for suffix in [".part", ".part.meta.json", ".part.hls.json"] {
+            let mut os = target.as_os_str().to_os_string();
+            os.push(suffix);
+            if std::fs::remove_file(PathBuf::from(os)).is_ok() {
+                removed += 1;
+            }
+        }
+    }
+    removed
+}
+
 fn recompute_progress(job: &mut DownloadJob) {
-    let downloaded = job
+    let artifacts: Vec<&FileArtifact> = job
         .artifacts
         .iter()
         .filter(|artifact| artifact.status != ArtifactStatus::Skipped)
+        .collect();
+    let downloaded = artifacts
+        .iter()
         .map(|artifact| artifact.downloaded_bytes)
         .sum();
-    let total = job
-        .artifacts
+    let sizes: Vec<Option<u64>> = artifacts
         .iter()
-        .filter(|artifact| artifact.status != ArtifactStatus::Skipped)
         .map(|artifact| artifact.size_bytes)
+        .collect();
+    let total = sizes
+        .iter()
+        .copied()
         .collect::<Option<Vec<_>>>()
         .map(|sizes| sizes.into_iter().sum());
+    // Пока размеры известны не у всех серий, оцениваем общий размер по
+    // среднему известному: это даёт ETA, не выдавая оценку за точный размер.
+    let estimated = if total.is_some() {
+        total
+    } else {
+        let known: Vec<u64> = sizes.iter().flatten().copied().collect();
+        (!known.is_empty() && !artifacts.is_empty()).then(|| {
+            let average = known.iter().sum::<u64>() / known.len() as u64;
+            average.saturating_mul(artifacts.len() as u64)
+        })
+    };
     job.progress.downloaded_bytes = downloaded;
     job.progress.total_bytes = total;
+    job.progress.estimated_total_bytes = estimated;
     job.progress.skipped_files = job.skipped_at_resolve
         + u32::try_from(
             job.artifacts
@@ -2433,6 +2553,45 @@ mod tests {
         let error = executor.execute(job.clone()).await.unwrap_err();
         assert_eq!(error.code, "quality_missing");
         assert_eq!(stored(&store, &job).status, JobStatus::Failed);
+    }
+
+    #[test]
+    fn progress_estimates_total_until_all_sizes_known() {
+        let mut job = job(&series_title());
+        let mut first =
+            FileArtifact::new(ArtifactId::new("a1"), job.id.clone(), ArtifactKind::Video);
+        first.size_bytes = Some(1000);
+        first.downloaded_bytes = 500;
+        let mut second =
+            FileArtifact::new(ArtifactId::new("a2"), job.id.clone(), ArtifactKind::Video);
+        second.downloaded_bytes = 100;
+        job.artifacts = vec![first, second];
+        recompute_progress(&mut job);
+        assert_eq!(job.progress.total_bytes, None);
+        assert_eq!(job.progress.estimated_total_bytes, Some(2000));
+        assert_eq!(job.progress_fraction(), Some(0.25));
+
+        job.artifacts[1].size_bytes = Some(3000);
+        recompute_progress(&mut job);
+        assert_eq!(job.progress.total_bytes, Some(4000));
+        assert_eq!(job.progress.estimated_total_bytes, Some(4000));
+    }
+
+    #[test]
+    fn skipped_artifact_removes_partial_files() {
+        let dir = TempDir::new().unwrap();
+        let target = dir.path().join("Серия.mp4");
+        let part = dir.path().join("Серия.mp4.part");
+        let meta = dir.path().join("Серия.mp4.part.meta.json");
+        let hls = dir.path().join("Серия.mp4.part.hls.json");
+        for path in [&part, &meta, &hls] {
+            std::fs::write(path, b"x").unwrap();
+        }
+        assert!(remove_partial_files(&target) >= 3);
+        assert!(!part.exists());
+        assert!(!meta.exists());
+        assert!(!hls.exists());
+        assert!(remove_partial_files(&target) == 0);
     }
 
     #[tokio::test]
