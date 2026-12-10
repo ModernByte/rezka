@@ -732,21 +732,15 @@ fn draw_card(frame: &mut Frame<'_>, area: Rect, app: &mut App) {
 fn draw_options(frame: &mut Frame<'_>, area: Rect, app: &mut App) {
     let series = app.is_series();
     let rects = Layout::vertical(options_constraints(series)).split(area);
-    let mut index = 0usize;
-    let quality_area = rects[index];
-    index += 2;
-    let voice_area = rects[index];
-    index += 2;
-    let range_area = if series {
-        let area = rects[index];
-        index += 2;
-        Some(area)
+    // Комбобоксы сгруппированы сверху, кнопка прижата к низу колонки
+    // (лишнюю высоту забирает `Min(0)`-заполнитель перед кнопкой).
+    let quality_area = rects[0];
+    let voice_area = rects[2];
+    let (range_area, subs_area, button_area) = if series {
+        (Some(rects[4]), rects[6], rects[9])
     } else {
-        None
+        (None, rects[4], rects[7])
     };
-    let subs_area = rects[index];
-    index += 2;
-    let button_area = rects[index];
 
     draw_qualities(frame, quality_area, app);
     draw_voices(frame, voice_area, app);
@@ -762,8 +756,9 @@ fn options_desired_height(series: bool) -> u16 {
     if series { 20 } else { 15 }
 }
 
-/// Ограничения компактной колонки: 3 строки на комбобокс, 1 — зазор,
-/// 4 — диапазон серий, 3 — кнопка. Никаких «растяжек» между блоками.
+/// Ограничения колонки: 3 строки на комбобокс, 1 — зазор, 4 — диапазон
+/// серий, `Min(0)` — заполнитель, 3 — кнопка. Заполнитель прижимает кнопку
+/// к низу, не разбрасывая комбобоксы.
 fn options_constraints(series: bool) -> Vec<Constraint> {
     let mut constraints = vec![
         Constraint::Length(3),
@@ -778,6 +773,7 @@ fn options_constraints(series: bool) -> Vec<Constraint> {
     constraints.extend([
         Constraint::Length(3),
         Constraint::Length(1),
+        Constraint::Min(0),
         Constraint::Length(3),
     ]);
     constraints
@@ -1923,9 +1919,21 @@ mod tests {
         assert_eq!(areas[0].height, 3, "комбобокс качества");
         assert_eq!(areas[2].height, 3, "комбобокс озвучки");
         assert_eq!(areas[4].height, 3, "субтитры");
-        assert_eq!(areas[6].height, 3, "кнопка");
-        let used: u16 = areas.iter().map(|area| area.height).sum();
-        assert_eq!(used, 15, "колонка не растягивается на всю высоту");
+        assert!(areas[6].height > 0, "заполнитель перед кнопкой");
+        assert_eq!(areas[7].height, 3, "кнопка");
+        assert_eq!(
+            areas[7].y + areas[7].height,
+            32,
+            "кнопка прижата к низу колонки"
+        );
+        let fixed: u16 = options_constraints(false)
+            .iter()
+            .map(|constraint| match constraint {
+                Constraint::Length(value) => *value,
+                _ => 0,
+            })
+            .sum();
+        assert_eq!(fixed, 15, "комбобоксы не растягиваются");
         assert_eq!(options_desired_height(false), 15);
     }
 
