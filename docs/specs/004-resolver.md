@@ -62,7 +62,11 @@ pub trait Resolver: Send + Sync {
    `.b-post__description_text` (fallback `itemprop=description`), год из
    `og:title` вида `Название (1999)`.
 4. Озвучки: `#translators-list .b-translator__item` (у фильмов это `<a>`,
-   у сериалов `<li>`); активная — озвучка по умолчанию.
+   у сериалов `<li>`); активная — озвучка по умолчанию. Если списка нет, но
+   на странице есть CDN-плеер (`#cdnplayer-container`,
+   `sof.tv.initCDNSeriesEvents(...)` / `initCDNMoviesEvents(...)`), озвучка
+   одна: `translator_id` — второй аргумент вызова. Имя синтезируется:
+   `110` → «Дубляж», иначе «Озвучка <id>»; она помечается `is_default`.
 5. Сериалы: сезоны из `#simple-seasons-tabs .b-simple_season__item`
    (`data-tab_id`), серии из `li.b-simple_episode__item[data-season_id]`
    (`data-episode_id`); при отсутствии табов — группировка по `data-season_id`.
@@ -75,6 +79,8 @@ pub trait Resolver: Send + Sync {
    Заголовки `X-Requested-With: XMLHttpRequest` и `Accept: application/json`.
    Ответ `{success, url, quality, premium_content}`; `premium_content == 1` →
    `Permanent`, `success != true` → `Permanent` с сообщением сайта.
+   `success: true` без `url` (или `url: false`) — сайт считает контент
+   недоступным (регион/подписка) → `Unavailable`, а не `Parse`.
 7. Строка потоков Player.js: `[360p]url or mirror,[480p]url,…`; метка может
    содержать HTML (`[<span class="pjs-prem-quality">1080p Ultra…</span>]`),
    теги вырезаются. Ссылок на качество бывает несколько: HLS-манифест
@@ -156,9 +162,10 @@ pub trait QualityProbe: Send + Sync {
   `ResolveOpts::include_qualities`).
 
 Парсер «мягкий»: отсутствующие поля — `None`/пусто. Исключение — страница с
-заглушкой `.b-player__restricted` и пустым списком озвучек: это
-`ResolveError::Unavailable` («сайт ограничил показ: регион или подписка»), а не
-пустая карточка.
+заглушкой `.b-player__restricted`, пустым списком озвучек и **без потоков** в
+CDN-плеере: это `ResolveError::Unavailable` («сайт ограничил показ: регион или
+подписка»), а не пустая карточка. Если в `initCDN*Events` есть
+`player_info.streams`, страница считается рабочей.
 
 ## Ошибки
 
@@ -170,7 +177,8 @@ pub trait QualityProbe: Send + Sync {
 | 403 / редирект / некорректный URL | `Transient` | следующее зеркало |
 | Разметка/JSON не распознаны | `Parse` | fail, сигнал «сайт изменился» |
 | Нет озвучки/качества/серий | `NoMatch` | fail без retry |
-| Региональная заглушка плеера + нет озвучек | `Unavailable` | fail: «контент недоступен», без retry |
+| Региональная заглушка плеера + нет озвучек и потоков | `Unavailable` | fail: «контент недоступен», без retry |
+| `success: true`, `url: false` (AJAX) | `Unavailable` | fail: «контент недоступен», без retry |
 | `premium_content == 1` | `Permanent` | сообщение о подписке |
 
 ## Конфигурация
@@ -248,6 +256,9 @@ headless_fallback = false   # запрещён: обход защит не ре�
 - [x] При недоступности первого зеркала используется второе.
 - [x] Anubis/Cloudflare/DDoS-Guard классифицируются как `Challenge`.
 - [x] Ни один тест не выполняет код со страницы.
+- [x] Страницы без `#translators-list`, но с CDN-плеером, дают одну озвучку
+  из `initCDN*Events` (фикстура `cdn_series.html`).
+- [x] `success: true` + `url: false` классифицируется как `Unavailable`.
 
 ## Открытые вопросы
 

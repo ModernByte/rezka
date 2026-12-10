@@ -97,14 +97,34 @@ pub fn parse_title_page(html: &str, page_url: &Url) -> Result<ResolvedTitle, Res
             .and_then(parse_year)
     });
 
-    let voices = parse_voices(&doc)?;
-    // Новые страницы с региональным ограничением отдают «заглушку» плеера и
-    // пустой список озвучек. Это не сбой парсера — качать нечего, поэтому
-    // сообщаем понятную причину вместо пустой карточки.
-    if voices.is_empty() && has_restricted_player(&doc)? {
-        return Err(ResolveError::Unavailable(
-            "сайт ограничил показ этого тайтла (регион или подписка)".into(),
-        ));
+    let mut voices = parse_voices(&doc)?;
+    // Часть новых страниц отдаёт CDN-плеер без блока `#translators-list`:
+    // озвучка одна, её id и потоки зашиты в `sof.tv.initCDN*Events(...)`.
+    // Региональная заглушка без потоков — это не сбой парсера: качать нечего.
+    if voices.is_empty() {
+        match parse_cdn_player(html) {
+            Some(player) => {
+                if !player.has_streams && has_restricted_player(&doc)? {
+                    return Err(ResolveError::Unavailable(
+                        "сайт ограничил показ этого тайтла (регион или подписка)".into(),
+                    ));
+                }
+                voices.push(ResolvedVoice {
+                    id: VoiceId::new(player.translator_id.clone()),
+                    name: cdn_voice_name(&player.translator_id),
+                    director: player.director,
+                    camrip: player.camrip,
+                    ads: player.ads,
+                    is_default: true,
+                });
+            }
+            None if has_restricted_player(&doc)? => {
+                return Err(ResolveError::Unavailable(
+                    "сайт ограничил показ этого тайтла (регион или подписка)".into(),
+                ));
+            }
+            None => {}
+        }
     }
 
     let has_series_markup = doc
@@ -356,6 +376,98 @@ fn parse_voices(doc: &Html) -> Result<Vec<ResolvedVoice>, ResolveError> {
         });
     }
     Ok(voices)
+}
+
+/// Параметры CDN-плеера, зашитые в инлайн-скрипт страницы.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct CdnPlayer {
+    /// Идентификатор озвучки (второй аргумент `initCDN*Events`).
+    translator_id: String,
+    /// CAMRip (только фильмы).
+    camrip: bool,
+    /// Реклама (только фильмы).
+    ads: bool,
+    /// Режиссёрская версия (только фильмы).
+    director: bool,
+    /// В `player_info` уже есть непустой список потоков.
+    has_streams: bool,
+}
+
+/// Разбирает вызов `sof.tv.initCDNSeriesEvents(...)`/`initCDNMoviesEvents(...)`.
+///
+/// Скрипт не исполняется: берём только числовые аргументы и признак наличия
+/// потоков в JSON, который сайт передаёт плееру.
+fn parse_cdn_player(html: &str) -> Option<CdnPlayer> {
+    const SERIES: &str = "sof.tv.initCDNSeriesEvents(";
+    const MOVIES: &str = "sof.tv.initCDNMoviesEvents(";
+    let (rest, series) = match (html.find(SERIES), html.find(MOVIES)) {
+        (Some(pos), _) => (&html[pos + SERIES.len()..], true),
+        (None, Some(pos)) => (&html[pos + MOVIES.len()..], false),
+        (None, None) => return None,
+    };
+    let call = balanced_call(rest)?;
+    // Числовые аргументы идут до JSON-объекта `player_info`.
+    let head = call.split('{').next().unwrap_or(call);
+    let args: Vec<&str> = head.split(',').map(str::trim).collect();
+    let translator_id = *args.get(1)?;
+    let translator_id = translator_id.trim_matches(['\'', '"']);
+    if translator_id.is_empty() || !translator_id.chars().all(|c| c.is_ascii_digit()) {
+        return None;
+    }
+    Some(CdnPlayer {
+        translator_id: translator_id.to_string(),
+        camrip: !series && flag_arg(&args, 2),
+        ads: !series && flag_arg(&args, 3),
+        director: !series && flag_arg(&args, 4),
+        has_streams: call.contains("\"streams\":\"["),
+    })
+}
+
+/// Возвращает аргументы вызова до парной закрывающей скобки.
+fn balanced_call(input: &str) -> Option<&str> {
+    let mut depth = 1i32;
+    let mut quote = None;
+    let mut escape = false;
+    for (index, ch) in input.char_indices() {
+        if let Some(q) = quote {
+            if escape {
+                escape = false;
+            } else if ch == '\\' {
+                escape = true;
+            } else if ch == q {
+                quote = None;
+            }
+            continue;
+        }
+        match ch {
+            '"' | '\'' => quote = Some(ch),
+            '(' => depth += 1,
+            ')' => {
+                depth -= 1;
+                if depth == 0 {
+                    return Some(&input[..index]);
+                }
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+fn flag_arg(args: &[&str], index: usize) -> bool {
+    matches!(
+        args.get(index).map(|arg| arg.trim_matches(['\'', '"'])),
+        Some("true") | Some("1")
+    )
+}
+
+/// Название озвучки CDN-плеера: сайт не рендерит список, но id 110 — дубляж.
+fn cdn_voice_name(id: &str) -> String {
+    if id == "110" {
+        "Дубляж".to_string()
+    } else {
+        format!("Озвучка {id}")
+    }
 }
 
 /// Плеер показывает заглушку «недоступно в вашем регионе».

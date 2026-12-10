@@ -116,10 +116,17 @@ impl RezkaHttpResolver {
             return Err(ResolveError::Permanent(message.to_string()));
         }
 
+        // `success: true` + `url: false` — сайт посчитал контент недоступным
+        // (регион/подписка), а не сломал разметку. Это постоянная причина.
         let raw = json
             .get("url")
             .and_then(|value| value.as_str())
-            .ok_or_else(|| ResolveError::Parse("в ответе нет поля url".into()))?;
+            .filter(|url| !url.is_empty())
+            .ok_or_else(|| {
+                ResolveError::Unavailable(
+                    "сайт не отдал поток: контент недоступен (регион или подписка)".into(),
+                )
+            })?;
         let streams = parse_streams(raw);
         if streams.is_empty() {
             return Err(ResolveError::Parse("пустой список потоков".into()));
