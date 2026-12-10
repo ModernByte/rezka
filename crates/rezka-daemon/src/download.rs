@@ -1340,7 +1340,7 @@ fn map_naming(err: NamingError) -> JobError {
 
 fn map_resolve(err: ResolveError) -> JobError {
     match err {
-        ResolveError::NoMatch(message) => {
+        ResolveError::NoMatch(message) | ResolveError::Unavailable(message) => {
             job_error("not_found", message, ErrorCategory::Permanent, false)
         }
         ResolveError::Permanent(message) | ResolveError::Parse(message) => job_error(

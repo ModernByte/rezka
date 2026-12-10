@@ -98,6 +98,14 @@ pub fn parse_title_page(html: &str, page_url: &Url) -> Result<ResolvedTitle, Res
     });
 
     let voices = parse_voices(&doc)?;
+    // Новые страницы с региональным ограничением отдают «заглушку» плеера и
+    // пустой список озвучек. Это не сбой парсера — качать нечего, поэтому
+    // сообщаем понятную причину вместо пустой карточки.
+    if voices.is_empty() && has_restricted_player(&doc)? {
+        return Err(ResolveError::Unavailable(
+            "сайт ограничил показ этого тайтла (регион или подписка)".into(),
+        ));
+    }
 
     let has_series_markup = doc
         .select(&selector("#simple-seasons-tabs")?)
@@ -348,6 +356,19 @@ fn parse_voices(doc: &Html) -> Result<Vec<ResolvedVoice>, ResolveError> {
         });
     }
     Ok(voices)
+}
+
+/// Плеер показывает заглушку «недоступно в вашем регионе».
+fn has_restricted_player(doc: &Html) -> Result<bool, ResolveError> {
+    for css in [
+        ".b-player__restricted__block_message",
+        ".b-player__restricted",
+    ] {
+        if doc.select(&selector(css)?).next().is_some() {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 fn parse_seasons(doc: &Html) -> Result<Vec<Season>, ResolveError> {

@@ -249,6 +249,8 @@ pub(crate) struct App {
     /// Конец диапазона — индекс в `episodes`; `episodes.len()` означает
     /// «до конца» (все оставшиеся серии).
     pub(crate) range_to: usize,
+    /// Открытый список выбора границы: `(From|To, индекс)`.
+    pub(crate) range_picker: Option<(TitleBlock, usize)>,
     /// Выбранный пункт боковой навигации.
     pub(crate) sidebar_selected: usize,
     /// Режим ввода текста (поиск).
@@ -325,6 +327,7 @@ impl App {
             episodes: Vec::new(),
             range_from: 0,
             range_to: 0,
+            range_picker: None,
             sidebar_selected: 0,
             input_mode: false,
             query: String::new(),
@@ -482,13 +485,22 @@ impl App {
                 self.quality_selected = 0;
                 self.subtitle_selected = 0;
                 self.reset_range();
-                self.status = format!(
-                    "{} — Tab: блоки · ↑↓: выбор · Space: чекбокс · Enter: скачать",
-                    self.title
-                        .as_ref()
-                        .and_then(|title| title["title"].as_str())
-                        .unwrap_or("карточка")
-                );
+                let name = self
+                    .title
+                    .as_ref()
+                    .and_then(|title| title["title"].as_str())
+                    .unwrap_or("карточка")
+                    .to_string();
+                let has_voices = self
+                    .title
+                    .as_ref()
+                    .and_then(|title| title["voices"].as_array())
+                    .is_some_and(|voices| !voices.is_empty());
+                self.status = if has_voices {
+                    format!("{name} — Tab: блоки · ↑↓: выбор · Space: чекбокс · Enter: скачать")
+                } else {
+                    format!("{name} — нет доступных озвучек (регион/подписка или сайт изменился)")
+                };
                 self.daemon_error = None;
             }
             Err(error) => {
@@ -530,6 +542,7 @@ impl App {
         self.range_from = 0;
         // По умолчанию — все серии: начало в первой, конец «до конца».
         self.range_to = self.episodes.len();
+        self.range_picker = None;
     }
 
     /// Сериал ли открытый тайтл (есть список серий).
@@ -986,6 +999,10 @@ fn handle_key(key: KeyEvent, app: &mut App, tx: &mpsc::UnboundedSender<Msg>, soc
         app.help = false;
         return;
     }
+    if app.range_picker.is_some() {
+        handle_range_picker_key(key, app);
+        return;
+    }
     if app.input_mode {
         handle_input_key(key, app, tx, socket);
         return;
@@ -1170,6 +1187,7 @@ fn handle_click(
             } else {
                 TitleBlock::To
             };
+            open_range_picker(app);
             return;
         }
     }
@@ -1360,10 +1378,15 @@ fn handle_title_key(key: KeyEvent, app: &mut App, tx: &mpsc::UnboundedSender<Msg
                 0 => app.subtitles_ru = !app.subtitles_ru,
                 _ => app.subtitles_en = !app.subtitles_en,
             },
+            TitleBlock::From | TitleBlock::To => open_range_picker(app),
             TitleBlock::AddButton => add_job(app, tx, socket),
             _ => {}
         },
-        KeyCode::Enter | KeyCode::Char('a') => add_job(app, tx, socket),
+        KeyCode::Enter => match app.title_block {
+            TitleBlock::From | TitleBlock::To => open_range_picker(app),
+            _ => add_job(app, tx, socket),
+        },
+        KeyCode::Char('a') => add_job(app, tx, socket),
         _ => {}
     }
 }
@@ -1387,6 +1410,15 @@ fn add_job(app: &mut App, tx: &mpsc::UnboundedSender<Msg>, socket: &Path) {
         app.status = "в карточке нет URL".to_string();
         return;
     };
+    if title["voices"]
+        .as_array()
+        .is_none_or(|voices| voices.is_empty())
+    {
+        app.status =
+            "у тайтла нет озвучек: контент недоступен (регион/подписка) или сайт изменился"
+                .to_string();
+        return;
+    }
     let voice = title["voices"]
         .as_array()
         .and_then(|voices| voices.get(app.voice_selected))
@@ -1403,6 +1435,64 @@ fn add_job(app: &mut App, tx: &mpsc::UnboundedSender<Msg>, socket: &Path) {
     }
     app.loading = true;
     spawn_call(socket, "add", params, tx.clone(), Msg::Added);
+}
+
+/// Открывает список серий для выбранной границы диапазона.
+fn open_range_picker(app: &mut App) {
+    let target = match app.title_block {
+        TitleBlock::From => TitleBlock::From,
+        TitleBlock::To => TitleBlock::To,
+        _ => return,
+    };
+    if app.episodes.is_empty() {
+        app.status = "у тайтла нет списка серий".to_string();
+        return;
+    }
+    let index = match target {
+        TitleBlock::From => app.range_from,
+        _ => app.range_to,
+    };
+    app.range_picker = Some((target, index));
+}
+
+/// Клавиши модального списка серий.
+fn handle_range_picker_key(key: KeyEvent, app: &mut App) {
+    let Some((target, mut index)) = app.range_picker else {
+        return;
+    };
+    // Для конца диапазона последний пункт — «до конца».
+    let len = match target {
+        TitleBlock::To => app.episodes.len() + 1,
+        _ => app.episodes.len(),
+    };
+    match key.code {
+        KeyCode::Esc | KeyCode::Char('q') => {
+            app.range_picker = None;
+            return;
+        }
+        KeyCode::Char('j') | KeyCode::Down => index = (index + 1).min(len.saturating_sub(1)),
+        KeyCode::Char('k') | KeyCode::Up => index = index.saturating_sub(1),
+        KeyCode::PageDown => index = (index + 10).min(len.saturating_sub(1)),
+        KeyCode::PageUp => index = index.saturating_sub(10),
+        KeyCode::Home => index = 0,
+        KeyCode::End => index = len.saturating_sub(1),
+        KeyCode::Enter | KeyCode::Char(' ') => {
+            match target {
+                TitleBlock::From => {
+                    app.range_from = index.min(app.episodes.len().saturating_sub(1));
+                    // Начало не может быть позже конца.
+                    if app.range_to < app.range_from {
+                        app.range_to = app.range_from;
+                    }
+                }
+                _ => app.range_to = index.max(app.range_from),
+            }
+            app.range_picker = None;
+            return;
+        }
+        _ => {}
+    }
+    app.range_picker = Some((target, index));
 }
 
 fn handle_queue_key(key: KeyEvent, app: &mut App, tx: &mpsc::UnboundedSender<Msg>, socket: &Path) {
@@ -1837,6 +1927,58 @@ mod tests {
             handle_title_key(press(KeyCode::Down), &mut app, &tx, socket);
         }
         assert_eq!(app.range_to, 5, "до конца");
+    }
+
+    #[test]
+    fn range_picker_selects_start_and_end() {
+        let mut app = App::new(None);
+        app.apply_title(Ok(series_title()));
+        let (tx, _rx) = mpsc::unbounded_channel();
+        let socket = Path::new("/tmp/rezka-test.sock");
+        let press = |code| KeyEvent::new(code, KeyModifiers::NONE);
+
+        app.title_block = TitleBlock::From;
+        handle_key(press(KeyCode::Enter), &mut app, &tx, socket);
+        assert_eq!(app.range_picker, Some((TitleBlock::From, 0)));
+        handle_key(press(KeyCode::Down), &mut app, &tx, socket);
+        handle_key(press(KeyCode::Down), &mut app, &tx, socket);
+        handle_key(press(KeyCode::Enter), &mut app, &tx, socket);
+        assert_eq!(app.range_picker, None);
+        assert_eq!(app.range_from, 2);
+        assert_eq!(app.range_params(), Some(("S01E03".into(), "end".into())));
+
+        // Конец: последний пункт — «до конца», а ниже начала опуститься нельзя.
+        app.title_block = TitleBlock::To;
+        handle_key(press(KeyCode::Enter), &mut app, &tx, socket);
+        assert_eq!(app.range_picker, Some((TitleBlock::To, 5)));
+        handle_key(press(KeyCode::Home), &mut app, &tx, socket);
+        handle_key(press(KeyCode::Down), &mut app, &tx, socket);
+        handle_key(press(KeyCode::Enter), &mut app, &tx, socket);
+        assert_eq!(app.range_to, app.range_from, "конец не раньше начала");
+
+        // Esc закрывает список без изменений.
+        handle_key(press(KeyCode::Enter), &mut app, &tx, socket);
+        handle_key(press(KeyCode::Esc), &mut app, &tx, socket);
+        assert_eq!(app.range_picker, None);
+        assert_eq!(app.range_to, app.range_from);
+    }
+
+    #[test]
+    fn add_without_voices_explains_and_does_not_call_daemon() {
+        let mut app = App::new(None);
+        app.apply_title(Ok(json!({
+            "title": {
+                "url": "https://rezka.ag/series/x",
+                "title": "Регион-лок",
+                "voices": [],
+                "seasons": [{ "number": 1, "episodes": [{ "number": 1 }] }]
+            }
+        })));
+        let (tx, _rx) = mpsc::unbounded_channel();
+        let socket = Path::new("/tmp/rezka-test.sock");
+        add_job(&mut app, &tx, socket);
+        assert!(app.status.contains("нет озвучек"), "status: {}", app.status);
+        assert!(!app.loading, "запрос в демон не отправлялся");
     }
 
     #[test]
