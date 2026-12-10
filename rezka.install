@@ -1,0 +1,14 @@
+post_install() {
+  echo "==> Rezka установлена."
+  echo "    Демон не включается автоматически. Для текущего пользователя:"
+  echo "      systemctl --user enable --now rezka.service"
+  echo "    Если раньше была ручная установка, удалите старый юнит и бинарник:"
+  echo "      rm -f ~/.config/systemd/user/rezka.service"
+  echo "      sudo rm -f /usr/local/bin/rezka"
+  echo "      systemctl --user daemon-reload"
+  echo "    Диагностика: rezka doctor (или rezka doctor --repair)"
+}
+
+post_upgrade() {
+  post_install
+}
