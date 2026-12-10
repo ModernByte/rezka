@@ -41,7 +41,9 @@ pub use naming::{
     MAX_SEGMENT_BYTES, NamingContext, NamingError, PlannedPath, download_root, extension_for,
     plan_path, render, sanitize_segment,
 };
-pub use search::{QualityOption, SearchPage, SearchQuery, SearchResult, TitleMetadata};
+pub use search::{
+    BrowseSection, QualityOption, SearchPage, SearchQuery, SearchResult, TitleMetadata,
+};
 pub use status::{ArtifactStatus, ArtifactTransitionError, JobStatus, JobTransitionError};
 pub use store::{
     CURRENT_SCHEMA_VERSION, RecoveryPolicy, RecoveryReport, Store, StoreError, StoredEvent,

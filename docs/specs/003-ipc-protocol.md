@@ -56,6 +56,7 @@
 | `ping` | проверка живости |
 | `add` | добавить тайтл в очередь |
 | `search` | поиск тайтлов (метаданные: постер, описание, год, рейтинг) |
+| `browse` | страница раздела каталога (популярное/фильмы/сериалы/…) |
 | `resolve` | только получить информацию (без постановки) |
 | `poster` | локальный файл постера из кэша демона |
 | `probe` | реальное качество выбранного потока |
@@ -71,10 +72,28 @@
 | `doctor` | диагностика |
 
 > **Реализация v0.34:** работают `hello`, `ping`, `add`, `search`, `resolve`,
-> `poster`, `probe`, `list`, `get`, `pause`, `resume`, `cancel`, `retry`,
-> `remove`, `set_priority`, `subscribe`, `doctor`;
+> `poster`, `probe`, `browse`, `list`, `get`, `pause`, `resume`, `cancel`,
+> `retry`, `remove`, `set_priority`, `subscribe`, `doctor`;
 > загрузчик в демоне обновляет статусы и прогресс, `get` отдаёт `files`.
 > Остальные команды — контракт на будущее.
+
+### Раздел каталога (`browse`)
+
+```json
+{ "id": "b1", "cmd": "browse", "params": { "section": "films", "page": 0 } }
+```
+
+`section`: `popular` | `films` | `series` | `cartoons` | `anime`;
+`page` — с нуля. Ответ:
+
+```json
+{ "section": "films", "page": 0,
+  "results": [ { "url": "…", "title": "…", "year": 1999,
+                 "category": "film", "poster_url": "…" } ],
+  "has_more": true }
+```
+
+Ошибка сети/разметки — `search_failed` (`retryable` только для transient).
 
 ### Карточка тайтла (`resolve`)
 
@@ -320,7 +339,7 @@
 Первое сообщение соединения:
 
 ```json
-{ "cmd": "hello", "params": { "protocol_version": 9, "client": "noctalia-plugin/0.1" } }
+{ "cmd": "hello", "params": { "protocol_version": 10, "client": "noctalia-plugin/0.1" } }
 ```
 
 Сервер отвечает поддерживаемой версией и списком capabilities. Несовместимость
@@ -334,7 +353,8 @@
 `subscribe` и capability `subscribe` (FR-101); v6 — команда `set_priority` и
 событие `job.priority` (FR-134); v7 — команда `poster` и код ошибки
 `poster_failed` (FR-137); v8 — команда `probe` (FR-006/012/018);
-v9 — команда `remove` (удаление задач вместе с файлами).
+v9 — команда `remove` (удаление задач вместе с файлами);
+v10 — команда `browse` (разделы каталога).
 
 ## Ошибки
 
@@ -343,7 +363,7 @@ v9 — команда `remove` (удаление задач вместе с фа
 `unsupported_version`. Флаг `retryable` указывает клиенту, имеет ли смысл
 повторить.
 
-## Реализация сервера (v9)
+## Реализация сервера (v10)
 
 - `rezka-ipc::Server::bind(path)` создаёт Unix-сокет и выставляет права `0600`.
 - Устаревший сокет удаляется **только** если это действительно сокет; если на
@@ -356,7 +376,7 @@ v9 — команда `remove` (удаление задач вместе с фа
   [ADR-0014](../adr/0014-async-ipc-handler.md).
 - Демон (`rezka-daemon`) реализует `add`, `get`, `list`, `poster`, `probe`,
   `doctor`; capabilities: `ping`, `list`, `get`, `add`, `search`, `resolve`,
-  `poster`, `probe`, `pause`, `resume`, `cancel`, `retry`, `remove`,
+  `poster`, `probe`, `browse`, `pause`, `resume`, `cancel`, `retry`, `remove`,
   `set_priority`, `subscribe`, `doctor`.
 - `subscribe`: сервер отвечает ack и пересылает события из
   `rezka-daemon::EventBus` (broadcast); доменные события публикуются после

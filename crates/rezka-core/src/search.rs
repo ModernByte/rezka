@@ -41,6 +41,46 @@ impl SearchQuery {
     }
 }
 
+/// Раздел каталога для навигации без текстового запроса.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BrowseSection {
+    /// Популярное.
+    Popular,
+    /// Фильмы.
+    Films,
+    /// Сериалы.
+    Series,
+    /// Мультфильмы.
+    Cartoons,
+    /// Аниме.
+    Anime,
+}
+
+impl BrowseSection {
+    /// Стабильное строковое представление (IPC/кэш).
+    pub fn as_str(self) -> &'static str {
+        match self {
+            BrowseSection::Popular => "popular",
+            BrowseSection::Films => "films",
+            BrowseSection::Series => "series",
+            BrowseSection::Cartoons => "cartoons",
+            BrowseSection::Anime => "anime",
+        }
+    }
+
+    /// Соответствующая категория (у «Популярного» её нет).
+    pub fn category(self) -> Option<Category> {
+        match self {
+            BrowseSection::Popular => None,
+            BrowseSection::Films => Some(Category::Film),
+            BrowseSection::Series => Some(Category::Series),
+            BrowseSection::Cartoons => Some(Category::Cartoon),
+            BrowseSection::Anime => Some(Category::Anime),
+        }
+    }
+}
+
 /// Один результат поиска.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SearchResult {

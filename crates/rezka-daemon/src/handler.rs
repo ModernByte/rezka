@@ -11,8 +11,8 @@ use rezka_core::{
     SearchQuery, Source, Store, StreamProtocol, TitleKind, VoiceId,
 };
 use rezka_ipc::{
-    AddParams, ErrorBody, ErrorCode, GetParams, Handler, JobCmdParams, PosterParams, ProbeParams,
-    RemoveParams, Request, ResolveParams, Response, SearchParams, SetPriorityParams,
+    AddParams, BrowseParams, ErrorBody, ErrorCode, GetParams, Handler, JobCmdParams, PosterParams,
+    ProbeParams, RemoveParams, Request, ResolveParams, Response, SearchParams, SetPriorityParams,
 };
 use rezka_resolver::{
     QualityProbe, RealQuality, ResolveError, ResolveOpts, ResolvedTitle, ResolvedVoice, Resolver,
@@ -487,6 +487,35 @@ impl DaemonHandler {
 
 impl DaemonHandler {
     /// `resolve`: метаданные тайтла без постановки в очередь (карточка).
+    /// `browse`: страница раздела каталога без текстового запроса.
+    async fn browse(&self, request: Request) -> Response {
+        let params: BrowseParams = match serde_json::from_value(request.params.clone()) {
+            Ok(params) => params,
+            Err(err) => {
+                return bad_request(request.id, format!("некорректные параметры: {err}"));
+            }
+        };
+        match self.search.browse(params.section, params.page).await {
+            Ok(page) => Response::ok(
+                request.id,
+                json!({
+                    "section": params.section.as_str(),
+                    "page": params.page,
+                    "results": page.results,
+                    "has_more": page.has_more,
+                }),
+            ),
+            Err(err) => {
+                let retryable = matches!(err, SearchError::Transient(_));
+                tracing::warn!(error = %err, section = params.section.as_str(), "раздел не загрузился");
+                Response::err(
+                    request.id,
+                    ErrorBody::new(ErrorCode::SearchFailed, err.to_string(), retryable),
+                )
+            }
+        }
+    }
+
     async fn resolve(&self, request: Request) -> Response {
         let params: ResolveParams = match serde_json::from_value(request.params.clone()) {
             Ok(params) => params,
@@ -837,6 +866,7 @@ impl Handler for DaemonHandler {
             "get" => self.get(request),
             "add" => self.add(request).await,
             "search" => self.search(request).await,
+            "browse" => self.browse(request).await,
             "resolve" => self.resolve(request).await,
             "pause" => self.control(request, JobAction::Pause),
             "resume" => self.control(request, JobAction::Resume),
@@ -2157,7 +2187,9 @@ mod tests {
             ],
             has_more: true,
         };
-        let provider = rezka_search::StaticSearchProvider::new().with_page("матрица", page);
+        let provider = rezka_search::StaticSearchProvider::new()
+            .with_page("матрица", page.clone())
+            .with_browse(rezka_core::BrowseSection::Films, 0, page);
         let (handler, _store) = shared_handler();
         handler.with_search(Arc::new(provider))
     }
@@ -2173,6 +2205,24 @@ mod tests {
         assert_eq!(results[0]["title"], "Матрица");
         assert_eq!(results[0]["category"], "film");
         assert_eq!(results[1]["category"], "series");
+    }
+
+    #[tokio::test]
+    async fn browse_returns_section_results() {
+        let handler = search_handler();
+        let result =
+            ok_result(call(&handler, "browse", json!({ "section": "films", "page": 0 })).await);
+        assert_eq!(result["section"], "films");
+        assert_eq!(result["page"], 0);
+        assert_eq!(result["results"].as_array().unwrap().len(), 2);
+    }
+
+    #[tokio::test]
+    async fn browse_rejects_unknown_section() {
+        let handler = search_handler();
+        let response = call(&handler, "browse", json!({ "section": "nope" })).await;
+        assert!(!response.ok);
+        assert_eq!(response.error.unwrap().code, "bad_request");
     }
 
     #[tokio::test]

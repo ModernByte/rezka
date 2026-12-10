@@ -12,8 +12,8 @@ use serde_json::Value;
 
 use crate::theme;
 use crate::{
-    App, Combo, Focus, LayoutMode, PendingRemove, Screen, SidebarItem, TitleBlock,
-    subtitle_choice_label,
+    App, Combo, Focus, GridPoster, LayoutMode, PendingRemove, Screen, SidebarItem, TitleBlock,
+    browse_label, subtitle_choice_label,
 };
 
 /// Рисует текущий экран.
@@ -451,6 +451,7 @@ fn draw_narrow(frame: &mut Frame<'_>, area: Rect, app: &mut App) {
 fn draw_content(frame: &mut Frame<'_>, area: Rect, app: &mut App) {
     match app.screen {
         Screen::Search => draw_search(frame, area, app),
+        Screen::Browse => draw_browse(frame, area, app),
         Screen::Title => draw_title(frame, area, app),
         Screen::Queue => draw_queue_screen(frame, area, app),
     }
@@ -534,6 +535,200 @@ fn draw_search(frame: &mut Frame<'_>, area: Rect, app: &mut App) {
             inner,
         );
     }
+}
+
+/// Сетка каталога: адаптивное число колонок, постер + название под ним.
+fn draw_browse(frame: &mut Frame<'_>, area: Rect, app: &mut App) {
+    let section = app
+        .browse_section
+        .unwrap_or(rezka_core::BrowseSection::Popular);
+    let title = format!(" {} · {} ", browse_label(section), app.results.len());
+    let block = theme::panel(title);
+    let inner = block.inner(area);
+    frame.render_widget(block, area);
+    app.hits.grid.clear();
+    app.hits.grid_offset = 0;
+    app.grid_visible.clear();
+
+    if app.results.is_empty() {
+        let text = if app.loading {
+            "загрузка раздела…"
+        } else {
+            "в разделе пока ничего нет"
+        };
+        frame.render_widget(
+            Paragraph::new(Line::from(Span::styled(
+                text,
+                Style::default().fg(theme::MUTED),
+            )))
+            .alignment(Alignment::Center),
+            inner,
+        );
+        return;
+    }
+
+    const CELL_W: u16 = 18;
+    const CELL_H: u16 = 13;
+    let cols = (inner.width / CELL_W).max(1) as usize;
+    let rows = (inner.height / CELL_H).max(1) as usize;
+    app.grid_cols = cols;
+    app.grid_rows = rows;
+
+    let selected = app.selected.min(app.results.len().saturating_sub(1));
+    let selected_row = selected / cols;
+    let total_rows = app.results.len().div_ceil(cols);
+    let mut offset = app.grid_row_offset.min(total_rows.saturating_sub(1));
+    if selected_row < offset {
+        offset = selected_row;
+    } else if selected_row >= offset + rows {
+        offset = selected_row + 1 - rows;
+    }
+    if total_rows <= rows {
+        offset = 0;
+    }
+    app.grid_row_offset = offset;
+
+    let start = offset * cols;
+    let grid_width = cols as u16 * CELL_W;
+    let x0 = inner.x + inner.width.saturating_sub(grid_width) / 2;
+    app.hits.grid_offset = start;
+
+    for row in 0..rows {
+        for col in 0..cols {
+            let index = start + row * cols + col;
+            if index >= app.results.len() {
+                break;
+            }
+            let cell = Rect {
+                x: x0 + col as u16 * CELL_W,
+                y: inner.y + row as u16 * CELL_H,
+                width: CELL_W,
+                height: CELL_H,
+            };
+            app.hits.grid.push(cell);
+            app.grid_visible.push(index);
+            let item = app.results[index].clone();
+            let is_selected = index == selected;
+            let url = item["poster_url"].as_str().map(str::to_string);
+            let poster = url.as_ref().and_then(|url| app.grid_posters.get_mut(url));
+            draw_grid_cell(frame, cell, &item, is_selected, poster);
+        }
+    }
+}
+
+/// Ячейка сетки: постер, название и год/рейтинг.
+fn draw_grid_cell(
+    frame: &mut Frame<'_>,
+    cell: Rect,
+    item: &Value,
+    selected: bool,
+    poster: Option<&mut GridPoster>,
+) {
+    let poster_h = cell.height.saturating_sub(3);
+    let poster_area = Rect {
+        x: cell.x,
+        y: cell.y,
+        width: cell.width.saturating_sub(1),
+        height: poster_h,
+    };
+    match poster {
+        Some(GridPoster::Ready(protocol)) => {
+            frame.render_stateful_widget(StatefulImage::new(), poster_area, protocol.as_mut());
+        }
+        Some(GridPoster::Loading) => {
+            frame.render_widget(
+                Paragraph::new(Line::from(Span::styled(
+                    "…",
+                    Style::default().fg(theme::DIM),
+                )))
+                .alignment(Alignment::Center),
+                poster_area,
+            );
+        }
+        _ => {
+            let title = item["title"].as_str().unwrap_or("?");
+            let initial = title.chars().next().unwrap_or('?');
+            frame.render_widget(
+                Paragraph::new(Text::from(vec![
+                    Line::from(""),
+                    Line::from(Span::styled(
+                        initial.to_string(),
+                        Style::default().fg(theme::DIM),
+                    )),
+                ]))
+                .alignment(Alignment::Center)
+                .style(Style::default().bg(theme::SELECT_BG)),
+                poster_area,
+            );
+        }
+    }
+
+    let title = item["title"].as_str().unwrap_or("?");
+    let title = truncate_chars(title, cell.width.saturating_sub(2) as usize);
+    let title_style = if selected {
+        Style::default()
+            .bg(theme::ACCENT_TINT)
+            .fg(theme::ACCENT)
+            .add_modifier(Modifier::BOLD)
+    } else {
+        Style::default().fg(theme::TEXT)
+    };
+    let title_line = Line::from(vec![
+        Span::styled(
+            if selected { "▌" } else { " " },
+            Style::default().fg(theme::ACCENT),
+        ),
+        Span::styled(title, title_style),
+    ]);
+    frame.render_widget(
+        Paragraph::new(title_line),
+        Rect {
+            x: cell.x,
+            y: cell.y + poster_h,
+            width: cell.width,
+            height: 1,
+        },
+    );
+
+    let mut meta = Vec::new();
+    if let Some(year) = item["year"].as_u64() {
+        meta.push(year.to_string());
+    }
+    if let Some(rating) = item["rating"].as_f64() {
+        if !meta.is_empty() {
+            meta.push(" • ".to_string());
+        }
+        meta.push(format!("\u{f005} {rating:.1}"));
+    }
+    if !meta.is_empty() {
+        frame.render_widget(
+            Paragraph::new(Line::from(Span::styled(
+                meta.concat(),
+                Style::default().fg(theme::MUTED),
+            )))
+            .alignment(Alignment::Center),
+            Rect {
+                x: cell.x,
+                y: cell.y + poster_h + 1,
+                width: cell.width.saturating_sub(1),
+                height: 1,
+            },
+        );
+    }
+}
+
+/// Обрезает строку до `width` символов (добавляя `…`, если не влезла).
+fn truncate_chars(text: &str, width: usize) -> String {
+    if width == 0 {
+        return String::new();
+    }
+    let mut chars = text.chars();
+    let mut out: String = chars.by_ref().take(width).collect();
+    if chars.next().is_some() && width > 1 {
+        out.pop();
+        out.push('…');
+    }
+    out
 }
 
 fn result_line(item: &Value) -> Line<'static> {
@@ -1644,6 +1839,14 @@ fn draw_footer(frame: &mut Frame<'_>, area: Rect, app: &App, mode: LayoutMode) {
             format!(" {status}"),
             Style::default().fg(theme::MUTED),
         ))
+    } else if app.screen == Screen::Browse {
+        key_hints(&[
+            ("↑↓←→", "Сетка"),
+            ("Enter", "Открыть"),
+            ("/", "Поиск"),
+            ("g", "Очередь"),
+            ("?", "Помощь"),
+        ])
     } else if mode == LayoutMode::Full && app.screen == Screen::Queue {
         key_hints(&[
             ("↑↓", "Задача"),
@@ -2137,6 +2340,30 @@ mod tests {
         terminal.draw(|frame| draw(frame, &mut app)).unwrap();
         let quality_border = terminal.backend().buffer()[(102, 3)].fg;
         assert_eq!(quality_border, theme::BORDER, "невыбранный блок приглушён");
+    }
+
+    #[test]
+    fn browse_grid_adapts_and_renders_titles() {
+        let mut app = App::new(None);
+        app.screen = crate::Screen::Browse;
+        app.browse_section = Some(rezka_core::BrowseSection::Films);
+        app.results = (0..6)
+            .map(|index| {
+                json!({
+                    "title": format!("Фильм {index}"),
+                    "year": 2020,
+                    "poster_url": Value::Null,
+                    "url": format!("https://rezka.ag/films/{index}"),
+                })
+            })
+            .collect();
+        let text = buffer_text(&mut app, 140, 45);
+        for index in 0..6 {
+            assert!(text.contains(&format!("Фильм {index}")), "ячейка {index}");
+        }
+        assert!(app.grid_cols >= 3, "несколько колонок на широком экране");
+        assert_eq!(app.hits.grid.len(), 6, "все шесть ячеек видимы");
+        assert!(text.contains("Фильмы · 6"), "заголовок раздела");
     }
 
     #[test]

@@ -22,8 +22,11 @@
 #[async_trait]
 trait SearchProvider: Send + Sync {
     async fn search(&self, query: &SearchQuery) -> Result<SearchPage>;
+    async fn browse(&self, section: BrowseSection, page: u32) -> Result<SearchPage>;
     async fn title_metadata(&self, url: &str) -> Result<TitleMetadata>;
 }
+
+enum BrowseSection { Popular, Films, Series, Cartoons, Anime }
 
 struct SearchQuery {
     text: String,
@@ -52,15 +55,21 @@ struct SearchPage {
 
 ## Поведение
 
-1. **Стратегия:** API → при неудаче HTML-парсер (автопереключение + метрика).
-2. Запрос с debounce (≈250–400 мс) при вводе; отмена предыдущего запроса.
+1. **Стратегия:** API → при неудаче HTML-парсер (авто­переключение + метрика).
+2. Живой поиск в TUI: после паузы **500 мс** и не менее **3 символов**;
+   новый ввод перезапускает паузу, устаревшие ответы отбрасываются.
 3. Ответ нормализуется в `SearchResult` независимо от источника.
 4. Постер: возвращаем `poster_url`; загрузка/декодирование — на стороне клиента
    (SPEC 011).
 5. Кэш: `search` — короткий TTL; `title_metadata` — длинный TTL (SPEC 002/кэш).
 6. Карточка в IPC — команда `resolve` (SPEC 003): возвращает `ResolvedTitle`
    из resolver'а, включая постер, описание, озвучки и сезоны.
-6. Пагинация: `page`/`has_more` (FR-125).
+7. Пагинация: `page`/`has_more` (FR-125).
+8. **Разделы каталога** (`browse`): без текстового запроса открывают
+   `popular/`, `films/`, `series/`, `cartoons/`, `animation/`; страница
+   `page` (с нуля) — путь `…/page/N/`. Для «Популярного» пробуются
+   `popular/` и `top/` (зеркала различаются). Разметка та же, что у поиска
+   (`b-content__inline_item`), поэтому используется общий парсер.
 
 ## Ошибки
 

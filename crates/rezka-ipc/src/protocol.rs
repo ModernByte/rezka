@@ -3,7 +3,7 @@
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use rezka_core::Priority;
+use rezka_core::{BrowseSection, Priority};
 
 /// Версия протокола. Поднимается при несовместимых изменениях.
 ///
@@ -15,7 +15,9 @@ use rezka_core::Priority;
 /// v6: команда `set_priority` и событие `job.priority`.
 /// v7: команда `poster` — локальный файл постера из кэша демона.
 /// v8: команда `probe` — реальное качество потока (FR-006/012/018).
-pub const PROTOCOL_VERSION: u32 = 9;
+/// v9: команда `remove` — удаление задач (опционально с файлами).
+/// v10: команда `browse` — разделы каталога (популярное/фильмы/…).
+pub const PROTOCOL_VERSION: u32 = 10;
 
 /// Входящий запрос от клиента.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -210,6 +212,16 @@ pub struct GetParams {
 pub struct ResolveParams {
     /// URL страницы тайтла.
     pub url: String,
+}
+
+/// Параметры команды `browse`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BrowseParams {
+    /// Раздел каталога.
+    pub section: BrowseSection,
+    /// Номер страницы (с нуля).
+    #[serde(default)]
+    pub page: u32,
 }
 
 /// Параметры поиска (`search`).
