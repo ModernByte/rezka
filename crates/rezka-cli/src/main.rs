@@ -701,7 +701,13 @@ fn path_binaries() -> Vec<PathBuf> {
     let mut found = Vec::new();
     for directory in std::env::split_paths(&path) {
         let candidate = directory.join("rezka");
-        if candidate.is_file() && !found.contains(&candidate) {
+        if !candidate.is_file() {
+            continue;
+        }
+        // /bin, /sbin и /usr/sbin на Arch — симлинки на /usr/bin: без
+        // канонизации doctor видел бы «несколько rezka» там, где файл один.
+        let candidate = std::fs::canonicalize(&candidate).unwrap_or(candidate);
+        if !found.contains(&candidate) {
             found.push(candidate);
         }
     }
@@ -757,7 +763,9 @@ fn systemd_state() -> Option<String> {
 
 /// `rezka doctor` — диагностика установки, демона и конфликтов в `PATH`.
 fn run_doctor(socket: &Path, config_path: &Path, repair: bool) -> ExitCode {
-    let current = std::env::current_exe().ok();
+    let current = std::env::current_exe()
+        .ok()
+        .map(|path| std::fs::canonicalize(&path).unwrap_or(path));
     println!("rezka {}", env!("CARGO_PKG_VERSION"));
     println!("os: {}/{}", std::env::consts::OS, std::env::consts::ARCH);
     println!(
