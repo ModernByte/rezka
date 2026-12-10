@@ -944,7 +944,7 @@ fn episode_range_json(range: &EpisodeRange) -> Value {
 
 fn resolve_error(id: String, err: ResolveError) -> Response {
     let (code, retryable) = match &err {
-        ResolveError::NoMatch(_) => (ErrorCode::NotFound, false),
+        ResolveError::NoMatch(_) | ResolveError::Unavailable(_) => (ErrorCode::NotFound, false),
         ResolveError::Permanent(_) | ResolveError::Parse(_) => (ErrorCode::ResolverFailed, false),
         ResolveError::Transient(_) | ResolveError::Challenge(_) => {
             (ErrorCode::ResolverFailed, true)

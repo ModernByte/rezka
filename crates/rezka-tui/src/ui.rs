@@ -28,6 +28,10 @@ pub fn draw(frame: &mut Frame<'_>, app: &mut App) {
         LayoutMode::Compact | LayoutMode::Minimal => draw_narrow(frame, area, app),
     }
 
+    if app.range_picker.is_some() {
+        draw_range_picker(frame, area, app);
+    }
+
     if app.help {
         draw_help(frame, area);
     }
@@ -788,7 +792,7 @@ fn split_options(area: Rect, quality_rows: usize, voice_rows: usize, series: boo
 fn draw_range(frame: &mut Frame<'_>, area: Rect, app: &mut App) {
     let from_focused = app.focus == Focus::Content && app.title_block == TitleBlock::From;
     let to_focused = app.focus == Focus::Content && app.title_block == TitleBlock::To;
-    let block = theme::panel_focused(" Диапазон серий ", from_focused || to_focused);
+    let block = theme::panel_focused(" Диапазон серий · Enter ", from_focused || to_focused);
     let inner = block.inner(area);
     frame.render_widget(block, area);
 
@@ -1050,6 +1054,70 @@ fn draw_choice_row(
             )))
             .alignment(Alignment::Right),
             right_area,
+        );
+    }
+}
+
+/// Модальный список серий: выбор начала или конца диапазона.
+fn draw_range_picker(frame: &mut Frame<'_>, area: Rect, app: &mut App) {
+    let Some((target, selected)) = app.range_picker else {
+        return;
+    };
+    let title = match target {
+        TitleBlock::From => " Начало диапазона ",
+        _ => " Конец диапазона ",
+    };
+    let available = area.width.saturating_sub(4);
+    let width = if available < 20 {
+        available
+    } else {
+        available.min(34)
+    };
+    let rows = match target {
+        TitleBlock::To => app.episodes.len() + 1,
+        _ => app.episodes.len(),
+    };
+    let height = (rows as u16 + 2).min(area.height.saturating_sub(2)).max(3);
+    let popup = Rect {
+        x: area.x + area.width.saturating_sub(width) / 2,
+        y: area.y + area.height.saturating_sub(height) / 2,
+        width,
+        height,
+    };
+    frame.render_widget(Clear, popup);
+    let block = theme::panel_focused(title, true);
+    let inner = block.inner(popup);
+    frame.render_widget(block, popup);
+
+    let visible = inner.height as usize;
+    let offset = list_offset(selected, rows.max(1), visible);
+    for (slot, index) in (offset..rows).take(visible).enumerate() {
+        let is_last = match target {
+            TitleBlock::To => index == app.episodes.len(),
+            _ => false,
+        };
+        let label = if is_last {
+            "до конца".to_string()
+        } else {
+            app.episode_label(index)
+        };
+        let active = index == selected;
+        let style = if active {
+            Style::default()
+                .bg(theme::ACCENT_TINT)
+                .fg(theme::ACCENT)
+                .add_modifier(Modifier::BOLD)
+        } else {
+            Style::default().fg(theme::TEXT)
+        };
+        frame.render_widget(
+            Paragraph::new(Line::from(Span::styled(format!("  {label}"), style))),
+            Rect {
+                x: inner.x,
+                y: inner.y + slot as u16,
+                width: inner.width,
+                height: 1,
+            },
         );
     }
 }

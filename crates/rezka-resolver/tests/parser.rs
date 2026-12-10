@@ -273,3 +273,35 @@ fn seasons_helper_matches_episode_refs() {
         EpisodeRef::new(2, 2)
     );
 }
+
+#[test]
+fn restricted_page_reports_unavailable() {
+    // Реальная страница 2026-12: списка озвучек нет, плеер показывает
+    // региональную заглушку. Это не ошибка парсера — качать нечего.
+    let html = r#"
+        <h1 itemprop="name">Айда!</h1>
+        <div id="ownplayer" class="b-player__holder_ext">
+          <div class="b-player__restricted">
+            <span class="b-player__restricted__block_message">
+              К сожалению, это видео не доступно в вашем регионе
+            </span>
+          </div>
+        </div>
+    "#;
+    let page = url("https://rezka.ag/series/drama/93689-ayda-2026-latest.html");
+    match parse_title_page(html, &page) {
+        Err(ResolveError::Unavailable(message)) => {
+            assert!(message.contains("регион"), "сообщение: {message}");
+        }
+        other => panic!("ожидали Unavailable, получили: {other:?}"),
+    }
+}
+
+#[test]
+fn page_without_voices_but_playable_is_parsed() {
+    // Заглушки нет — resolve отдаёт карточку, а add объяснит отсутствие озвучек.
+    let html = r#"<h1 itemprop="name">Сериал</h1>"#;
+    let page = url("https://rezka.ag/series/drama/1-x.html");
+    let title = parse_title_page(html, &page).unwrap();
+    assert!(title.voices.is_empty());
+}
