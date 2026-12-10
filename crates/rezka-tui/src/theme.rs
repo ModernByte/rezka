@@ -68,11 +68,6 @@ pub fn radio(selected: bool) -> &'static str {
     if selected { "\u{f192}" } else { "\u{f10c}" }
 }
 
-/// Чекбокс (Nerd Font, тот же размер, что и радио-индикатор).
-pub fn checkbox(checked: bool) -> &'static str {
-    if checked { "\u{f046}" } else { "\u{f096}" }
-}
-
 /// Заголовок раздела.
 pub fn heading(text: impl Into<String>) -> Line<'static> {
     Line::from(ratatui::text::Span::styled(

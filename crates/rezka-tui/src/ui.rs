@@ -11,7 +11,9 @@ use ratatui_image::StatefulImage;
 use serde_json::Value;
 
 use crate::theme;
-use crate::{App, Focus, LayoutMode, Screen, SidebarItem, TitleBlock, quality_count, voice_count};
+use crate::{
+    App, Combo, Focus, LayoutMode, Screen, SidebarItem, TitleBlock, subtitle_choice_label,
+};
 
 /// Рисует текущий экран.
 pub fn draw(frame: &mut Frame<'_>, app: &mut App) {
@@ -28,8 +30,8 @@ pub fn draw(frame: &mut Frame<'_>, app: &mut App) {
         LayoutMode::Compact | LayoutMode::Minimal => draw_narrow(frame, area, app),
     }
 
-    if app.range_picker.is_some() {
-        draw_range_picker(frame, area, app);
+    if app.combo.is_some() {
+        draw_combo(frame, area, app);
     }
 
     if app.help {
@@ -562,7 +564,7 @@ fn draw_title(frame: &mut Frame<'_>, area: Rect, app: &mut App) {
         draw_queue_panel(frame, queue_area, app);
     } else {
         // Одноколоночный стек: высота панелей выбора зависит от контента.
-        let desired = options_desired_height(quality_count(app), voice_count(app), app.is_series());
+        let desired = options_desired_height(app.is_series());
         let options_height = desired.min(area.height.saturating_sub(12)).max(7);
         let [card_area, options_area, queue_area] = Layout::vertical([
             Constraint::Min(8),
@@ -725,8 +727,14 @@ fn draw_card(frame: &mut Frame<'_>, area: Rect, app: &mut App) {
 
 fn draw_options(frame: &mut Frame<'_>, area: Rect, app: &mut App) {
     let series = app.is_series();
-    let [quality_area, voice_area, range_area, subs_area, button_area] =
-        split_options(area, quality_count(app), voice_count(app), series);
+    let [
+        quality_area,
+        voice_area,
+        _filler,
+        range_area,
+        subs_area,
+        button_area,
+    ] = split_options(area, series);
 
     draw_qualities(frame, quality_area, app);
     draw_voices(frame, voice_area, app);
@@ -737,50 +745,37 @@ fn draw_options(frame: &mut Frame<'_>, area: Rect, app: &mut App) {
     draw_add_button(frame, button_area, app);
 }
 
-/// Желаемая высота блока опций с учётом числа строк контента.
-fn options_desired_height(quality_rows: usize, voice_rows: usize, series: bool) -> u16 {
-    // Рамки двух списков (по 2), диапазон (2 строки + рамка у сериалов),
-    // субтитры (2 строки + рамка) и кнопка (3).
-    let quality = quality_rows.max(1) as u16 + 2;
-    let voices = voice_rows.max(1) as u16 + 2;
-    quality + voices + if series { 4 } else { 0 } + 4 + 3
+/// Желаемая высота блока опций: три комбобокса по 3 строки, диапазон (4) и
+/// кнопка (3).
+fn options_desired_height(series: bool) -> u16 {
+    if series { 16 } else { 12 }
 }
 
-/// Делит колонку опций: списки качества и озвучки растягиваются под контент.
-///
-/// Если места хватает — обе панели показывают все строки, а лишняя высота
-/// распределяется между ними. Если не хватает — сжимаются пропорционально
-/// (не ниже трёх строк), а списки прокручиваются, удерживая выбранную строку.
-fn split_options(area: Rect, quality_rows: usize, voice_rows: usize, series: bool) -> [Rect; 5] {
-    let button_h = 3u16.min(area.height);
-    let subs_h = 4u16.min(area.height.saturating_sub(button_h));
+/// Делит колонку опций. Комбобоксы занимают по три строки, лишняя высота
+/// уходит в промежуток между выбором и кнопкой, чтобы кнопка была внизу.
+fn split_options(area: Rect, series: bool) -> [Rect; 6] {
+    // Приоритет при нехватке места: качество и озвучка, затем кнопка, затем
+    // субтитры и диапазон.
+    let quality_h = 3u16.min(area.height);
+    let voice_h = 3u16.min(area.height.saturating_sub(quality_h));
+    let button_h = 3u16.min(area.height.saturating_sub(quality_h + voice_h));
+    let subs_h = 3u16.min(area.height.saturating_sub(quality_h + voice_h + button_h));
     let range_h = if series {
-        4u16.min(area.height.saturating_sub(button_h + subs_h))
+        4u16.min(
+            area.height
+                .saturating_sub(quality_h + voice_h + button_h + subs_h),
+        )
     } else {
         0
     };
-    let remaining = area.height.saturating_sub(button_h + subs_h + range_h);
-
-    let quality_want = quality_rows.max(1) as u16 + 2;
-    let voice_want = voice_rows.max(1) as u16 + 2;
-    let (quality_h, voice_h) = if quality_want + voice_want <= remaining {
-        let extra = remaining - quality_want - voice_want;
-        let quality_extra = extra / 2;
-        (
-            quality_want + quality_extra,
-            voice_want + extra - quality_extra,
-        )
-    } else {
-        let total = quality_want + voice_want;
-        let min = 3u16.min(remaining);
-        let quality_h = ((remaining as u32 * quality_want as u32) / total.max(1) as u32) as u16;
-        let quality_h = quality_h.clamp(min, remaining.saturating_sub(min).max(min));
-        (quality_h, remaining.saturating_sub(quality_h))
-    };
+    let filler_h = area
+        .height
+        .saturating_sub(quality_h + voice_h + button_h + subs_h + range_h);
 
     Layout::vertical([
         Constraint::Length(quality_h),
         Constraint::Length(voice_h),
+        Constraint::Length(filler_h),
         Constraint::Length(range_h),
         Constraint::Length(subs_h),
         Constraint::Length(button_h),
@@ -863,51 +858,24 @@ fn list_offset(selected: usize, len: usize, visible: usize) -> usize {
 
 fn draw_qualities(frame: &mut Frame<'_>, area: Rect, app: &mut App) {
     let focused = app.focus == Focus::Content && app.title_block == TitleBlock::Quality;
-    let block = theme::panel_focused(" Выбор качества ", focused);
-    let inner = block.inner(area);
-    frame.render_widget(block, area);
-
+    let count = raw_quality_count(app);
     let options = quality_options(app.title.as_ref());
-    let visible = inner.height as usize;
-    let offset = list_offset(
-        app.quality_selected.min(options.len().saturating_sub(1)),
-        options.len(),
-        visible,
-    );
-    app.hits.quality_offset = offset;
-
-    for (slot, index) in (offset..options.len()).take(visible).enumerate() {
-        let (label, size) = &options[index];
-        let selected = index == app.quality_selected.min(options.len().saturating_sub(1));
-        let y = inner.y + slot as u16;
-        app.hits.quality.push(Rect {
-            x: inner.x,
-            y,
-            width: inner.width,
-            height: 1,
-        });
-        // Предупреждение о реальном качестве — только у выбранной строки
-        // (FR-006): probe идёт по текущему выбору.
-        let label = if selected {
-            probe_label(app, label)
-        } else {
-            label.clone()
-        };
-        draw_choice_row(
-            frame,
-            Rect {
-                x: inner.x,
-                y,
-                width: inner.width,
-                height: 1,
-            },
-            selected,
-            focused && selected,
-            theme::radio(selected),
-            &label,
-            size.as_deref(),
-        );
-    }
+    let index = app.quality_selected.min(options.len().saturating_sub(1));
+    let raw = options
+        .get(index)
+        .map(|(label, _)| label.as_str())
+        .unwrap_or("нет данных");
+    let label = if count > 0 {
+        probe_label(app, raw)
+    } else {
+        raw.to_string()
+    };
+    let title = if count > 0 {
+        format!(" Качество · {count} ")
+    } else {
+        " Качество ".to_string()
+    };
+    draw_combo_panel(frame, area, &title, &label, focused, &mut app.hits.quality);
 }
 
 /// Метка качества с пометкой `(i) 720p`, если сервер отдаёт ниже заявленного.
@@ -924,89 +892,90 @@ fn probe_label(app: &App, label: &str) -> String {
     }
 }
 
+/// Число качеств из карточки без подстановки «лучшее доступное».
+fn raw_quality_count(app: &App) -> usize {
+    app.title
+        .as_ref()
+        .and_then(|title| title["qualities"].as_array())
+        .map(Vec::len)
+        .unwrap_or(0)
+}
+
 fn draw_voices(frame: &mut Frame<'_>, area: Rect, app: &mut App) {
     let focused = app.focus == Focus::Content && app.title_block == TitleBlock::Voice;
-    let block = theme::panel_focused(" Озвучка ", focused);
-    let inner = block.inner(area);
-    frame.render_widget(block, area);
-
     let voices = app
         .title
         .as_ref()
         .and_then(|title| title["voices"].as_array())
         .cloned()
         .unwrap_or_default();
-    let visible = inner.height as usize;
-    let offset = list_offset(
-        app.voice_selected.min(voices.len().saturating_sub(1)),
-        voices.len(),
-        visible,
-    );
-    app.hits.voice_offset = offset;
-
-    for (slot, index) in (offset..voices.len()).take(visible).enumerate() {
-        let voice = &voices[index];
-        let selected = index == app.voice_selected.min(voices.len().saturating_sub(1));
-        let name = voice["name"].as_str().unwrap_or("?");
-        let y = inner.y + slot as u16;
-        app.hits.voices.push(Rect {
-            x: inner.x,
-            y,
-            width: inner.width,
-            height: 1,
-        });
-        draw_choice_row(
-            frame,
-            Rect {
-                x: inner.x,
-                y,
-                width: inner.width,
-                height: 1,
-            },
-            selected,
-            focused && selected,
-            theme::radio(selected),
-            name,
-            None,
-        );
-    }
+    let index = app.voice_selected.min(voices.len().saturating_sub(1));
+    let label = voices
+        .get(index)
+        .and_then(|voice| voice["name"].as_str())
+        .unwrap_or("нет озвучек")
+        .to_string();
+    let title = if voices.is_empty() {
+        " Озвучка ".to_string()
+    } else {
+        format!(" Озвучка · {} ", voices.len())
+    };
+    draw_combo_panel(frame, area, &title, &label, focused, &mut app.hits.voices);
 }
 
 fn draw_subtitles(frame: &mut Frame<'_>, area: Rect, app: &mut App) {
     let focused = app.focus == Focus::Content && app.title_block == TitleBlock::Subtitles;
-    let block = theme::panel_focused(" Субтитры ", focused);
+    let label = subtitle_choice_label(app.subtitle_selected);
+    draw_combo_panel(
+        frame,
+        area,
+        " Субтитры ",
+        label,
+        focused,
+        &mut app.hits.subtitles,
+    );
+}
+
+/// Свёрнутый combobox: заголовок-панель и одна строка «значение ▾».
+fn draw_combo_panel(
+    frame: &mut Frame<'_>,
+    area: Rect,
+    title: &str,
+    value: &str,
+    focused: bool,
+    hits: &mut Vec<Rect>,
+) {
+    let block = theme::panel_focused(title, focused);
     let inner = block.inner(area);
     frame.render_widget(block, area);
-
-    let rows = [
-        (app.subtitles_ru, "Субтитры (RU)"),
-        (app.subtitles_en, "Субтитры (EN)"),
-    ];
-    for (index, (checked, label)) in rows.iter().enumerate() {
-        if inner.y + index as u16 >= inner.y + inner.height {
-            break;
-        }
-        app.hits.subtitles.push(Rect {
-            x: inner.x,
-            y: inner.y + index as u16,
-            width: inner.width,
-            height: 1,
-        });
-        draw_choice_row(
-            frame,
-            Rect {
-                x: inner.x,
-                y: inner.y + index as u16,
-                width: inner.width,
-                height: 1,
-            },
-            *checked,
-            focused && app.subtitle_selected == index,
-            theme::checkbox(*checked),
-            label,
-            None,
-        );
+    if inner.height == 0 || inner.width == 0 {
+        return;
     }
+    let row = Rect {
+        x: inner.x,
+        y: inner.y,
+        width: inner.width,
+        height: 1,
+    };
+    hits.push(row);
+    let style = if focused {
+        Style::default().bg(theme::ACCENT_TINT)
+    } else {
+        Style::default()
+    };
+    let fg = if focused { theme::ACCENT } else { theme::TEXT };
+    let [left, marker] = Layout::horizontal([Constraint::Min(6), Constraint::Length(2)]).areas(row);
+    frame.render_widget(
+        Paragraph::new(Line::from(Span::styled(format!("  {value}"), style.fg(fg)))),
+        left,
+    );
+    frame.render_widget(
+        Paragraph::new(Line::from(Span::styled(
+            "\u{25be} ",
+            style.fg(theme::MUTED),
+        ))),
+        marker,
+    );
 }
 
 fn draw_add_button(frame: &mut Frame<'_>, area: Rect, app: &mut App) {
@@ -1081,34 +1050,41 @@ fn draw_choice_row(
     }
 }
 
-/// Модальный список серий: выбор начала или конца диапазона.
-fn draw_range_picker(frame: &mut Frame<'_>, area: Rect, app: &mut App) {
-    let Some((target, selected)) = app.range_picker else {
+/// Модальный combobox: качество, озвучка, субтитры или границы диапазона.
+fn draw_combo(frame: &mut Frame<'_>, area: Rect, app: &mut App) {
+    let Some(state) = app.combo else {
         return;
     };
-    let title = format!(" Серии · всего {} ", app.episodes.len());
-    let rows = match target {
-        TitleBlock::To => app.episodes.len() + 1,
-        _ => app.episodes.len(),
+    let items = combo_items(app, state.combo);
+    if items.is_empty() {
+        return;
+    }
+    let title = match state.combo {
+        Combo::Quality => format!(" Качество · {} ", items.len()),
+        Combo::Voice => format!(" Озвучка · {} ", items.len()),
+        Combo::Subtitles => " Субтитры ".to_string(),
+        Combo::RangeFrom => format!(" Начало · всего {} ", app.episodes.len()),
+        Combo::RangeTo => format!(" Конец · всего {} ", app.episodes.len()),
     };
+    let rows = items.len();
     let height = (rows as u16 + 2).min(area.height.saturating_sub(2)).max(3);
-    // Комбобокс раскрывается под своей строкой (или над ней, если снизу нет
+    // Список раскрывается под своей строкой (или над ней, если снизу нет
     // места); при отсутствии hit-области — по центру.
-    let anchor = app
-        .hits
-        .range
-        .get(match target {
-            TitleBlock::From => 0,
-            _ => 1,
-        })
-        .copied();
+    let anchor = match state.combo {
+        Combo::Quality => app.hits.quality.first(),
+        Combo::Voice => app.hits.voices.first(),
+        Combo::Subtitles => app.hits.subtitles.first(),
+        Combo::RangeFrom => app.hits.range.first(),
+        Combo::RangeTo => app.hits.range.get(1),
+    }
+    .copied();
     let popup = match anchor {
         Some(rect) => {
             let available = rect.width.saturating_sub(1);
             let width = if available < 18 {
                 available
             } else {
-                available.min(34)
+                available.min(44)
             };
             let below = rect.y + 1;
             let y = if below + height <= area.y + area.height {
@@ -1116,15 +1092,16 @@ fn draw_range_picker(frame: &mut Frame<'_>, area: Rect, app: &mut App) {
             } else {
                 rect.y.saturating_sub(height)
             };
+            let width = width.min(area.width);
             Rect {
-                x: rect.x,
+                x: rect.x.min(area.x + area.width.saturating_sub(width)),
                 y,
-                width: width.min(area.width),
+                width,
                 height,
             }
         }
         None => {
-            let width = area.width.saturating_sub(4).min(34);
+            let width = area.width.saturating_sub(4).min(44);
             Rect {
                 x: area.x + area.width.saturating_sub(width) / 2,
                 y: area.y + area.height.saturating_sub(height) / 2,
@@ -1139,36 +1116,78 @@ fn draw_range_picker(frame: &mut Frame<'_>, area: Rect, app: &mut App) {
     frame.render_widget(block, popup);
 
     let visible = inner.height as usize;
-    let offset = list_offset(selected, rows.max(1), visible);
+    let offset = list_offset(state.selected, rows, visible);
     for (slot, index) in (offset..rows).take(visible).enumerate() {
-        let is_last = match target {
-            TitleBlock::To => index == app.episodes.len(),
-            _ => false,
-        };
-        let label = if is_last {
-            "до конца".to_string()
-        } else {
-            app.episode_label(index)
-        };
-        let active = index == selected;
-        let style = if active {
-            Style::default()
-                .bg(theme::ACCENT_TINT)
-                .fg(theme::ACCENT)
-                .add_modifier(Modifier::BOLD)
-        } else {
-            Style::default().fg(theme::TEXT)
-        };
-        frame.render_widget(
-            Paragraph::new(Line::from(Span::styled(format!("  {label}"), style))),
+        let (label, right) = &items[index];
+        let selected = index == state.selected;
+        draw_choice_row(
+            frame,
             Rect {
                 x: inner.x,
                 y: inner.y + slot as u16,
                 width: inner.width,
                 height: 1,
             },
+            selected,
+            false,
+            theme::radio(selected),
+            label,
+            right.as_deref(),
         );
     }
+}
+
+/// Строки раскрытого списка: `(подпись, правая колонка)`.
+fn combo_items(app: &App, combo: Combo) -> Vec<(String, Option<String>)> {
+    match combo {
+        Combo::Quality => quality_options(app.title.as_ref()),
+        Combo::Voice => voice_options(app),
+        Combo::Subtitles => (0..4)
+            .map(|index| (subtitle_choice_label(index).to_string(), None))
+            .collect(),
+        Combo::RangeFrom => (0..app.episodes.len())
+            .map(|index| (app.episode_label(index), None))
+            .collect(),
+        Combo::RangeTo => (0..app.episodes.len() + 1)
+            .map(|index| {
+                let label = if index == app.episodes.len() {
+                    "до конца".to_string()
+                } else {
+                    app.episode_label(index)
+                };
+                (label, None)
+            })
+            .collect(),
+    }
+}
+
+/// Озвучки с пометками версии (CAMRip/режиссёрская/реклама).
+fn voice_options(app: &App) -> Vec<(String, Option<String>)> {
+    let Some(voices) = app
+        .title
+        .as_ref()
+        .and_then(|title| title["voices"].as_array())
+    else {
+        return Vec::new();
+    };
+    voices
+        .iter()
+        .map(|voice| {
+            let name = voice["name"].as_str().unwrap_or("?").to_string();
+            let mut flags = Vec::new();
+            if voice["camrip"] == true {
+                flags.push("camrip");
+            }
+            if voice["director"] == true {
+                flags.push("реж. версия");
+            }
+            if voice["ads"] == true {
+                flags.push("реклама");
+            }
+            let right = (!flags.is_empty()).then(|| flags.join(", "));
+            (name, right)
+        })
+        .collect()
 }
 
 /// Список качеств из карточки; при отсутствии — одна строка «Лучшее доступное».
@@ -1550,53 +1569,61 @@ mod tests {
         let mut app = sample_app();
         let text = buffer_text(&mut app, 140, 45);
         assert!(text.contains("Rezka"), "логотип");
-        assert!(text.contains("Выбор качества"), "панель качества");
+        assert!(text.contains("Качество"), "панель качества");
         assert!(text.contains("Озвучка"), "панель озвучки");
+        assert!(text.contains("Субтитры"), "панель субтитров");
         assert!(text.contains("Очередь загрузок"), "очередь");
         assert!(text.contains("Одни из нас"), "название тайтла");
         assert!(text.contains("Онлайн"), "статус демона");
     }
 
     #[test]
-    fn options_split_shows_all_rows_when_space_allows() {
-        let areas = split_options(Rect::new(0, 0, 38, 32), 7, 8, false);
-        assert!(areas[0].height >= 9, "качество: {}", areas[0].height);
-        assert!(areas[1].height >= 10, "озвучка: {}", areas[1].height);
+    fn options_split_fills_column_without_series() {
+        let areas = split_options(Rect::new(0, 0, 38, 32), false);
+        assert_eq!(areas[0].height, 3, "комбобокс качества");
+        assert_eq!(areas[1].height, 3, "комбобокс озвучки");
+        assert_eq!(areas[3].height, 0, "без диапазона");
+        assert_eq!(areas[4].height, 3, "субтитры");
+        assert_eq!(areas[5].height, 3, "кнопка");
         let total: u16 = areas.iter().map(|area| area.height).sum();
         assert_eq!(total, 32, "высота опций должна заполнять колонку");
     }
 
     #[test]
     fn options_split_compresses_without_overflow() {
-        let areas = split_options(Rect::new(0, 0, 38, 20), 7, 10, false);
+        let areas = split_options(Rect::new(0, 0, 38, 9), true);
         let total: u16 = areas.iter().map(|area| area.height).sum();
-        assert_eq!(total, 20);
-        assert!(areas[0].height >= 3);
-        assert!(areas[1].height >= 3);
+        assert_eq!(total, 9);
+        assert_eq!(areas[0].height, 3, "качество сохраняется первым");
+        assert_eq!(areas[1].height, 3, "озвучка сохраняется второй");
     }
 
     #[test]
-    fn long_quality_and_voice_lists_render_all_rows() {
+    fn collapsed_combobox_shows_selected_quality_and_voice() {
         let mut app = sample_app();
-        let qualities: Vec<Value> = (0..7)
-            .map(|index| json!({ "label": format!("Q{index}"), "size_bytes": 100u64 }))
-            .collect();
-        let voices: Vec<Value> = (0..8)
-            .map(|index| json!({ "id": index.to_string(), "name": format!("Голос {index}") }))
-            .collect();
-        app.title = Some(json!({
-            "title": "Длинный список",
-            "qualities": qualities,
-            "voices": voices,
-            "seasons": []
-        }));
+        app.quality_selected = 1;
+        app.voice_selected = 1;
+        let text = buffer_text(&mut app, 140, 45);
+        assert!(text.contains("720p"), "выбранное качество в свёрнутом виде");
+        assert!(text.contains("Оригинал (EN)"), "выбранная озвучка");
+        assert!(text.contains("\u{25be}"), "маркер комбобокса");
+        assert_eq!(app.hits.quality.len(), 1, "одна кликабельная строка");
+        assert_eq!(app.hits.voices.len(), 1);
+        assert_eq!(app.hits.subtitles.len(), 1);
+    }
+
+    #[test]
+    fn open_quality_combobox_lists_all_rows() {
+        let mut app = sample_app();
+        app.combo = Some(crate::ComboState {
+            combo: crate::Combo::Quality,
+            selected: 0,
+        });
         let text = buffer_text(&mut app, 140, 60);
-        for index in 0..7 {
-            assert!(text.contains(&format!("Q{index}")), "качество Q{index}");
+        for label in ["1080p", "720p"] {
+            assert!(text.contains(label), "в списке нет {label}");
         }
-        for index in 0..8 {
-            assert!(text.contains(&format!("Голос {index}")), "озвучка {index}");
-        }
+        assert!(text.contains("Качество · 2"), "счётчик списка качеств");
     }
 
     #[test]
@@ -1624,7 +1651,7 @@ mod tests {
     }
 
     #[test]
-    fn range_picker_draws_dropdown_with_all_episodes() {
+    fn range_combobox_draws_dropdown_with_all_episodes() {
         let mut app = App::new(None);
         app.apply_title(Ok(json!({
             "title": {
@@ -1637,9 +1664,12 @@ mod tests {
                 ]
             }
         })));
-        app.range_picker = Some((TitleBlock::To, 3));
+        app.combo = Some(crate::ComboState {
+            combo: crate::Combo::RangeTo,
+            selected: 3,
+        });
         let text = buffer_text(&mut app, 140, 60);
-        assert!(text.contains("Серии · всего 3"), "заголовок списка");
+        assert!(text.contains("Конец · всего 3"), "заголовок списка");
         for label in ["S01E01", "S01E02", "S01E03", "до конца"] {
             assert!(text.contains(label), "в списке нет {label}");
         }
@@ -1692,7 +1722,7 @@ mod tests {
     fn narrow_layout_renders_without_sidebar() {
         let mut app = sample_app();
         let text = buffer_text(&mut app, 70, 40);
-        assert!(text.contains("Выбор качества"));
+        assert!(text.contains("Качество"));
         assert!(text.contains("Очередь загрузок"));
         assert!(!text.contains("Диагностика"), "в узком режиме нет сайдбара");
     }
@@ -1714,26 +1744,12 @@ mod tests {
     }
 
     #[test]
-    fn checked_subtitle_uses_accent() {
+    fn subtitle_combobox_shows_choice_label() {
         let mut app = sample_app();
-        app.subtitles_ru = true;
-        app.subtitles_en = false;
-        let backend = TestBackend::new(140, 45);
-        let mut terminal = Terminal::new(backend).unwrap();
-        terminal.draw(|frame| draw(frame, &mut app)).unwrap();
-        let buffer = terminal.backend().buffer();
-        let checked = buffer
-            .content()
-            .iter()
-            .find(|cell| cell.symbol() == theme::checkbox(true))
-            .expect("checked checkbox rendered");
-        assert_eq!(checked.fg, theme::ACCENT);
-        let unchecked = buffer
-            .content()
-            .iter()
-            .find(|cell| cell.symbol() == theme::checkbox(false))
-            .expect("unchecked checkbox rendered");
-        assert_eq!(unchecked.fg, theme::MUTED);
+        app.subtitle_selected = 3;
+        app.apply_subtitle_choice();
+        let text = buffer_text(&mut app, 140, 45);
+        assert!(text.contains("RU + EN"), "подпись выбранного варианта");
     }
 
     #[test]

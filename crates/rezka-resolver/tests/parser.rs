@@ -305,3 +305,40 @@ fn page_without_voices_but_playable_is_parsed() {
     let title = parse_title_page(html, &page).unwrap();
     assert!(title.voices.is_empty());
 }
+
+#[test]
+fn cdn_page_without_translators_list_synthesizes_default_voice() {
+    // Реальная разметка 2026-12: список озвучек не рендерится, id озвучки и
+    // потоки зашиты в вызов CDN-плеера.
+    const CDN: &str = include_str!("fixtures/cdn_series.html");
+    let page = url("https://rezka.ag/series/melodrama/92717-moe-prekrasnoe-chudovische-2026.html");
+    let title = parse_title_page(CDN, &page).unwrap();
+
+    assert_eq!(title.kind, TitleKind::Series);
+    assert_eq!(title.item_id, "92717");
+    assert_eq!(title.voices.len(), 1);
+    assert_eq!(title.voices[0].id.as_str(), "110");
+    assert_eq!(title.voices[0].name, "Дубляж");
+    assert!(title.voices[0].is_default);
+    assert_eq!(title.seasons.len(), 1);
+    assert_eq!(title.seasons[0].episodes.len(), 2);
+}
+
+#[test]
+fn restricted_cdn_page_without_streams_reports_unavailable() {
+    let html = r#"
+        <h1 itemprop="name">Айда!</h1>
+        <ul id="simple-seasons-tabs"><a class="b-simple_season__item" data-tab_id="1">Сезон 1</a></ul>
+        <div class="b-player__restricted">
+          <span class="b-player__restricted__block_message">К сожалению, это видео не доступно в вашем регионе</span>
+        </div>
+        <script>sof.tv.initCDNSeriesEvents(93689, 110, 1, 6, false, 'rezka.ag', false, true, {"url":false,"quality":false});</script>
+    "#;
+    let page = url("https://rezka.ag/series/drama/93689-ayda-2026-latest.html");
+    match parse_title_page(html, &page) {
+        Err(ResolveError::Unavailable(message)) => {
+            assert!(message.contains("регион"), "сообщение: {message}");
+        }
+        other => panic!("ожидали Unavailable, получили: {other:?}"),
+    }
+}

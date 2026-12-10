@@ -156,6 +156,43 @@ impl TitleBlock {
     }
 }
 
+/// Варианты выбора субтитров в combobox.
+pub(crate) const SUBTITLE_CHOICES: usize = 4;
+
+/// Подпись варианта субтитров по индексу.
+pub(crate) fn subtitle_choice_label(index: usize) -> &'static str {
+    match index {
+        1 => "RU",
+        2 => "EN",
+        3 => "RU + EN",
+        _ => "Нет",
+    }
+}
+
+/// Раскрытый список карточки (combobox).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Combo {
+    /// Качество.
+    Quality,
+    /// Озвучка.
+    Voice,
+    /// Субтитры.
+    Subtitles,
+    /// Начало диапазона серий.
+    RangeFrom,
+    /// Конец диапазона серий.
+    RangeTo,
+}
+
+/// Состояние раскрытого списка: что открыто и какая строка подсвечена.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct ComboState {
+    /// Какой список открыт.
+    pub(crate) combo: Combo,
+    /// Индекс подсвеченной строки.
+    pub(crate) selected: usize,
+}
+
 /// Пункт боковой навигации.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum SidebarItem {
@@ -220,11 +257,7 @@ pub(crate) struct HitAreas {
     pub(crate) sidebar: Vec<Rect>,
     pub(crate) results: Vec<Rect>,
     pub(crate) quality: Vec<Rect>,
-    /// Смещение первого видимого качества (для прокрутки списка).
-    pub(crate) quality_offset: usize,
     pub(crate) voices: Vec<Rect>,
-    /// Смещение первой видимой озвучки.
-    pub(crate) voice_offset: usize,
     pub(crate) subtitles: Vec<Rect>,
     /// Строки диапазона серий: [начало, конец].
     pub(crate) range: Vec<Rect>,
@@ -240,7 +273,7 @@ pub(crate) struct App {
     pub(crate) focus: Focus,
     /// Блок карточки в фокусе (экран Title).
     pub(crate) title_block: TitleBlock,
-    /// Выбранный чекбокс субтитров (0 — RU, 1 — EN).
+    /// Выбранный вариант субтитров (0 — нет, 1 — RU, 2 — EN, 3 — RU + EN).
     pub(crate) subtitle_selected: usize,
     /// Плоский список доступных серий `(сезон, серия)` (пусто у фильмов).
     pub(crate) episodes: Vec<(u32, u32)>,
@@ -249,8 +282,8 @@ pub(crate) struct App {
     /// Конец диапазона — индекс в `episodes`; `episodes.len()` означает
     /// «до конца» (все оставшиеся серии).
     pub(crate) range_to: usize,
-    /// Открытый список выбора границы: `(From|To, индекс)`.
-    pub(crate) range_picker: Option<(TitleBlock, usize)>,
+    /// Открытый combobox карточки.
+    pub(crate) combo: Option<ComboState>,
     /// Выбранный пункт боковой навигации.
     pub(crate) sidebar_selected: usize,
     /// Режим ввода текста (поиск).
@@ -327,7 +360,7 @@ impl App {
             episodes: Vec::new(),
             range_from: 0,
             range_to: 0,
-            range_picker: None,
+            combo: None,
             sidebar_selected: 0,
             input_mode: false,
             query: String::new(),
@@ -353,7 +386,7 @@ impl App {
             online: false,
             updated: String::new(),
             quality_selected: 0,
-            subtitles_ru: true,
+            subtitles_ru: false,
             subtitles_en: false,
             probe_enabled: true,
             probe: None,
@@ -474,16 +507,14 @@ impl App {
         match result {
             Ok(value) => {
                 let title = value["title"].clone();
-                self.voice_selected = title["voices"]
-                    .as_array()
-                    .and_then(|voices| voices.iter().position(|voice| voice["is_default"] == true))
-                    .unwrap_or(0);
+                self.voice_selected = default_voice_index(&title);
+                self.quality_selected = default_quality_index(&title);
                 self.title = Some(title);
                 self.screen = Screen::Title;
                 self.focus = Focus::Content;
                 self.title_block = TitleBlock::Quality;
-                self.quality_selected = 0;
                 self.subtitle_selected = 0;
+                self.apply_subtitle_choice();
                 self.reset_range();
                 let name = self
                     .title
@@ -497,7 +528,7 @@ impl App {
                     .and_then(|title| title["voices"].as_array())
                     .is_some_and(|voices| !voices.is_empty());
                 self.status = if has_voices {
-                    format!("{name} — Tab: блоки · ↑↓: выбор · Space: чекбокс · Enter: скачать")
+                    format!("{name} — Tab: блоки · Enter: список · a: скачать")
                 } else {
                     format!("{name} — нет доступных озвучек (регион/подписка или сайт изменился)")
                 };
@@ -542,12 +573,24 @@ impl App {
         self.range_from = 0;
         // По умолчанию — все серии: начало в первой, конец «до конца».
         self.range_to = self.episodes.len();
-        self.range_picker = None;
+        self.combo = None;
     }
 
     /// Сериал ли открытый тайтл (есть список серий).
     pub(crate) fn is_series(&self) -> bool {
         !self.episodes.is_empty()
+    }
+
+    /// Переносит выбранный вариант субтитров в флаги RU/EN.
+    fn apply_subtitle_choice(&mut self) {
+        let (ru, en) = match self.subtitle_selected {
+            1 => (true, false),
+            2 => (false, true),
+            3 => (true, true),
+            _ => (false, false),
+        };
+        self.subtitles_ru = ru;
+        self.subtitles_en = en;
     }
 
     /// Подпись серии по индексу (`S01E02`).
@@ -999,8 +1042,8 @@ fn handle_key(key: KeyEvent, app: &mut App, tx: &mpsc::UnboundedSender<Msg>, soc
         app.help = false;
         return;
     }
-    if app.range_picker.is_some() {
-        handle_range_picker_key(key, app);
+    if app.combo.is_some() {
+        handle_combo_key(key, app);
         return;
     }
     if app.input_mode {
@@ -1147,47 +1190,41 @@ fn handle_click(
         }
     }
 
-    for (index, rect) in hits.quality.iter().enumerate() {
-        if hit(rect, column, row) {
-            app.focus = Focus::Content;
-            app.title_block = TitleBlock::Quality;
-            app.quality_selected = hits.quality_offset + index;
-            return;
-        }
+    if hits.quality.iter().any(|rect| hit(rect, column, row)) {
+        app.focus = Focus::Content;
+        app.title_block = TitleBlock::Quality;
+        open_combo(app, Combo::Quality);
+        return;
     }
 
-    for (index, rect) in hits.voices.iter().enumerate() {
-        if hit(rect, column, row) {
-            app.focus = Focus::Content;
-            app.title_block = TitleBlock::Voice;
-            app.voice_selected = hits.voice_offset + index;
-            return;
-        }
+    if hits.voices.iter().any(|rect| hit(rect, column, row)) {
+        app.focus = Focus::Content;
+        app.title_block = TitleBlock::Voice;
+        open_combo(app, Combo::Voice);
+        return;
     }
 
-    for (index, rect) in hits.subtitles.iter().enumerate() {
-        if hit(rect, column, row) {
-            app.focus = Focus::Content;
-            app.title_block = TitleBlock::Subtitles;
-            app.subtitle_selected = index;
-            match index {
-                0 => app.subtitles_ru = !app.subtitles_ru,
-                1 => app.subtitles_en = !app.subtitles_en,
-                _ => {}
-            }
-            return;
-        }
+    if hits.subtitles.iter().any(|rect| hit(rect, column, row)) {
+        app.focus = Focus::Content;
+        app.title_block = TitleBlock::Subtitles;
+        open_combo(app, Combo::Subtitles);
+        return;
     }
 
     for (index, rect) in hits.range.iter().enumerate() {
         if hit(rect, column, row) {
             app.focus = Focus::Content;
+            let combo = if index == 0 {
+                Combo::RangeFrom
+            } else {
+                Combo::RangeTo
+            };
             app.title_block = if index == 0 {
                 TitleBlock::From
             } else {
                 TitleBlock::To
             };
-            open_range_picker(app);
+            open_combo(app, combo);
             return;
         }
     }
@@ -1256,6 +1293,69 @@ fn voice_count(app: &App) -> usize {
         .as_ref()
         .and_then(|title| title["voices"].as_array())
         .map(Vec::len)
+        .unwrap_or(0)
+}
+
+/// Число качеств из карточки без подстановки «лучшее доступное».
+fn raw_quality_count(app: &App) -> usize {
+    app.title
+        .as_ref()
+        .and_then(|title| title["qualities"].as_array())
+        .map(Vec::len)
+        .unwrap_or(0)
+}
+
+/// Индекс озвучки по умолчанию: сначала «Дубляж», затем `is_default`.
+fn default_voice_index(title: &Value) -> usize {
+    let Some(voices) = title["voices"]
+        .as_array()
+        .filter(|voices| !voices.is_empty())
+    else {
+        return 0;
+    };
+    let name = |voice: &Value| {
+        voice["name"]
+            .as_str()
+            .unwrap_or_default()
+            .trim()
+            .to_lowercase()
+    };
+    voices
+        .iter()
+        .position(|voice| name(voice) == "дубляж")
+        .or_else(|| {
+            voices
+                .iter()
+                .position(|voice| name(voice).starts_with("дубляж"))
+        })
+        .or_else(|| voices.iter().position(|voice| voice["is_default"] == true))
+        .unwrap_or(0)
+}
+
+/// Индекс качества по умолчанию: ровно `1080p`, иначе `1080p …`, иначе лучшее.
+fn default_quality_index(title: &Value) -> usize {
+    let Some(items) = title["qualities"]
+        .as_array()
+        .filter(|items| !items.is_empty())
+    else {
+        return 0;
+    };
+    let label = |item: &Value| {
+        item["quality"]
+            .as_str()
+            .or_else(|| item["label"].as_str())
+            .unwrap_or_default()
+            .trim()
+            .to_lowercase()
+    };
+    items
+        .iter()
+        .position(|item| label(item) == "1080p")
+        .or_else(|| {
+            items
+                .iter()
+                .position(|item| label(item).starts_with("1080p"))
+        })
         .unwrap_or(0)
 }
 
@@ -1334,8 +1434,6 @@ fn open_title(app: &mut App, tx: &mpsc::UnboundedSender<Msg>, socket: &Path) {
 }
 
 fn handle_title_key(key: KeyEvent, app: &mut App, tx: &mpsc::UnboundedSender<Msg>, socket: &Path) {
-    let voices = voice_count(app);
-    let qualities = quality_count(app);
     match key.code {
         KeyCode::Char('q') => app.quit = true,
         KeyCode::Char('?') => app.help = true,
@@ -1347,47 +1445,52 @@ fn handle_title_key(key: KeyEvent, app: &mut App, tx: &mpsc::UnboundedSender<Msg
         KeyCode::Right | KeyCode::Char('l') => cycle_title_block(app, 1),
         KeyCode::Char('j') | KeyCode::Down => match app.title_block {
             TitleBlock::Quality => {
-                app.quality_selected = clamp_move(app.quality_selected, 1, qualities);
+                app.quality_selected = clamp_move(app.quality_selected, 1, quality_count(app));
             }
             TitleBlock::Voice => {
-                app.voice_selected = clamp_move(app.voice_selected, 1, voices);
+                app.voice_selected = clamp_move(app.voice_selected, 1, voice_count(app));
             }
             TitleBlock::From => app.move_range_from(1),
             TitleBlock::To => app.move_range_to(1),
             TitleBlock::Subtitles => {
-                app.subtitle_selected = clamp_move(app.subtitle_selected, 1, 2);
+                app.subtitle_selected = clamp_move(app.subtitle_selected, 1, SUBTITLE_CHOICES);
+                app.apply_subtitle_choice();
             }
             TitleBlock::AddButton => {}
         },
         KeyCode::Char('k') | KeyCode::Up => match app.title_block {
             TitleBlock::Quality => {
-                app.quality_selected = clamp_move(app.quality_selected, -1, qualities);
+                app.quality_selected = clamp_move(app.quality_selected, -1, quality_count(app));
             }
             TitleBlock::Voice => {
-                app.voice_selected = clamp_move(app.voice_selected, -1, voices);
+                app.voice_selected = clamp_move(app.voice_selected, -1, voice_count(app));
             }
             TitleBlock::From => app.move_range_from(-1),
             TitleBlock::To => app.move_range_to(-1),
             TitleBlock::Subtitles => {
-                app.subtitle_selected = clamp_move(app.subtitle_selected, -1, 2);
+                app.subtitle_selected = clamp_move(app.subtitle_selected, -1, SUBTITLE_CHOICES);
+                app.apply_subtitle_choice();
             }
             TitleBlock::AddButton => {}
         },
-        KeyCode::Char(' ') => match app.title_block {
-            TitleBlock::Subtitles => match app.subtitle_selected {
-                0 => app.subtitles_ru = !app.subtitles_ru,
-                _ => app.subtitles_en = !app.subtitles_en,
-            },
-            TitleBlock::From | TitleBlock::To => open_range_picker(app),
+        KeyCode::Char(' ') | KeyCode::Enter => match app.title_block {
             TitleBlock::AddButton => add_job(app, tx, socket),
-            _ => {}
-        },
-        KeyCode::Enter => match app.title_block {
-            TitleBlock::From | TitleBlock::To => open_range_picker(app),
-            _ => add_job(app, tx, socket),
+            block => open_combo(app, combo_for_block(block)),
         },
         KeyCode::Char('a') => add_job(app, tx, socket),
         _ => {}
+    }
+}
+
+/// Combobox, соответствующий блоку карточки.
+fn combo_for_block(block: TitleBlock) -> Combo {
+    match block {
+        TitleBlock::Quality => Combo::Quality,
+        TitleBlock::Voice => Combo::Voice,
+        TitleBlock::Subtitles => Combo::Subtitles,
+        TitleBlock::From => Combo::RangeFrom,
+        TitleBlock::To => Combo::RangeTo,
+        TitleBlock::AddButton => Combo::Quality,
     }
 }
 
@@ -1423,12 +1526,19 @@ fn add_job(app: &mut App, tx: &mpsc::UnboundedSender<Msg>, socket: &Path) {
         .as_array()
         .and_then(|voices| voices.get(app.voice_selected))
         .and_then(|voice| voice["id"].as_str());
-    // Выбранное качество из карточки (`qualities` заполняет resolve).
+    // Выбранное качество из карточки (`qualities` заполняет resolve). Если
+    // список пуст, поле не отправляем: резолвер возьмёт лучшее доступное.
     let quality = title["qualities"]
         .as_array()
+        .filter(|items| !items.is_empty())
         .and_then(|items| items.get(app.quality_selected))
         .and_then(|item| item["quality"].as_str().or_else(|| item["label"].as_str()));
-    let mut params = json!({ "url": url, "voice": voice, "quality": quality });
+    let mut params = json!({
+        "url": url,
+        "voice": voice,
+        "quality": quality,
+        "subtitles": app.subtitles_ru || app.subtitles_en,
+    });
     if let Some((from, to)) = app.range_params() {
         params["from"] = json!(from);
         params["to"] = json!(to);
@@ -1437,62 +1547,104 @@ fn add_job(app: &mut App, tx: &mpsc::UnboundedSender<Msg>, socket: &Path) {
     spawn_call(socket, "add", params, tx.clone(), Msg::Added);
 }
 
-/// Открывает список серий для выбранной границы диапазона.
-fn open_range_picker(app: &mut App) {
-    let target = match app.title_block {
-        TitleBlock::From => TitleBlock::From,
-        TitleBlock::To => TitleBlock::To,
-        _ => return,
-    };
-    if app.episodes.is_empty() {
-        app.status = "у тайтла нет списка серий".to_string();
-        return;
+/// Число строк в раскрытом списке.
+fn combo_len(app: &App, combo: Combo) -> usize {
+    match combo {
+        Combo::Quality => raw_quality_count(app),
+        Combo::Voice => voice_count(app),
+        Combo::Subtitles => SUBTITLE_CHOICES,
+        Combo::RangeFrom => app.episodes.len(),
+        Combo::RangeTo => app.episodes.len() + 1,
     }
-    let index = match target {
-        TitleBlock::From => app.range_from,
-        _ => app.range_to,
-    };
-    app.range_picker = Some((target, index));
 }
 
-/// Клавиши модального списка серий.
-fn handle_range_picker_key(key: KeyEvent, app: &mut App) {
-    let Some((target, mut index)) = app.range_picker else {
+/// Открывает combobox и ставит подсветку на текущий выбор.
+fn open_combo(app: &mut App, combo: Combo) {
+    let len = combo_len(app, combo);
+    if len == 0 {
+        app.status = match combo {
+            Combo::Quality => "сайт не вернул список качеств".to_string(),
+            Combo::Voice => "у тайтла нет доступных озвучек".to_string(),
+            Combo::RangeFrom | Combo::RangeTo => "у тайтла нет списка серий".to_string(),
+            Combo::Subtitles => return,
+        };
+        return;
+    }
+    let selected = match combo {
+        Combo::Quality => app.quality_selected,
+        Combo::Voice => app.voice_selected,
+        Combo::Subtitles => app.subtitle_selected,
+        Combo::RangeFrom => app.range_from,
+        Combo::RangeTo => app.range_to,
+    };
+    app.combo = Some(ComboState {
+        combo,
+        selected: selected.min(len.saturating_sub(1)),
+    });
+}
+
+/// Клавиши раскрытого списка.
+fn handle_combo_key(key: KeyEvent, app: &mut App) {
+    let Some(state) = app.combo else {
         return;
     };
-    // Для конца диапазона последний пункт — «до конца».
-    let len = match target {
-        TitleBlock::To => app.episodes.len() + 1,
-        _ => app.episodes.len(),
+    let Some(len) = Some(combo_len(app, state.combo)).filter(|len| *len > 0) else {
+        app.combo = None;
+        return;
     };
+    let mut index = state.selected.min(len.saturating_sub(1));
     match key.code {
         KeyCode::Esc | KeyCode::Char('q') => {
-            app.range_picker = None;
+            app.combo = None;
             return;
         }
-        KeyCode::Char('j') | KeyCode::Down => index = (index + 1).min(len.saturating_sub(1)),
+        KeyCode::Char('j') | KeyCode::Down => index = (index + 1).min(len - 1),
         KeyCode::Char('k') | KeyCode::Up => index = index.saturating_sub(1),
-        KeyCode::PageDown => index = (index + 10).min(len.saturating_sub(1)),
+        KeyCode::PageDown => index = (index + 10).min(len - 1),
         KeyCode::PageUp => index = index.saturating_sub(10),
         KeyCode::Home => index = 0,
-        KeyCode::End => index = len.saturating_sub(1),
+        KeyCode::End => index = len - 1,
         KeyCode::Enter | KeyCode::Char(' ') => {
-            match target {
-                TitleBlock::From => {
-                    app.range_from = index.min(app.episodes.len().saturating_sub(1));
-                    // Начало не может быть позже конца.
-                    if app.range_to < app.range_from {
-                        app.range_to = app.range_from;
-                    }
-                }
-                _ => app.range_to = index.max(app.range_from),
-            }
-            app.range_picker = None;
+            apply_combo_choice(app, state.combo, index);
+            app.combo = None;
             return;
         }
         _ => {}
     }
-    app.range_picker = Some((target, index));
+    app.combo = Some(ComboState {
+        combo: state.combo,
+        selected: index,
+    });
+}
+
+/// Применяет выбранную строку списка к состоянию карточки.
+fn apply_combo_choice(app: &mut App, combo: Combo, index: usize) {
+    match combo {
+        Combo::Quality => {
+            app.quality_selected = index.min(quality_count(app).saturating_sub(1));
+            app.title_block = TitleBlock::Quality;
+        }
+        Combo::Voice => {
+            app.voice_selected = index.min(voice_count(app).saturating_sub(1));
+            app.title_block = TitleBlock::Voice;
+        }
+        Combo::Subtitles => {
+            app.subtitle_selected = index.min(SUBTITLE_CHOICES - 1);
+            app.apply_subtitle_choice();
+            app.title_block = TitleBlock::Subtitles;
+        }
+        Combo::RangeFrom => {
+            app.range_from = index.min(app.episodes.len().saturating_sub(1));
+            if app.range_to < app.range_from {
+                app.range_to = app.range_from;
+            }
+            app.title_block = TitleBlock::From;
+        }
+        Combo::RangeTo => {
+            app.range_to = index.max(app.range_from);
+            app.title_block = TitleBlock::To;
+        }
+    }
 }
 
 fn handle_queue_key(key: KeyEvent, app: &mut App, tx: &mpsc::UnboundedSender<Msg>, socket: &Path) {
@@ -1930,7 +2082,7 @@ mod tests {
     }
 
     #[test]
-    fn range_picker_selects_start_and_end() {
+    fn combo_selects_range_start_and_end() {
         let mut app = App::new(None);
         app.apply_title(Ok(series_title()));
         let (tx, _rx) = mpsc::unbounded_channel();
@@ -1939,18 +2091,30 @@ mod tests {
 
         app.title_block = TitleBlock::From;
         handle_key(press(KeyCode::Enter), &mut app, &tx, socket);
-        assert_eq!(app.range_picker, Some((TitleBlock::From, 0)));
+        assert_eq!(
+            app.combo,
+            Some(ComboState {
+                combo: Combo::RangeFrom,
+                selected: 0
+            })
+        );
         handle_key(press(KeyCode::Down), &mut app, &tx, socket);
         handle_key(press(KeyCode::Down), &mut app, &tx, socket);
         handle_key(press(KeyCode::Enter), &mut app, &tx, socket);
-        assert_eq!(app.range_picker, None);
+        assert_eq!(app.combo, None);
         assert_eq!(app.range_from, 2);
         assert_eq!(app.range_params(), Some(("S01E03".into(), "end".into())));
 
         // Конец: последний пункт — «до конца», а ниже начала опуститься нельзя.
         app.title_block = TitleBlock::To;
         handle_key(press(KeyCode::Enter), &mut app, &tx, socket);
-        assert_eq!(app.range_picker, Some((TitleBlock::To, 5)));
+        assert_eq!(
+            app.combo,
+            Some(ComboState {
+                combo: Combo::RangeTo,
+                selected: 5
+            })
+        );
         handle_key(press(KeyCode::Home), &mut app, &tx, socket);
         handle_key(press(KeyCode::Down), &mut app, &tx, socket);
         handle_key(press(KeyCode::Enter), &mut app, &tx, socket);
@@ -1959,8 +2123,85 @@ mod tests {
         // Esc закрывает список без изменений.
         handle_key(press(KeyCode::Enter), &mut app, &tx, socket);
         handle_key(press(KeyCode::Esc), &mut app, &tx, socket);
-        assert_eq!(app.range_picker, None);
+        assert_eq!(app.combo, None);
         assert_eq!(app.range_to, app.range_from);
+    }
+
+    #[test]
+    fn default_quality_and_voice_follow_contract() {
+        let mut app = App::new(None);
+        app.apply_title(Ok(json!({
+            "title": {
+                "url": "https://rezka.ag/films/x",
+                "title": "Фильм",
+                "qualities": [
+                    { "label": "2160p" },
+                    { "label": "1080p Ultra" },
+                    { "label": "1080p" },
+                    { "label": "720p" }
+                ],
+                "voices": [
+                    { "id": "1", "name": "HDrezka Studio", "is_default": true },
+                    { "id": "110", "name": "Дубляж" },
+                    { "id": "2", "name": "LostFilm" }
+                ],
+                "seasons": []
+            }
+        })));
+        assert_eq!(app.quality_selected, 2, "ровно 1080p");
+        assert_eq!(app.voice_selected, 1, "Дубляж важнее is_default");
+    }
+
+    #[test]
+    fn default_quality_and_voice_fall_back_when_absent() {
+        let mut app = App::new(None);
+        app.apply_title(Ok(json!({
+            "title": {
+                "url": "https://rezka.ag/films/x",
+                "title": "Фильм",
+                "qualities": [{ "label": "720p" }, { "label": "480p" }],
+                "voices": [
+                    { "id": "1", "name": "LostFilm" },
+                    { "id": "2", "name": "Оригинал", "is_default": true }
+                ],
+                "seasons": []
+            }
+        })));
+        assert_eq!(app.quality_selected, 0, "нет 1080p — первое");
+        assert_eq!(app.voice_selected, 1, "нет дубляжа — is_default");
+    }
+
+    #[test]
+    fn enter_on_quality_opens_combobox_and_applies_choice() {
+        let mut app = App::new(None);
+        app.apply_title(Ok(json!({
+            "title": {
+                "url": "https://rezka.ag/films/x",
+                "title": "Фильм",
+                "qualities": [{ "label": "1080p" }, { "label": "720p" }],
+                "voices": [{ "id": "1", "name": "A", "is_default": true }],
+                "seasons": []
+            }
+        })));
+        let (tx, _rx) = mpsc::unbounded_channel();
+        let socket = Path::new("/tmp/rezka-test.sock");
+        let press = |code| KeyEvent::new(code, KeyModifiers::NONE);
+
+        app.title_block = TitleBlock::Quality;
+        handle_key(press(KeyCode::Enter), &mut app, &tx, socket);
+        assert_eq!(app.combo.map(|state| state.combo), Some(Combo::Quality));
+        handle_key(press(KeyCode::Down), &mut app, &tx, socket);
+        handle_key(press(KeyCode::Enter), &mut app, &tx, socket);
+        assert_eq!(app.combo, None);
+        assert_eq!(app.quality_selected, 1);
+
+        // Субтитры: значения 0..3, выбор «RU + EN» ставит оба флага.
+        app.title_block = TitleBlock::Subtitles;
+        handle_key(press(KeyCode::Enter), &mut app, &tx, socket);
+        handle_key(press(KeyCode::End), &mut app, &tx, socket);
+        handle_key(press(KeyCode::Enter), &mut app, &tx, socket);
+        assert_eq!(app.subtitle_selected, 3);
+        assert!(app.subtitles_ru && app.subtitles_en);
     }
 
     #[test]
