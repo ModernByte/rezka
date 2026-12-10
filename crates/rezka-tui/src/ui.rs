@@ -788,7 +788,7 @@ fn split_options(area: Rect, quality_rows: usize, voice_rows: usize, series: boo
     .areas(area)
 }
 
-/// Панель диапазона серий: начало и конец (или «до конца»).
+/// Панель диапазона серий: два «комбобокса» — начало и конец (или «до конца»).
 fn draw_range(frame: &mut Frame<'_>, area: Rect, app: &mut App) {
     let from_focused = app.focus == Focus::Content && app.title_block == TitleBlock::From;
     let to_focused = app.focus == Focus::Content && app.title_block == TitleBlock::To;
@@ -796,14 +796,27 @@ fn draw_range(frame: &mut Frame<'_>, area: Rect, app: &mut App) {
     let inner = block.inner(area);
     frame.render_widget(block, area);
 
-    let start = format!("  с  {}", app.episode_label(app.range_from));
-    let end = if app.range_to >= app.episodes.len() {
-        "  по  до конца".to_string()
+    let total = app.episodes.len();
+    let start = format!("  с  {}  \u{25be}", app.episode_label(app.range_from));
+    let start_count = format!(
+        "{} из {total} ",
+        app.range_from.min(total.saturating_sub(1)) + 1
+    );
+    let end = if app.range_to >= total {
+        "  по  до конца  \u{25be}".to_string()
     } else {
-        format!("  по  {}", app.episode_label(app.range_to))
+        format!("  по  {}  \u{25be}", app.episode_label(app.range_to))
     };
-    let rows = [(from_focused, start), (to_focused, end)];
-    for (index, (focused, label)) in rows.iter().enumerate() {
+    let end_count = if app.range_to >= total {
+        format!("все {total} ")
+    } else {
+        format!("{} из {total} ", app.range_to + 1)
+    };
+    let rows = [
+        (from_focused, start, start_count),
+        (to_focused, end, end_count),
+    ];
+    for (index, (focused, label, count)) in rows.iter().enumerate() {
         if index as u16 >= inner.height {
             break;
         }
@@ -819,12 +832,22 @@ fn draw_range(frame: &mut Frame<'_>, area: Rect, app: &mut App) {
         } else {
             Style::default()
         };
+        let [left, right] =
+            Layout::horizontal([Constraint::Min(10), Constraint::Length(10)]).areas(row);
         frame.render_widget(
             Paragraph::new(Line::from(Span::styled(
                 label.clone(),
                 style.fg(if *focused { theme::ACCENT } else { theme::TEXT }),
             ))),
-            row,
+            left,
+        );
+        frame.render_widget(
+            Paragraph::new(Line::from(Span::styled(
+                count.clone(),
+                style.fg(theme::MUTED),
+            )))
+            .alignment(Alignment::Right),
+            right,
         );
     }
 }
@@ -1063,26 +1086,52 @@ fn draw_range_picker(frame: &mut Frame<'_>, area: Rect, app: &mut App) {
     let Some((target, selected)) = app.range_picker else {
         return;
     };
-    let title = match target {
-        TitleBlock::From => " Начало диапазона ",
-        _ => " Конец диапазона ",
-    };
-    let available = area.width.saturating_sub(4);
-    let width = if available < 20 {
-        available
-    } else {
-        available.min(34)
-    };
+    let title = format!(" Серии · всего {} ", app.episodes.len());
     let rows = match target {
         TitleBlock::To => app.episodes.len() + 1,
         _ => app.episodes.len(),
     };
     let height = (rows as u16 + 2).min(area.height.saturating_sub(2)).max(3);
-    let popup = Rect {
-        x: area.x + area.width.saturating_sub(width) / 2,
-        y: area.y + area.height.saturating_sub(height) / 2,
-        width,
-        height,
+    // Комбобокс раскрывается под своей строкой (или над ней, если снизу нет
+    // места); при отсутствии hit-области — по центру.
+    let anchor = app
+        .hits
+        .range
+        .get(match target {
+            TitleBlock::From => 0,
+            _ => 1,
+        })
+        .copied();
+    let popup = match anchor {
+        Some(rect) => {
+            let available = rect.width.saturating_sub(1);
+            let width = if available < 18 {
+                available
+            } else {
+                available.min(34)
+            };
+            let below = rect.y + 1;
+            let y = if below + height <= area.y + area.height {
+                below
+            } else {
+                rect.y.saturating_sub(height)
+            };
+            Rect {
+                x: rect.x,
+                y,
+                width: width.min(area.width),
+                height,
+            }
+        }
+        None => {
+            let width = area.width.saturating_sub(4).min(34);
+            Rect {
+                x: area.x + area.width.saturating_sub(width) / 2,
+                y: area.y + area.height.saturating_sub(height) / 2,
+                width,
+                height,
+            }
+        }
     };
     frame.render_widget(Clear, popup);
     let block = theme::panel_focused(title, true);
@@ -1568,7 +1617,32 @@ mod tests {
         assert!(text.contains("Диапазон серий"), "панель диапазона");
         assert!(text.contains("S01E01"), "начало диапазона");
         assert!(text.contains("до конца"), "конец по умолчанию");
+        assert!(text.contains("1 из 2"), "счётчик начала");
+        assert!(text.contains("все 2"), "счётчик конца");
+        assert!(text.contains("\u{25be}"), "маркер комбобокса");
         assert_eq!(app.hits.range.len(), 2, "две кликабельные строки");
+    }
+
+    #[test]
+    fn range_picker_draws_dropdown_with_all_episodes() {
+        let mut app = App::new(None);
+        app.apply_title(Ok(json!({
+            "title": {
+                "url": "https://rezka.ag/series/x",
+                "title": "Сериал",
+                "qualities": [{ "label": "1080p" }],
+                "voices": [{ "id": "1", "name": "A", "is_default": true }],
+                "seasons": [
+                    { "number": 1, "episodes": [{ "number": 1 }, { "number": 2 }, { "number": 3 }] }
+                ]
+            }
+        })));
+        app.range_picker = Some((TitleBlock::To, 3));
+        let text = buffer_text(&mut app, 140, 60);
+        assert!(text.contains("Серии · всего 3"), "заголовок списка");
+        for label in ["S01E01", "S01E02", "S01E03", "до конца"] {
+            assert!(text.contains(label), "в списке нет {label}");
+        }
     }
 
     #[test]
