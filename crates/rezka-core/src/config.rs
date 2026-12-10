@@ -192,6 +192,12 @@ pub struct NamingConfig {
     pub root_folder_name: String,
     /// Отдельная папка на сериал.
     pub per_series_folder: bool,
+    /// Шаблон имени папки сериала (пусто — без папки).
+    ///
+    /// Переменные — как у файлов (`{{title}}`, `{{year}}`…), но без серии.
+    pub series_folder_template: String,
+    /// Шаблон имени папки фильма (пусто — фильм лежит в корне, по умолчанию).
+    pub movie_folder_template: String,
     /// Заменять пробелы на `_`.
     pub replace_spaces: bool,
     /// Шаблон имени фильма.
@@ -212,6 +218,8 @@ impl Default for NamingConfig {
             create_root_folder: true,
             root_folder_name: "Rezka".into(),
             per_series_folder: true,
+            series_folder_template: "{{title}}".into(),
+            movie_folder_template: String::new(),
             replace_spaces: true,
             movie_template: "{{title}} ({{year}}).{{ext}}".into(),
             series_template: "{{title}}_S{{season:02}}E{{episode:02}}.{{ext}}".into(),
@@ -678,6 +686,22 @@ mod tests {
             config.failure.on_episode_fail,
             crate::failure::EpisodeFailAction::SkipEpisode
         );
+    }
+
+    #[test]
+    fn naming_folder_templates_are_parsed() {
+        let config = Config::from_toml(
+            "[naming]\nseries_folder_template = \"{{title}} ({{year}})\"\nmovie_folder_template = \"{{title}}\"\n",
+        )
+        .unwrap();
+        assert_eq!(config.naming.series_folder_template, "{{title}} ({{year}})");
+        assert_eq!(config.naming.movie_folder_template, "{{title}}");
+
+        let defaults = Config::default();
+        assert_eq!(defaults.naming.series_folder_template, "{{title}}");
+        assert!(defaults.naming.movie_folder_template.is_empty());
+        // Пустые шаблоны папок допустимы: папка просто не создаётся.
+        Config::from_toml("[naming]\nmovie_folder_template = \"\"\n").unwrap();
     }
 
     #[test]

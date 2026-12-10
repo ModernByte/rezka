@@ -70,6 +70,8 @@
 | FR-041 | Отдельная папка на сериал | [006](../specs/006-naming-and-filesystem.md) | Done |
 | FR-042 | Замена пробелов на `_` | [006](../specs/006-naming-and-filesystem.md) | Done |
 | FR-043 | Шаблоны имён + preview | [006](../specs/006-naming-and-filesystem.md) | Doing |
+| FR-053 | Шаблоны папок тайтла (сериал/фильм) | [006](../specs/006-naming-and-filesystem.md) | Done |
+| FR-054 | Диапазон серий в TUI (с/по/до конца) | [011](../specs/011-tui.md) | Done |
 | FR-050 | CLI: команды управления | [008](../specs/008-cli.md) | Doing |
 | FR-051 | CLI: `--json` | [008](../specs/008-cli.md) | Doing |
 | FR-072 | Версионирование протокола | [003](../specs/003-ipc-protocol.md) | Todo |
@@ -153,6 +155,27 @@
 | FR-136 | Поток логов в TUI | [011](../specs/011-tui.md) | Todo |
 | FR-145 | Заявка в Chaotic-AUR | [013](../specs/013-distribution.md) | Todo |
 | FR-146 | Заявка в CachyOS-PKGBUILDS | [013](../specs/013-distribution.md) | Todo |
+
+## Аудит 2026-12-09 (рекомендации Grok)
+
+Ссылка: `~/Downloads/rezka-audit-2026-12-09.md`. Рекомендации разложены по
+приоритетам; пункты с `Done` уже закрыты.
+
+| Приоритет | Задача | Статус |
+|-----------|--------|--------|
+| P0 | Синхронизировать README с реальным состоянием (DownloadRunner работает) | Done (0.38.0) |
+| P0 | `cargo-deny` (licenses/bans/advisories) в CI | Todo |
+| P0 | Явная документация поведения при Challenge (сообщение, без обхода) | Todo |
+| P1 | Property-based тесты (`proptest`) для диапазонов серий и шаблонов имён | Todo |
+| P1 | Coverage для `rezka-core` и `rezka-downloader` | Todo |
+| P1 | E2E «add → download → crash → resume» | Todo |
+| P1 | `rezka-bin` + подпись бинарных артефактов | Todo |
+| P2 | Субтитры (FR-031/032, FR-044) | Todo |
+| P2 | aria2c backend (FR-110) | Todo |
+| P2 | Метрики/статистика загрузок (FR-104) | Todo |
+| P3 | Headless fallback только как опция и в изоляции | Todo |
+| P3 | Простой web-UI на localhost | Future |
+| P3 | Плагинная система резолверов | Future |
 
 ## Future — отложено
 

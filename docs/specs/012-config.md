@@ -61,6 +61,8 @@ retry_backoff = "exponential" # fixed | exponential
 create_root_folder = true
 root_folder_name = "Rezka"
 per_series_folder = true
+series_folder_template = "{{title}}"
+movie_folder_template = ""   # пусто — фильм в корне загрузок
 replace_spaces = true
 movie_template = "{{title}} ({{year}}).{{ext}}"
 series_template = "{{title}}_S{{season:02}}E{{episode:02}}.{{ext}}"
@@ -117,6 +119,9 @@ format = "plain"             # plain | json
   `max_attempts`, `max_concurrent_resolves`, `per_host_limit` — ≥ 1.
 - `root_folder_name` не пустой, если `create_root_folder = true`.
 - Шаблоны `movie_template` / `series_template` / `subtitle_template` не пустые.
+- Шаблоны папок `series_folder_template` / `movie_folder_template` могут быть
+  пустыми (пустой — папка не создаётся); `replace_spaces` к папкам не
+  применяется.
 
 ## CLI `config`
 

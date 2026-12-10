@@ -558,7 +558,7 @@ fn draw_title(frame: &mut Frame<'_>, area: Rect, app: &mut App) {
         draw_queue_panel(frame, queue_area, app);
     } else {
         // Одноколоночный стек: высота панелей выбора зависит от контента.
-        let desired = options_desired_height(quality_count(app), voice_count(app));
+        let desired = options_desired_height(quality_count(app), voice_count(app), app.is_series());
         let options_height = desired.min(area.height.saturating_sub(12)).max(7);
         let [card_area, options_area, queue_area] = Layout::vertical([
             Constraint::Min(8),
@@ -720,21 +720,26 @@ fn draw_card(frame: &mut Frame<'_>, area: Rect, app: &mut App) {
 }
 
 fn draw_options(frame: &mut Frame<'_>, area: Rect, app: &mut App) {
-    let [quality_area, voice_area, subs_area, button_area] =
-        split_options(area, quality_count(app), voice_count(app));
+    let series = app.is_series();
+    let [quality_area, voice_area, range_area, subs_area, button_area] =
+        split_options(area, quality_count(app), voice_count(app), series);
 
     draw_qualities(frame, quality_area, app);
     draw_voices(frame, voice_area, app);
+    if series && range_area.height >= 3 {
+        draw_range(frame, range_area, app);
+    }
     draw_subtitles(frame, subs_area, app);
     draw_add_button(frame, button_area, app);
 }
 
 /// Желаемая высота блока опций с учётом числа строк контента.
-fn options_desired_height(quality_rows: usize, voice_rows: usize) -> u16 {
-    // Рамки двух списков (по 2), субтитры (2 строки + рамка) и кнопка (3).
+fn options_desired_height(quality_rows: usize, voice_rows: usize, series: bool) -> u16 {
+    // Рамки двух списков (по 2), диапазон (2 строки + рамка у сериалов),
+    // субтитры (2 строки + рамка) и кнопка (3).
     let quality = quality_rows.max(1) as u16 + 2;
     let voices = voice_rows.max(1) as u16 + 2;
-    quality + voices + 4 + 3
+    quality + voices + if series { 4 } else { 0 } + 4 + 3
 }
 
 /// Делит колонку опций: списки качества и озвучки растягиваются под контент.
@@ -742,10 +747,15 @@ fn options_desired_height(quality_rows: usize, voice_rows: usize) -> u16 {
 /// Если места хватает — обе панели показывают все строки, а лишняя высота
 /// распределяется между ними. Если не хватает — сжимаются пропорционально
 /// (не ниже трёх строк), а списки прокручиваются, удерживая выбранную строку.
-fn split_options(area: Rect, quality_rows: usize, voice_rows: usize) -> [Rect; 4] {
+fn split_options(area: Rect, quality_rows: usize, voice_rows: usize, series: bool) -> [Rect; 5] {
     let button_h = 3u16.min(area.height);
     let subs_h = 4u16.min(area.height.saturating_sub(button_h));
-    let remaining = area.height.saturating_sub(button_h + subs_h);
+    let range_h = if series {
+        4u16.min(area.height.saturating_sub(button_h + subs_h))
+    } else {
+        0
+    };
+    let remaining = area.height.saturating_sub(button_h + subs_h + range_h);
 
     let quality_want = quality_rows.max(1) as u16 + 2;
     let voice_want = voice_rows.max(1) as u16 + 2;
@@ -767,10 +777,52 @@ fn split_options(area: Rect, quality_rows: usize, voice_rows: usize) -> [Rect; 4
     Layout::vertical([
         Constraint::Length(quality_h),
         Constraint::Length(voice_h),
+        Constraint::Length(range_h),
         Constraint::Length(subs_h),
         Constraint::Length(button_h),
     ])
     .areas(area)
+}
+
+/// Панель диапазона серий: начало и конец (или «до конца»).
+fn draw_range(frame: &mut Frame<'_>, area: Rect, app: &mut App) {
+    let from_focused = app.focus == Focus::Content && app.title_block == TitleBlock::From;
+    let to_focused = app.focus == Focus::Content && app.title_block == TitleBlock::To;
+    let block = theme::panel_focused(" Диапазон серий ", from_focused || to_focused);
+    let inner = block.inner(area);
+    frame.render_widget(block, area);
+
+    let start = format!("  с  {}", app.episode_label(app.range_from));
+    let end = if app.range_to >= app.episodes.len() {
+        "  по  до конца".to_string()
+    } else {
+        format!("  по  {}", app.episode_label(app.range_to))
+    };
+    let rows = [(from_focused, start), (to_focused, end)];
+    for (index, (focused, label)) in rows.iter().enumerate() {
+        if index as u16 >= inner.height {
+            break;
+        }
+        let row = Rect {
+            x: inner.x,
+            y: inner.y + index as u16,
+            width: inner.width,
+            height: 1,
+        };
+        app.hits.range.push(row);
+        let style = if *focused {
+            Style::default().bg(theme::ACCENT_TINT)
+        } else {
+            Style::default()
+        };
+        frame.render_widget(
+            Paragraph::new(Line::from(Span::styled(
+                label.clone(),
+                style.fg(if *focused { theme::ACCENT } else { theme::TEXT }),
+            ))),
+            row,
+        );
+    }
 }
 
 /// Смещение списка, при котором выбранная строка остаётся видимой.
@@ -1390,7 +1442,7 @@ mod tests {
 
     #[test]
     fn options_split_shows_all_rows_when_space_allows() {
-        let areas = split_options(Rect::new(0, 0, 38, 32), 7, 8);
+        let areas = split_options(Rect::new(0, 0, 38, 32), 7, 8, false);
         assert!(areas[0].height >= 9, "качество: {}", areas[0].height);
         assert!(areas[1].height >= 10, "озвучка: {}", areas[1].height);
         let total: u16 = areas.iter().map(|area| area.height).sum();
@@ -1399,7 +1451,7 @@ mod tests {
 
     #[test]
     fn options_split_compresses_without_overflow() {
-        let areas = split_options(Rect::new(0, 0, 38, 20), 7, 10);
+        let areas = split_options(Rect::new(0, 0, 38, 20), 7, 10, false);
         let total: u16 = areas.iter().map(|area| area.height).sum();
         assert_eq!(total, 20);
         assert!(areas[0].height >= 3);
@@ -1428,6 +1480,53 @@ mod tests {
         for index in 0..8 {
             assert!(text.contains(&format!("Голос {index}")), "озвучка {index}");
         }
+    }
+
+    #[test]
+    fn series_card_shows_episode_range_panel() {
+        let mut app = App::new(None);
+        app.apply_title(Ok(json!({
+            "title": {
+                "url": "https://rezka.ag/series/x",
+                "title": "Сериал",
+                "qualities": [{ "label": "1080p", "size_bytes": 100 }],
+                "voices": [{ "id": "1", "name": "A", "is_default": true }],
+                "seasons": [
+                    { "number": 1, "episodes": [{ "number": 1 }, { "number": 2 }] }
+                ]
+            }
+        })));
+        let text = buffer_text(&mut app, 140, 60);
+        assert!(text.contains("Диапазон серий"), "панель диапазона");
+        assert!(text.contains("S01E01"), "начало диапазона");
+        assert!(text.contains("до конца"), "конец по умолчанию");
+        assert_eq!(app.hits.range.len(), 2, "две кликабельные строки");
+    }
+
+    #[test]
+    fn movie_card_has_no_episode_range_panel() {
+        let mut app = sample_app();
+        let text = buffer_text(&mut app, 140, 60);
+        assert!(!text.contains("Диапазон серий"));
+        assert!(app.hits.range.is_empty());
+    }
+
+    #[test]
+    fn narrow_series_layout_renders_range_without_panic() {
+        let mut app = App::new(None);
+        app.apply_title(Ok(json!({
+            "title": {
+                "url": "https://rezka.ag/series/x",
+                "title": "Сериал",
+                "qualities": [{ "label": "1080p" }],
+                "voices": [{ "id": "1", "name": "A", "is_default": true }],
+                "seasons": [{ "number": 1, "episodes": [{ "number": 1 }] }]
+            }
+        })));
+        // Узкий и низкий терминал: панель может не поместиться, но отрисовка
+        // не должна падать.
+        let _ = buffer_text(&mut app, 70, 24);
+        let _ = buffer_text(&mut app, 70, 40);
     }
 
     #[test]

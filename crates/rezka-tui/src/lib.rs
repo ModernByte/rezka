@@ -124,6 +124,10 @@ pub(crate) enum TitleBlock {
     Quality,
     /// Выбор озвучки.
     Voice,
+    /// Начало диапазона серий (только сериал).
+    From,
+    /// Конец диапазона серий (только сериал).
+    To,
     /// Чекбоксы субтитров.
     Subtitles,
     /// Кнопка «Добавить загрузку».
@@ -131,24 +135,24 @@ pub(crate) enum TitleBlock {
 }
 
 impl TitleBlock {
-    /// Все блоки в порядке обхода.
-    pub(crate) fn all() -> [TitleBlock; 4] {
-        [
-            TitleBlock::Quality,
-            TitleBlock::Voice,
-            TitleBlock::Subtitles,
-            TitleBlock::AddButton,
-        ]
+    /// Все блоки в порядке обхода (диапазон — только у сериалов).
+    pub(crate) fn all(series: bool) -> Vec<TitleBlock> {
+        let mut blocks = vec![TitleBlock::Quality, TitleBlock::Voice];
+        if series {
+            blocks.push(TitleBlock::From);
+            blocks.push(TitleBlock::To);
+        }
+        blocks.push(TitleBlock::Subtitles);
+        blocks.push(TitleBlock::AddButton);
+        blocks
     }
 
     /// Позиция блока в списке.
-    fn index(self) -> usize {
-        match self {
-            TitleBlock::Quality => 0,
-            TitleBlock::Voice => 1,
-            TitleBlock::Subtitles => 2,
-            TitleBlock::AddButton => 3,
-        }
+    fn index(self, series: bool) -> usize {
+        Self::all(series)
+            .iter()
+            .position(|block| *block == self)
+            .unwrap_or(0)
     }
 }
 
@@ -222,6 +226,8 @@ pub(crate) struct HitAreas {
     /// Смещение первой видимой озвучки.
     pub(crate) voice_offset: usize,
     pub(crate) subtitles: Vec<Rect>,
+    /// Строки диапазона серий: [начало, конец].
+    pub(crate) range: Vec<Rect>,
     pub(crate) add_button: Option<Rect>,
     pub(crate) queue: Vec<Rect>,
 }
@@ -236,6 +242,13 @@ pub(crate) struct App {
     pub(crate) title_block: TitleBlock,
     /// Выбранный чекбокс субтитров (0 — RU, 1 — EN).
     pub(crate) subtitle_selected: usize,
+    /// Плоский список доступных серий `(сезон, серия)` (пусто у фильмов).
+    pub(crate) episodes: Vec<(u32, u32)>,
+    /// Начало диапазона — индекс в `episodes`.
+    pub(crate) range_from: usize,
+    /// Конец диапазона — индекс в `episodes`; `episodes.len()` означает
+    /// «до конца» (все оставшиеся серии).
+    pub(crate) range_to: usize,
     /// Выбранный пункт боковой навигации.
     pub(crate) sidebar_selected: usize,
     /// Режим ввода текста (поиск).
@@ -309,6 +322,9 @@ impl App {
             focus: Focus::Content,
             title_block: TitleBlock::Quality,
             subtitle_selected: 0,
+            episodes: Vec::new(),
+            range_from: 0,
+            range_to: 0,
             sidebar_selected: 0,
             input_mode: false,
             query: String::new(),
@@ -465,6 +481,7 @@ impl App {
                 self.title_block = TitleBlock::Quality;
                 self.quality_selected = 0;
                 self.subtitle_selected = 0;
+                self.reset_range();
                 self.status = format!(
                     "{} — Tab: блоки · ↑↓: выбор · Space: чекбокс · Enter: скачать",
                     self.title
@@ -479,6 +496,92 @@ impl App {
                 self.daemon_error = Some(error);
             }
         }
+    }
+
+    /// Плоский список серий и границы диапазона из карточки.
+    fn reset_range(&mut self) {
+        self.episodes = self
+            .title
+            .as_ref()
+            .and_then(|title| title["seasons"].as_array())
+            .map(|seasons| {
+                let mut episodes: Vec<(u32, u32)> = seasons
+                    .iter()
+                    .flat_map(|season| {
+                        let number = season["number"].as_u64().unwrap_or(0) as u32;
+                        season["episodes"]
+                            .as_array()
+                            .map(|items| {
+                                items
+                                    .iter()
+                                    .filter_map(|episode| {
+                                        episode["number"].as_u64().map(|n| (number, n as u32))
+                                    })
+                                    .collect::<Vec<_>>()
+                            })
+                            .unwrap_or_default()
+                    })
+                    .collect();
+                episodes.sort_unstable();
+                episodes.dedup();
+                episodes
+            })
+            .unwrap_or_default();
+        self.range_from = 0;
+        // По умолчанию — все серии: начало в первой, конец «до конца».
+        self.range_to = self.episodes.len();
+    }
+
+    /// Сериал ли открытый тайтл (есть список серий).
+    pub(crate) fn is_series(&self) -> bool {
+        !self.episodes.is_empty()
+    }
+
+    /// Подпись серии по индексу (`S01E02`).
+    pub(crate) fn episode_label(&self, index: usize) -> String {
+        self.episodes
+            .get(index)
+            .map(|(season, episode)| format!("S{season:02}E{episode:02}"))
+            .unwrap_or_default()
+    }
+
+    /// Параметры диапазона для `add`: начало и конец (`end` — до конца).
+    fn range_params(&self) -> Option<(String, String)> {
+        if self.episodes.is_empty() {
+            return None;
+        }
+        let start = self.episodes.get(self.range_from)?;
+        let from = format!("S{:02}E{:02}", start.0, start.1);
+        let to = if self.range_to >= self.episodes.len() {
+            "end".to_string()
+        } else {
+            let end = self.episodes.get(self.range_to)?;
+            format!("S{:02}E{:02}", end.0, end.1)
+        };
+        // Полный диапазон не передаём: поведение по умолчанию — все серии.
+        if self.range_from == 0 && self.range_to >= self.episodes.len() {
+            return None;
+        }
+        Some((from, to))
+    }
+
+    /// Сдвигает начало диапазона (не дальше выбранного конца).
+    pub(crate) fn move_range_from(&mut self, delta: isize) {
+        if self.episodes.is_empty() {
+            return;
+        }
+        let max = self.range_to.min(self.episodes.len().saturating_sub(1)) as isize;
+        self.range_from = (self.range_from as isize + delta).clamp(0, max) as usize;
+    }
+
+    /// Сдвигает конец диапазона; `episodes.len()` — «до конца».
+    pub(crate) fn move_range_to(&mut self, delta: isize) {
+        if self.episodes.is_empty() {
+            return;
+        }
+        let max = self.episodes.len() as isize;
+        self.range_to =
+            (self.range_to as isize + delta).clamp(self.range_from as isize, max) as usize;
     }
 
     fn apply_added(&mut self, result: Result<Value, String>) {
@@ -902,8 +1005,9 @@ fn handle_key(key: KeyEvent, app: &mut App, tx: &mpsc::UnboundedSender<Msg>, soc
             return;
         }
         if app.screen == Screen::Title {
-            let blocks = TitleBlock::all();
-            let position = app.title_block.index();
+            let series = app.is_series();
+            let blocks = TitleBlock::all(series);
+            let position = app.title_block.index(series);
             if back {
                 if position == 0 {
                     app.focus = Focus::Sidebar;
@@ -1054,6 +1158,18 @@ fn handle_click(
                 1 => app.subtitles_en = !app.subtitles_en,
                 _ => {}
             }
+            return;
+        }
+    }
+
+    for (index, rect) in hits.range.iter().enumerate() {
+        if hit(rect, column, row) {
+            app.focus = Focus::Content;
+            app.title_block = if index == 0 {
+                TitleBlock::From
+            } else {
+                TitleBlock::To
+            };
             return;
         }
     }
@@ -1218,6 +1334,8 @@ fn handle_title_key(key: KeyEvent, app: &mut App, tx: &mpsc::UnboundedSender<Msg
             TitleBlock::Voice => {
                 app.voice_selected = clamp_move(app.voice_selected, 1, voices);
             }
+            TitleBlock::From => app.move_range_from(1),
+            TitleBlock::To => app.move_range_to(1),
             TitleBlock::Subtitles => {
                 app.subtitle_selected = clamp_move(app.subtitle_selected, 1, 2);
             }
@@ -1230,6 +1348,8 @@ fn handle_title_key(key: KeyEvent, app: &mut App, tx: &mpsc::UnboundedSender<Msg
             TitleBlock::Voice => {
                 app.voice_selected = clamp_move(app.voice_selected, -1, voices);
             }
+            TitleBlock::From => app.move_range_from(-1),
+            TitleBlock::To => app.move_range_to(-1),
             TitleBlock::Subtitles => {
                 app.subtitle_selected = clamp_move(app.subtitle_selected, -1, 2);
             }
@@ -1250,8 +1370,9 @@ fn handle_title_key(key: KeyEvent, app: &mut App, tx: &mpsc::UnboundedSender<Msg
 
 /// Переключает блок карточки по кругу (без ухода в sidebar).
 fn cycle_title_block(app: &mut App, delta: i32) {
-    let blocks = TitleBlock::all();
-    let position = app.title_block.index() as i32;
+    let series = app.is_series();
+    let blocks = TitleBlock::all(series);
+    let position = app.title_block.index(series) as i32;
     let next = (position + delta).rem_euclid(blocks.len() as i32) as usize;
     app.title_block = blocks[next];
     app.focus = Focus::Content;
@@ -1275,7 +1396,11 @@ fn add_job(app: &mut App, tx: &mpsc::UnboundedSender<Msg>, socket: &Path) {
         .as_array()
         .and_then(|items| items.get(app.quality_selected))
         .and_then(|item| item["quality"].as_str().or_else(|| item["label"].as_str()));
-    let params = json!({ "url": url, "voice": voice, "quality": quality });
+    let mut params = json!({ "url": url, "voice": voice, "quality": quality });
+    if let Some((from, to)) = app.range_params() {
+        params["from"] = json!(from);
+        params["to"] = json!(to);
+    }
     app.loading = true;
     spawn_call(socket, "add", params, tx.clone(), Msg::Added);
 }
@@ -1630,6 +1755,88 @@ mod tests {
         })));
         assert_eq!(app.screen, Screen::Title);
         assert_eq!(app.voice_selected, 1);
+    }
+
+    fn series_title() -> Value {
+        json!({
+            "title": {
+                "url": "https://rezka.ag/series/x",
+                "title": "Сериал",
+                "voices": [{ "id": "1", "name": "A", "is_default": true }],
+                "qualities": [{ "label": "1080p" }],
+                "seasons": [
+                    { "number": 1, "episodes": [
+                        { "number": 1 }, { "number": 2 }, { "number": 3 }
+                    ] },
+                    { "number": 2, "episodes": [
+                        { "number": 1 }, { "number": 2 }
+                    ] }
+                ]
+            }
+        })
+    }
+
+    #[test]
+    fn series_range_defaults_to_all_episodes() {
+        let mut app = App::new(None);
+        app.apply_title(Ok(series_title()));
+        assert!(app.is_series());
+        assert_eq!(app.episodes.len(), 5);
+        assert_eq!(app.episode_label(0), "S01E01");
+        assert_eq!(app.episode_label(4), "S02E02");
+        // По умолчанию — все серии, диапазон в add не передаётся.
+        assert_eq!((app.range_from, app.range_to), (0, 5));
+        assert_eq!(app.range_params(), None);
+    }
+
+    #[test]
+    fn title_blocks_include_range_only_for_series() {
+        assert_eq!(TitleBlock::all(false).len(), 4);
+        assert_eq!(
+            TitleBlock::all(true),
+            vec![
+                TitleBlock::Quality,
+                TitleBlock::Voice,
+                TitleBlock::From,
+                TitleBlock::To,
+                TitleBlock::Subtitles,
+                TitleBlock::AddButton,
+            ]
+        );
+        assert_eq!(TitleBlock::To.index(true), 3);
+        assert_eq!(TitleBlock::Subtitles.index(true), 4);
+    }
+
+    #[test]
+    fn range_keys_move_and_clamp() {
+        let mut app = App::new(None);
+        app.apply_title(Ok(series_title()));
+        let (tx, _rx) = mpsc::unbounded_channel();
+        let socket = Path::new("/tmp/rezka-test.sock");
+        let press = |code| KeyEvent::new(code, KeyModifiers::NONE);
+
+        app.title_block = TitleBlock::From;
+        handle_title_key(press(KeyCode::Down), &mut app, &tx, socket);
+        assert_eq!(app.range_from, 1);
+        // Начало не может уйти дальше выбранного конца.
+        for _ in 0..10 {
+            handle_title_key(press(KeyCode::Down), &mut app, &tx, socket);
+        }
+        assert_eq!(app.range_from, 4, "начало упирается в конец");
+        assert_eq!(app.range_params(), Some(("S02E02".into(), "end".into())));
+
+        app.title_block = TitleBlock::To;
+        handle_title_key(press(KeyCode::Up), &mut app, &tx, socket);
+        assert_eq!(app.range_to, 4);
+        assert_eq!(app.range_params(), Some(("S02E02".into(), "S02E02".into())));
+        for _ in 0..10 {
+            handle_title_key(press(KeyCode::Up), &mut app, &tx, socket);
+        }
+        assert_eq!(app.range_to, app.range_from, "конец не раньше начала");
+        for _ in 0..10 {
+            handle_title_key(press(KeyCode::Down), &mut app, &tx, socket);
+        }
+        assert_eq!(app.range_to, 5, "до конца");
     }
 
     #[test]
