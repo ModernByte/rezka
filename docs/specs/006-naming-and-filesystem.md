@@ -35,6 +35,20 @@ fn plan_paths(job: &DownloadJob, cfg: &NamingConfig) -> Result<Vec<PlannedPath>>
 `title`, `original_title`, `year`, `season`, `episode`, `episode_title`,
 `voice`, `quality`, `ext`. Отдельный шаблон для субтитров.
 
+### Шаблоны папок
+
+Папка тайтла (необязательная) рендерится отдельным шаблоном:
+
+- `series_folder_template` — папка сериала, если `per_series_folder = true`
+  (по умолчанию `{{title}}`);
+- `movie_folder_template` — папка фильма (по умолчанию пустая — фильм лежит
+  в корне загрузок).
+
+В шаблонах папок доступны те же переменные, что и у файлов, кроме `season`,
+`episode` и `ext`: они всегда пусты, а `{{ext}}` даст пустое расширение.
+Рекомендуются `{{title}}`, `{{original_title}}`, `{{year}}`. Пустой шаблон
+(или пробелы) означает «без отдельной папки».
+
 ### Шаблон по умолчанию
 
 ```toml
@@ -42,6 +56,8 @@ fn plan_paths(job: &DownloadJob, cfg: &NamingConfig) -> Result<Vec<PlannedPath>>
 create_root_folder = true
 root_folder_name = "Rezka"
 per_series_folder = true
+series_folder_template = "{{title}}"
+movie_folder_template = ""     # пусто — фильм лежит прямо в корне
 replace_spaces = true
 movie_template  = "{{title}} ({{year}}).{{ext}}"
 series_template = "{{title}}_S{{season:02}}E{{episode:02}}.{{ext}}"
@@ -58,10 +74,14 @@ subtitle_template = "{{title}}_S{{season:02}}E{{episode:02}}.{{voice}}.{{ext}}"
 ## Структура
 
 ```
-<download_root>/Rezka/<Серия или фильм>/<файлы>
+<download_root>/Rezka/<папка тайтла>/<файлы>
 ```
-- `per_series_folder` → отдельная папка на сериал.
-- `replace_spaces` → пробелы в `_`.
+- `per_series_folder` + `series_folder_template` → папка сериала
+  (`Rezka/Матрица/S01E01.mp4`);
+- `movie_folder_template` → необязательная папка фильма; пусто — файл в корне
+  (`Rezka/Матрица (1999).mp4`);
+- `replace_spaces` → пробелы в `_` в именах файлов; папка тайтла сохраняет
+  пробелы (совместимость с уже скачанными сериалами).
 
 ## Ошибки
 
@@ -73,6 +93,7 @@ subtitle_template = "{{title}}_S{{season:02}}E{{episode:02}}.{{voice}}.{{ext}}"
 - [x] Preview совпадает с реально созданным именем (property-тест).
 - [x] `../` и абсолютные пути в шаблоне не выводят за `download_root`.
 - [x] Коллизия имён разрешается суффиксом, данные не теряются.
+- [x] Отдельная папка тайтла рендерится по шаблону; пустой шаблон — без папки.
 - [ ] Отдельный шаблон субтитров работает (ждёт артефактов субтитров).
 
 ## Реализация (v0.20)
@@ -92,7 +113,10 @@ subtitle_template = "{{title}}_S{{season:02}}E{{episode:02}}.{{voice}}.{{ext}}"
   (v0.35, [ADR-0021](../adr/0021-hls-download.md)); fMP4-плейлист движок
   переименовывает в `.mp4` по факту (`DownloadOutcome::final_path`).
 - `replace_spaces` заменяет пробелы на `_` во всём имени.
-- Тесты: 13 unit в `rezka-core::naming` (рендер, форматирование, ошибки,
+- Папки: `folder_path` рендерит `series_folder_template` (при
+  `per_series_folder`) и `movie_folder_template`; путь санитизируется и
+  проверяется на выход за корень так же, как имя файла (v0.38).
+- Тесты: 17 unit в `rezka-core::naming` (рендер, форматирование, ошибки,
   санитизация, коллизии, пути фильма/сериала).
 
 ## Открытые вопросы

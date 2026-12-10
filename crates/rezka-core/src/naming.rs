@@ -94,6 +94,21 @@ impl NamingContext {
             ext: extension_for(url),
         }
     }
+
+    /// Контекст для папки тайтла (без серии и расширения).
+    pub fn for_folder(job: &DownloadJob, voice: &str, quality: &Quality) -> Self {
+        Self {
+            title: job.title.title.clone(),
+            original_title: job.title.original_title.clone(),
+            year: job.title.year,
+            season: None,
+            episode: None,
+            episode_title: None,
+            voice: voice.to_string(),
+            quality: quality.label(),
+            ext: String::new(),
+        }
+    }
 }
 
 /// Итог планирования одного файла.
@@ -132,11 +147,8 @@ pub fn plan_path(
     url: &str,
 ) -> Result<PlannedPath, NamingError> {
     let root = download_root(config)?;
-    let dir = if job.title.kind == TitleKind::Series && config.per_series_folder {
-        root.join(sanitize_segment(&job.title.title)?)
-    } else {
-        root.clone()
-    };
+    let dir = folder_path(job, config, voice, quality)?;
+    let dir = dir.unwrap_or_else(|| root.clone());
 
     let context = NamingContext::for_file(job, episode, voice, quality, url);
     let template = if job.title.kind == TitleKind::Series {
@@ -159,6 +171,33 @@ pub fn plan_path(
         .unwrap_or(&filename)
         .to_string();
     Ok(PlannedPath { filename, path })
+}
+
+/// Каталог тайтла по шаблону папки (SPEC 006).
+///
+/// `None` — файл лежит прямо в корне загрузок: папка выключена
+/// (`per_series_folder = false`) или шаблон пустой.
+pub fn folder_path(
+    job: &DownloadJob,
+    config: &NamingConfig,
+    voice: &str,
+    quality: &Quality,
+) -> Result<Option<PathBuf>, NamingError> {
+    let template = match job.title.kind {
+        TitleKind::Series if config.per_series_folder => &config.series_folder_template,
+        TitleKind::Movie => &config.movie_folder_template,
+        _ => return Ok(None),
+    };
+    if template.trim().is_empty() {
+        return Ok(None);
+    }
+
+    let context = NamingContext::for_folder(job, voice, quality);
+    let rendered = render(template, &context)?;
+    // `replace_spaces` — про имена файлов; папка сохраняет пробелы, чтобы не
+    // менять уже существующую структуру `Rezka/<Название>/`.
+    let name = sanitize_segment(&rendered)?;
+    Ok(Some(download_root(config)?.join(name)))
 }
 
 /// Подставляет значения в шаблон.
@@ -514,6 +553,106 @@ mod tests {
                 .join("Матрица")
                 .join("Матрица_S01E02.mp4")
         );
+    }
+
+    #[test]
+    fn series_folder_template_is_rendered() {
+        let dir = tempfile::tempdir().unwrap();
+        let job = job(TitleKind::Series);
+        let mut cfg = config(dir.path().to_path_buf());
+        cfg.series_folder_template = "{{title}} ({{year}})".into();
+        let planned = plan_path(
+            &job,
+            &cfg,
+            Some(EpisodeRef::new(2, 5)),
+            "LostFilm",
+            &Quality::Q1080,
+            "https://cdn/s02e05.mp4",
+        )
+        .unwrap();
+        assert_eq!(
+            planned.path,
+            dir.path()
+                .join("Rezka")
+                .join("Матрица (1999)")
+                .join("Матрица_S02E05.mp4")
+        );
+    }
+
+    #[test]
+    fn series_folder_can_be_plain_episodes() {
+        // Папка по названию, файлы — только серия: {{title}}/S01E02.mp4.
+        let dir = tempfile::tempdir().unwrap();
+        let job = job(TitleKind::Series);
+        let mut cfg = config(dir.path().to_path_buf());
+        cfg.series_folder_template = "{{title}}".into();
+        cfg.series_template = "S{{season:02}}E{{episode:02}}.{{ext}}".into();
+        let planned = plan_path(
+            &job,
+            &cfg,
+            Some(EpisodeRef::new(1, 2)),
+            "LostFilm",
+            &Quality::Q720,
+            "https://cdn/s01e02.mp4",
+        )
+        .unwrap();
+        assert_eq!(planned.filename, "S01E02.mp4");
+        assert_eq!(
+            planned.path,
+            dir.path().join("Rezka").join("Матрица").join("S01E02.mp4")
+        );
+    }
+
+    #[test]
+    fn movie_folder_template_is_optional() {
+        let dir = tempfile::tempdir().unwrap();
+        let job = job(TitleKind::Movie);
+        let mut cfg = config(dir.path().to_path_buf());
+        cfg.movie_folder_template = "{{title}} ({{year}})".into();
+        let planned = plan_path(
+            &job,
+            &cfg,
+            None,
+            "Дубляж",
+            &Quality::Q1080,
+            "https://cdn/video.mp4",
+        )
+        .unwrap();
+        assert_eq!(
+            planned.path,
+            dir.path()
+                .join("Rezka")
+                .join("Матрица (1999)")
+                .join("Матрица_(1999).mp4")
+        );
+
+        // Пустой шаблон — фильм в корне.
+        cfg.movie_folder_template = String::new();
+        let planned = plan_path(
+            &job,
+            &cfg,
+            None,
+            "Дубляж",
+            &Quality::Q1080,
+            "https://cdn/video.mp4",
+        )
+        .unwrap();
+        assert_eq!(
+            planned.path,
+            dir.path().join("Rezka").join("Матрица_(1999).mp4")
+        );
+    }
+
+    #[test]
+    fn folder_template_cannot_escape_root() {
+        let dir = tempfile::tempdir().unwrap();
+        let job = job(TitleKind::Series);
+        let mut cfg = config(dir.path().to_path_buf());
+        cfg.series_folder_template = "../{{title}}".into();
+        let folder = folder_path(&job, &cfg, "LostFilm", &Quality::Q720).unwrap();
+        let folder = folder.unwrap();
+        assert_eq!(folder, dir.path().join("Rezka").join("_Матрица"));
+        assert!(!folder.to_string_lossy().contains(".."));
     }
 
     #[test]
