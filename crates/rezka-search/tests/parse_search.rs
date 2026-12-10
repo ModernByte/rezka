@@ -120,3 +120,26 @@ fn filters_apply_client_side() {
     assert_eq!(page.results.len(), 1);
     assert_eq!(page.results[0].year, Some(1999));
 }
+
+#[test]
+fn category_path_pagination_is_detected() {
+    let html = r#"
+        <div class="b-content__inline_items">
+          <div class="b-content__inline_item" data-id="1" data-url="/films/1-test.html">
+            <div class="b-content__inline_item-cover">
+              <a href="/films/1-test.html"><img src="/i/1.jpg" alt="Тест" /></a>
+            </div>
+            <div class="b-content__inline_item-link">
+              <a href="/films/1-test.html">Тест</a><div>2024, Россия, Драмы</div>
+            </div>
+          </div>
+        </div>
+        <div class="b-navigation">
+          <span>1</span>
+          <a href="/films/page/2/">2</a>
+          <a href="/films/page/3/">3</a>
+        </div>
+    "#;
+    let page = parse_search_page(html, &base()).unwrap();
+    assert!(page.has_more, "каталог нумерует страницы путём /page/N/");
+}

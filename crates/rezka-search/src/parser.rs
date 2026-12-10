@@ -209,9 +209,22 @@ fn has_next_page(doc: &Html, base: &Url) -> bool {
             let Ok(url) = base.join(href) else {
                 continue;
             };
+            // Поиск нумерует страницы query-параметром, каталог — путём
+            // `/films/page/2/`. Поддерживаем оба варианта.
             for (key, value) in url.query_pairs() {
                 if key == "page"
                     && let Ok(page) = value.parse::<u32>()
+                {
+                    max_page = max_page.max(page);
+                }
+            }
+            let mut segments = url.path_segments().map(|segments| segments.peekable());
+            while let Some(segment) = segments.as_mut().and_then(|segments| segments.next()) {
+                if segment == "page"
+                    && let Some(Ok(page)) = segments
+                        .as_mut()
+                        .and_then(|segments| segments.next())
+                        .map(str::parse::<u32>)
                 {
                     max_page = max_page.max(page);
                 }

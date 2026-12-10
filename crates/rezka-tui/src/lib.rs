@@ -315,6 +315,16 @@ pub(crate) enum GridPoster {
     Failed,
 }
 
+/// Рейтинг ячейки сетки (лениво подгружается из карточки).
+pub(crate) enum GridRating {
+    /// Загружается.
+    Loading,
+    /// Готов (может быть `None`, если рейтинга нет).
+    Ready(Option<f32>),
+    /// Не удалось получить.
+    Failed,
+}
+
 /// Состояние интерфейса.
 pub(crate) struct App {
     /// Какая центральная область показана.
@@ -366,6 +376,18 @@ pub(crate) struct App {
     pub(crate) search_inflight: bool,
     /// Последний запрос, отправленный живым поиском.
     pub(crate) last_live_query: String,
+    /// Текущая страница результатов поиска (с нуля).
+    pub(crate) search_page: u32,
+    /// Есть ли ещё страницы поиска.
+    pub(crate) search_has_more: bool,
+    /// Текущая страница раздела каталога (с нуля).
+    pub(crate) browse_page: u32,
+    /// Есть ли ещё страницы раздела.
+    pub(crate) browse_has_more: bool,
+    /// Идёт запрос следующей страницы раздела.
+    pub(crate) browse_inflight: bool,
+    /// Рейтинги ячеек сетки по URL.
+    pub(crate) grid_ratings: HashMap<String, GridRating>,
     /// Индекс выбранного результата.
     pub(crate) selected: usize,
     /// Карточка выбранного тайтла.
@@ -451,6 +473,12 @@ impl App {
             grid_visible: Vec::new(),
             search_inflight: false,
             last_live_query: String::new(),
+            search_page: 0,
+            search_has_more: false,
+            browse_page: 0,
+            browse_has_more: false,
+            browse_inflight: false,
+            grid_ratings: HashMap::new(),
             selected: 0,
             title: None,
             voice_selected: 0,
@@ -572,12 +600,19 @@ impl App {
         clamp_move(self.selected, delta, len)
     }
 
-    fn apply_search(&mut self, result: Result<Value, String>) {
+    fn apply_search(&mut self, page: u32, result: Result<Value, String>) {
         self.loading = false;
         match result {
             Ok(value) => {
-                self.results = value["results"].as_array().cloned().unwrap_or_default();
-                self.selected = 0;
+                let items = value["results"].as_array().cloned().unwrap_or_default();
+                if page == 0 {
+                    self.results = items;
+                    self.selected = 0;
+                } else {
+                    self.results.extend(items);
+                }
+                self.search_page = page;
+                self.search_has_more = value["has_more"].as_bool().unwrap_or(false);
                 self.status = format!("найдено: {}", self.results.len());
                 self.daemon_error = None;
             }
@@ -862,16 +897,24 @@ impl App {
 
     fn apply_browse(&mut self, section: BrowseSection, page: u32, result: Result<Value, String>) {
         self.loading = false;
+        self.browse_inflight = false;
         match result {
             Ok(value) => {
-                self.results = value["results"].as_array().cloned().unwrap_or_default();
-                self.selected = 0;
-                self.grid_row_offset = 0;
-                self.grid_posters.clear();
+                let items = value["results"].as_array().cloned().unwrap_or_default();
+                if page == 0 {
+                    self.results = items;
+                    self.selected = 0;
+                    self.grid_row_offset = 0;
+                    self.grid_posters.clear();
+                    self.grid_ratings.clear();
+                } else {
+                    self.results.extend(items);
+                }
+                self.browse_page = page;
+                self.browse_has_more = value["has_more"].as_bool().unwrap_or(false);
                 self.browse_section = Some(section);
                 self.screen = Screen::Browse;
                 self.focus = Focus::Content;
-                let _ = (section, page);
                 // Счётчик виден в заголовке панели; футер оставляем подсказкам.
                 self.status.clear();
                 self.daemon_error = None;
@@ -897,6 +940,26 @@ impl App {
             Err(_) => GridPoster::Failed,
         };
         self.grid_posters.insert(url, state);
+    }
+
+    fn apply_grid_rating(&mut self, url: String, result: Result<Value, String>) {
+        if !self
+            .results
+            .iter()
+            .any(|item| item["url"].as_str() == Some(url.as_str()))
+        {
+            return;
+        }
+        let state = match result {
+            Ok(value) => GridRating::Ready(
+                value["rating"]
+                    .as_f64()
+                    .map(|rating| rating as f32)
+                    .or_else(|| value["imdb_rating"].as_f64().map(|rating| rating as f32)),
+            ),
+            Err(_) => GridRating::Failed,
+        };
+        self.grid_ratings.insert(url, state);
     }
 
     fn apply_control(&mut self, result: Result<Value, String>) {
@@ -958,6 +1021,8 @@ enum Msg {
     Search {
         /// Запрос, который выполнялся.
         query: String,
+        /// Номер страницы (с нуля).
+        page: u32,
         /// Результат или ошибка.
         result: Result<Value, String>,
     },
@@ -976,6 +1041,13 @@ enum Msg {
         url: String,
         /// Готовый протокол или ошибка.
         result: Result<StatefulProtocol, String>,
+    },
+    /// Рейтинг ячейки сетки.
+    GridRating {
+        /// URL тайтла.
+        url: String,
+        /// Результат или ошибка.
+        result: Result<Value, String>,
     },
     Title(Result<Value, String>),
     Added(Result<Value, String>),
@@ -1043,17 +1115,18 @@ pub async fn run(options: TuiOptions) -> Result<(), TuiError> {
         request_poster(&mut app, &tx, &socket);
         request_probe(&mut app, &tx, &socket);
         request_grid_posters(&mut app, &tx, &socket);
+        request_grid_ratings(&mut app, &tx, &socket);
         tokio::select! {
             Some(msg) = rx.recv() => {
                 match msg {
                     Msg::Input(event) => {
                         handle_event(event, &mut app, &tx, &socket);
                     }
-                    Msg::Search { query, result } => {
+                    Msg::Search { query, page, result } => {
                         app.search_inflight = false;
                         // Пока запрос летел, пользователь мог изменить строку.
                         if query == app.query.trim() {
-                            app.apply_search(result);
+                            app.apply_search(page, result);
                         }
                     }
                     Msg::Browse {
@@ -1062,6 +1135,7 @@ pub async fn run(options: TuiOptions) -> Result<(), TuiError> {
                         result,
                     } => app.apply_browse(section, page, result),
                     Msg::GridPoster { url, result } => app.apply_grid_poster(url, result),
+                    Msg::GridRating { url, result } => app.apply_grid_rating(url, result),
                     Msg::Title(result) => app.apply_title(result),
                     Msg::Added(result) => app.apply_added(result),
                     Msg::Jobs(result) => {
@@ -1112,6 +1186,15 @@ pub async fn run(options: TuiOptions) -> Result<(), TuiError> {
                 if app.query != last_query {
                     last_query = app.query.clone();
                     last_edit = Instant::now();
+                    // После правки запрос должен уйти заново, даже если текст
+                    // вернулся к ранее искомому.
+                    app.last_live_query.clear();
+                    if app.input_mode && app.query.trim().chars().count() < 3 {
+                        app.results.clear();
+                        app.selected = 0;
+                        app.status.clear();
+                        app.loading = false;
+                    }
                 }
                 if live_search_due(&app, last_edit.elapsed()) {
                     start_search(&mut app, &tx, &socket);
@@ -1797,11 +1880,30 @@ fn handle_search_key(key: KeyEvent, app: &mut App, tx: &mpsc::UnboundedSender<Ms
             app.screen = Screen::Queue;
             app.job_selected = 0;
         }
+        KeyCode::Char('n') => request_search_next(app, tx, socket),
         KeyCode::Char('j') | KeyCode::Down => {
-            app.selected = app.move_by(1, app.results.len());
+            let next = app.move_by(1, app.results.len());
+            if next == app.selected && app.search_has_more {
+                request_search_next(app, tx, socket);
+            } else {
+                app.selected = next;
+            }
         }
         KeyCode::Char('k') | KeyCode::Up => {
             app.selected = app.move_by(-1, app.results.len());
+        }
+        KeyCode::PageDown => {
+            let page = app.terminal_height.saturating_sub(6) as usize;
+            let next = clamp_move(app.selected, page as isize, app.results.len());
+            if next == app.selected && app.search_has_more {
+                request_search_next(app, tx, socket);
+            } else {
+                app.selected = next;
+            }
+        }
+        KeyCode::PageUp => {
+            let page = app.terminal_height.saturating_sub(6) as usize;
+            app.selected = clamp_move(app.selected, -(page as isize), app.results.len());
         }
         KeyCode::Enter => open_title(app, tx, socket),
         _ => {}
@@ -1831,8 +1933,14 @@ fn handle_browse_key(key: KeyEvent, app: &mut App, tx: &mpsc::UnboundedSender<Ms
             app.screen = Screen::Queue;
             app.job_selected = 0;
         }
+        KeyCode::Char('n') => request_browse_next(app, tx, socket),
         KeyCode::Char('j') | KeyCode::Down => {
-            app.selected = clamp_move(app.selected, cols as isize, app.results.len());
+            let next = clamp_move(app.selected, cols as isize, app.results.len());
+            if next == app.selected && app.browse_has_more {
+                request_browse_next(app, tx, socket);
+            } else {
+                app.selected = next;
+            }
         }
         KeyCode::Char('k') | KeyCode::Up => {
             app.selected = clamp_move(app.selected, -(cols as isize), app.results.len());
@@ -1844,7 +1952,12 @@ fn handle_browse_key(key: KeyEvent, app: &mut App, tx: &mpsc::UnboundedSender<Ms
             app.selected = clamp_move(app.selected, -1, app.results.len());
         }
         KeyCode::PageDown => {
-            app.selected = clamp_move(app.selected, page as isize, app.results.len());
+            let next = clamp_move(app.selected, page as isize, app.results.len());
+            if next == app.selected && app.browse_has_more {
+                request_browse_next(app, tx, socket);
+            } else {
+                app.selected = next;
+            }
         }
         KeyCode::PageUp => {
             app.selected = clamp_move(app.selected, -(page as isize), app.results.len());
@@ -2366,6 +2479,7 @@ fn start_search(app: &mut App, tx: &mpsc::UnboundedSender<Msg>, socket: &Path) {
         tx.clone(),
         move |result| Msg::Search {
             query: echo.clone(),
+            page: 0,
             result,
         },
     );
@@ -2386,7 +2500,11 @@ fn request_browse(
     app.selected = 0;
     app.grid_row_offset = 0;
     app.grid_posters.clear();
+    app.grid_ratings.clear();
     app.grid_visible.clear();
+    app.browse_page = 0;
+    app.browse_has_more = false;
+    app.browse_inflight = true;
     app.status.clear();
     spawn_call(
         socket,
@@ -2399,6 +2517,101 @@ fn request_browse(
             result,
         },
     );
+}
+
+/// Запрашивает следующую страницу результатов поиска.
+fn request_search_next(app: &mut App, tx: &mpsc::UnboundedSender<Msg>, socket: &Path) {
+    if app.search_inflight || !app.search_has_more {
+        return;
+    }
+    let query = app.query.trim().to_string();
+    if query.is_empty() {
+        return;
+    }
+    let page = app.search_page + 1;
+    app.search_inflight = true;
+    app.loading = true;
+    let echo = query.clone();
+    spawn_call(
+        socket,
+        "search",
+        json!({ "query": query, "page": page }),
+        tx.clone(),
+        move |result| Msg::Search {
+            query: echo.clone(),
+            page,
+            result,
+        },
+    );
+}
+
+/// Запрашивает следующую страницу текущего раздела каталога.
+fn request_browse_next(app: &mut App, tx: &mpsc::UnboundedSender<Msg>, socket: &Path) {
+    if app.browse_inflight || !app.browse_has_more {
+        return;
+    }
+    let Some(section) = app.browse_section else {
+        return;
+    };
+    let page = app.browse_page + 1;
+    app.browse_inflight = true;
+    app.loading = true;
+    spawn_call(
+        socket,
+        "browse",
+        json!({ "section": section.as_str(), "page": page }),
+        tx.clone(),
+        move |result| Msg::Browse {
+            section,
+            page,
+            result,
+        },
+    );
+}
+
+/// Догружает рейтинги видимых ячеек сетки (не больше 3 одновременно).
+fn request_grid_ratings(app: &mut App, tx: &mpsc::UnboundedSender<Msg>, socket: &Path) {
+    if app.screen != Screen::Browse {
+        return;
+    }
+    let mut loading = app
+        .grid_ratings
+        .values()
+        .filter(|state| matches!(state, GridRating::Loading))
+        .count();
+    if loading >= 3 {
+        return;
+    }
+    for index in app.grid_visible.clone() {
+        if loading >= 3 {
+            break;
+        }
+        let Some(item) = app.results.get(index) else {
+            continue;
+        };
+        if item["rating"].as_f64().is_some() {
+            continue;
+        }
+        let Some(url) = item["url"].as_str().map(str::to_string) else {
+            continue;
+        };
+        if app.grid_ratings.contains_key(&url) {
+            continue;
+        }
+        app.grid_ratings.insert(url.clone(), GridRating::Loading);
+        loading += 1;
+        let echo = url.clone();
+        spawn_call(
+            socket,
+            "rating",
+            json!({ "url": url }),
+            tx.clone(),
+            move |result| Msg::GridRating {
+                url: echo.clone(),
+                result,
+            },
+        );
+    }
 }
 
 /// Догружает постеры видимых ячеек сетки (не больше 6 одновременно).
@@ -2582,13 +2795,16 @@ mod tests {
     #[test]
     fn current_poster_url_follows_selection() {
         let mut app = App::new(None);
-        app.apply_search(Ok(json!({
-            "results": [
-                { "url": "https://rezka.ag/films/a", "poster_url": "https://st/a.jpg" },
-                { "url": "https://rezka.ag/films/b", "poster_url": "https://st/b.jpg" }
-            ],
-            "has_more": false,
-        })));
+        app.apply_search(
+            0,
+            Ok(json!({
+                "results": [
+                    { "url": "https://rezka.ag/films/a", "poster_url": "https://st/a.jpg" },
+                    { "url": "https://rezka.ag/films/b", "poster_url": "https://st/b.jpg" }
+                ],
+                "has_more": false,
+            })),
+        );
         assert_eq!(app.current_poster_url(), Some("https://st/a.jpg"));
         app.selected = 1;
         assert_eq!(app.current_poster_url(), Some("https://st/b.jpg"));
@@ -2597,13 +2813,16 @@ mod tests {
     #[test]
     fn stale_poster_response_is_ignored() {
         let mut app = App::new(None);
-        app.apply_search(Ok(json!({
-            "results": [
-                { "url": "https://rezka.ag/films/a", "poster_url": "https://st/a.jpg" },
-                { "url": "https://rezka.ag/films/b", "poster_url": "https://st/b.jpg" }
-            ],
-            "has_more": false,
-        })));
+        app.apply_search(
+            0,
+            Ok(json!({
+                "results": [
+                    { "url": "https://rezka.ag/films/a", "poster_url": "https://st/a.jpg" },
+                    { "url": "https://rezka.ag/films/b", "poster_url": "https://st/b.jpg" }
+                ],
+                "has_more": false,
+            })),
+        );
         app.poster_requested = Some("https://st/a.jpg".to_string());
         app.selected = 1;
         // Ответ для уже не выбранного элемента не должен перебивать состояние.
@@ -2656,6 +2875,58 @@ mod tests {
     }
 
     #[test]
+    fn browse_pages_append_results() {
+        let mut app = App::new(None);
+        let first = json!({
+            "results": [{ "title": "A", "url": "u1" }, { "title": "B", "url": "u2" }],
+            "has_more": true,
+        });
+        app.apply_browse(BrowseSection::Films, 0, Ok(first));
+        assert_eq!(app.results.len(), 2);
+        assert!(app.browse_has_more);
+        let second = json!({
+            "results": [{ "title": "C", "url": "u3" }],
+            "has_more": false,
+        });
+        app.apply_browse(BrowseSection::Films, 1, Ok(second));
+        assert_eq!(app.results.len(), 3);
+        assert_eq!(app.browse_page, 1);
+        assert!(!app.browse_has_more);
+    }
+
+    #[test]
+    fn search_pages_append_and_live_reset_replaces() {
+        let mut app = App::new(None);
+        app.query = "тест".into();
+        app.apply_search(
+            0,
+            Ok(json!({
+                "results": [{ "title": "A", "url": "u1" }],
+                "has_more": true,
+            })),
+        );
+        app.apply_search(
+            1,
+            Ok(json!({
+                "results": [{ "title": "B", "url": "u2" }],
+                "has_more": false,
+            })),
+        );
+        assert_eq!(app.results.len(), 2);
+        assert_eq!(app.search_page, 1);
+        assert!(!app.search_has_more);
+        app.apply_search(
+            0,
+            Ok(json!({
+                "results": [{ "title": "C", "url": "u3" }],
+                "has_more": false,
+            })),
+        );
+        assert_eq!(app.results.len(), 1);
+        assert_eq!(app.results[0]["title"], "C");
+    }
+
+    #[test]
     fn browse_response_switches_screen_and_results() {
         let mut app = App::new(None);
         app.apply_browse(
@@ -2698,10 +2969,13 @@ mod tests {
     fn search_result_populates_state() {
         let mut app = App::new(None);
         app.loading = true;
-        app.apply_search(Ok(json!({
-            "results": [{ "url": "https://rezka.ag/films/x", "title": "Матрица" }],
-            "has_more": false,
-        })));
+        app.apply_search(
+            0,
+            Ok(json!({
+                "results": [{ "url": "https://rezka.ag/films/x", "title": "Матрица" }],
+                "has_more": false,
+            })),
+        );
         assert!(!app.loading);
         assert_eq!(app.results.len(), 1);
         assert_eq!(app.selected, 0);
@@ -2711,7 +2985,7 @@ mod tests {
     #[test]
     fn search_error_is_surfaced_in_banner() {
         let mut app = App::new(None);
-        app.apply_search(Err("search_failed: сеть".into()));
+        app.apply_search(0, Err("search_failed: сеть".into()));
         assert!(app.results.is_empty());
         assert_eq!(app.daemon_error.as_deref(), Some("search_failed: сеть"));
     }

@@ -12,8 +12,8 @@ use serde_json::Value;
 
 use crate::theme;
 use crate::{
-    App, Combo, Focus, GridPoster, LayoutMode, PendingRemove, Screen, SidebarItem, TitleBlock,
-    browse_label, subtitle_choice_label,
+    App, Combo, Focus, GridPoster, GridRating, LayoutMode, PendingRemove, Screen, SidebarItem,
+    TitleBlock, browse_label, subtitle_choice_label,
 };
 
 /// Рисует текущий экран.
@@ -478,12 +478,23 @@ fn draw_search(frame: &mut Frame<'_>, area: Rect, app: &mut App) {
         .map(|item| ListItem::new(result_line(item)))
         .collect();
     let list = if items.is_empty() {
+        let text = if app.loading {
+            "идёт поиск…".to_string()
+        } else if app.input_mode {
+            let count = app.query.trim().chars().count();
+            match count {
+                0 => "начните вводить название — минимум 3 символа".to_string(),
+                1 => "ещё 1 символ — и поиск начнётся сам".to_string(),
+                2 => "ещё 2 символа — и поиск начнётся сам".to_string(),
+                _ => "пауза 500 мс — поиск начнётся сам".to_string(),
+            }
+        } else if app.query.trim().chars().count() >= 3 {
+            "нажмите Enter или подождите немного".to_string()
+        } else {
+            "нажмите / и введите запрос".to_string()
+        };
         List::new(vec![ListItem::new(Line::from(Span::styled(
-            if app.loading {
-                "идёт поиск…"
-            } else {
-                "нажмите / и введите запрос"
-            },
+            text,
             Style::default().fg(theme::MUTED),
         )))])
     } else {
@@ -542,7 +553,12 @@ fn draw_browse(frame: &mut Frame<'_>, area: Rect, app: &mut App) {
     let section = app
         .browse_section
         .unwrap_or(rezka_core::BrowseSection::Popular);
-    let title = format!(" {} · {} ", browse_label(section), app.results.len());
+    let more = if app.browse_has_more {
+        " · ещё"
+    } else {
+        ""
+    };
+    let title = format!(" {} · {}{more} ", browse_label(section), app.results.len());
     let block = theme::panel(title);
     let inner = block.inner(area);
     frame.render_widget(block, area);
@@ -610,8 +626,19 @@ fn draw_browse(frame: &mut Frame<'_>, area: Rect, app: &mut App) {
             let item = app.results[index].clone();
             let is_selected = index == selected;
             let url = item["poster_url"].as_str().map(str::to_string);
+            let rating = item["rating"]
+                .as_f64()
+                .map(|rating| rating as f32)
+                .or_else(|| {
+                    item["url"]
+                        .as_str()
+                        .and_then(|url| match app.grid_ratings.get(url) {
+                            Some(GridRating::Ready(Some(rating))) => Some(*rating),
+                            _ => None,
+                        })
+                });
             let poster = url.as_ref().and_then(|url| app.grid_posters.get_mut(url));
-            draw_grid_cell(frame, cell, &item, is_selected, poster);
+            draw_grid_cell(frame, cell, &item, rating, is_selected, poster);
         }
     }
 }
@@ -621,6 +648,7 @@ fn draw_grid_cell(
     frame: &mut Frame<'_>,
     cell: Rect,
     item: &Value,
+    rating: Option<f32>,
     selected: bool,
     poster: Option<&mut GridPoster>,
 ) {
@@ -694,7 +722,7 @@ fn draw_grid_cell(
     if let Some(year) = item["year"].as_u64() {
         meta.push(year.to_string());
     }
-    if let Some(rating) = item["rating"].as_f64() {
+    if let Some(rating) = rating {
         if !meta.is_empty() {
             meta.push(" • ".to_string());
         }
@@ -1843,6 +1871,7 @@ fn draw_footer(frame: &mut Frame<'_>, area: Rect, app: &App, mode: LayoutMode) {
         key_hints(&[
             ("↑↓←→", "Сетка"),
             ("Enter", "Открыть"),
+            ("n", "Ещё"),
             ("/", "Поиск"),
             ("g", "Очередь"),
             ("?", "Помощь"),
@@ -1864,6 +1893,7 @@ fn draw_footer(frame: &mut Frame<'_>, area: Rect, app: &App, mode: LayoutMode) {
             ("Space", "Пауза"),
             ("c", "Отмена"),
             ("r", "Повтор"),
+            ("n", "Ещё"),
             ("/", "Поиск"),
             ("?", "Помощь"),
         ])
@@ -2340,6 +2370,26 @@ mod tests {
         terminal.draw(|frame| draw(frame, &mut app)).unwrap();
         let quality_border = terminal.backend().buffer()[(102, 3)].fg;
         assert_eq!(quality_border, theme::BORDER, "невыбранный блок приглушён");
+    }
+
+    #[test]
+    fn browse_grid_shows_lazy_rating() {
+        let mut app = App::new(None);
+        app.screen = crate::Screen::Browse;
+        app.browse_section = Some(rezka_core::BrowseSection::Films);
+        app.results = vec![json!({
+            "title": "Фильм",
+            "year": 2024,
+            "poster_url": Value::Null,
+            "url": "https://rezka.ag/films/1",
+        })];
+        app.grid_ratings.insert(
+            "https://rezka.ag/films/1".into(),
+            crate::GridRating::Ready(Some(8.7)),
+        );
+        let text = buffer_text(&mut app, 140, 45);
+        assert!(text.contains("8.7"), "рейтинг в ячейке");
+        assert!(text.contains("2024"), "год в ячейке");
     }
 
     #[test]

@@ -12,7 +12,8 @@ use rezka_core::{
 };
 use rezka_ipc::{
     AddParams, BrowseParams, ErrorBody, ErrorCode, GetParams, Handler, JobCmdParams, PosterParams,
-    ProbeParams, RemoveParams, Request, ResolveParams, Response, SearchParams, SetPriorityParams,
+    ProbeParams, RatingParams, RemoveParams, Request, ResolveParams, Response, SearchParams,
+    SetPriorityParams,
 };
 use rezka_resolver::{
     QualityProbe, RealQuality, ResolveError, ResolveOpts, ResolvedTitle, ResolvedVoice, Resolver,
@@ -516,6 +517,40 @@ impl DaemonHandler {
         }
     }
 
+    /// `rating`: только рейтинг тайтла (для ленивой подгрузки в сетке).
+    async fn rating(&self, request: Request) -> Response {
+        let params: RatingParams = match serde_json::from_value(request.params.clone()) {
+            Ok(params) => params,
+            Err(err) => {
+                return bad_request(request.id, format!("некорректные параметры: {err}"));
+            }
+        };
+        if params.url.trim().is_empty() {
+            return bad_request(request.id, "пустой URL".to_string());
+        }
+        match self
+            .resolver
+            .resolve(
+                params.url.trim(),
+                &ResolveOpts {
+                    probe_sizes: false,
+                    include_qualities: false,
+                    protocol: self.protocol,
+                },
+            )
+            .await
+        {
+            Ok(title) => Response::ok(
+                request.id,
+                json!({
+                    "rating": title.rating,
+                    "imdb_rating": title.imdb_rating,
+                }),
+            ),
+            Err(err) => resolve_error(request.id, err),
+        }
+    }
+
     async fn resolve(&self, request: Request) -> Response {
         let params: ResolveParams = match serde_json::from_value(request.params.clone()) {
             Ok(params) => params,
@@ -867,6 +902,7 @@ impl Handler for DaemonHandler {
             "add" => self.add(request).await,
             "search" => self.search(request).await,
             "browse" => self.browse(request).await,
+            "rating" => self.rating(request).await,
             "resolve" => self.resolve(request).await,
             "pause" => self.control(request, JobAction::Pause),
             "resume" => self.control(request, JobAction::Resume),
@@ -2205,6 +2241,31 @@ mod tests {
         assert_eq!(results[0]["title"], "Матрица");
         assert_eq!(results[0]["category"], "film");
         assert_eq!(results[1]["category"], "series");
+    }
+
+    #[tokio::test]
+    async fn rating_returns_title_rating() {
+        let mut title = movie_title();
+        title.rating = Some(8.7);
+        let (handler, _resolver) = handler_with(title);
+        let result = ok_result(
+            call(
+                &handler,
+                "rating",
+                json!({ "url": "https://rezka.ag/films/x" }),
+            )
+            .await,
+        );
+        let rating = result["rating"].as_f64().unwrap();
+        assert!((rating - 8.7).abs() < 1e-4, "rating={rating}");
+    }
+
+    #[tokio::test]
+    async fn rating_rejects_empty_url() {
+        let (handler, _resolver) = handler_with(movie_title());
+        let response = call(&handler, "rating", json!({ "url": " " })).await;
+        assert!(!response.ok);
+        assert_eq!(response.error.unwrap().code, "bad_request");
     }
 
     #[tokio::test]
