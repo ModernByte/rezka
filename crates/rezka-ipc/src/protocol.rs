@@ -17,7 +17,8 @@ use rezka_core::{BrowseSection, Priority};
 /// v8: команда `probe` — реальное качество потока (FR-006/012/018).
 /// v9: команда `remove` — удаление задач (опционально с файлами).
 /// v10: команда `browse` — разделы каталога (популярное/фильмы/…).
-pub const PROTOCOL_VERSION: u32 = 10;
+/// v11: команда `rating` — лёгкий рейтинг тайтла для сетки.
+pub const PROTOCOL_VERSION: u32 = 11;
 
 /// Входящий запрос от клиента.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -222,6 +223,13 @@ pub struct BrowseParams {
     /// Номер страницы (с нуля).
     #[serde(default)]
     pub page: u32,
+}
+
+/// Параметры команды `rating`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RatingParams {
+    /// URL страницы тайтла.
+    pub url: String,
 }
 
 /// Параметры поиска (`search`).

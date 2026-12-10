@@ -57,6 +57,7 @@
 | `add` | добавить тайтл в очередь |
 | `search` | поиск тайтлов (метаданные: постер, описание, год, рейтинг) |
 | `browse` | страница раздела каталога (популярное/фильмы/сериалы/…) |
+| `rating` | лёгкий рейтинг тайтла (для сетки каталога) |
 | `resolve` | только получить информацию (без постановки) |
 | `poster` | локальный файл постера из кэша демона |
 | `probe` | реальное качество выбранного потока |
@@ -72,8 +73,8 @@
 | `doctor` | диагностика |
 
 > **Реализация v0.34:** работают `hello`, `ping`, `add`, `search`, `resolve`,
-> `poster`, `probe`, `browse`, `list`, `get`, `pause`, `resume`, `cancel`,
-> `retry`, `remove`, `set_priority`, `subscribe`, `doctor`;
+> `poster`, `probe`, `browse`, `rating`, `list`, `get`, `pause`, `resume`,
+> `cancel`, `retry`, `remove`, `set_priority`, `subscribe`, `doctor`;
 > загрузчик в демоне обновляет статусы и прогресс, `get` отдаёт `files`.
 > Остальные команды — контракт на будущее.
 
@@ -94,6 +95,16 @@
 ```
 
 Ошибка сети/разметки — `search_failed` (`retryable` только для transient).
+
+### Рейтинг (`rating`)
+
+```json
+{ "id": "rt1", "cmd": "rating", "params": { "url": "https://rezka.ag/films/…" } }
+```
+
+Ответ: `{ "rating": 8.7, "imdb_rating": null }`. Команда не запрашивает
+качества/размеры (в отличие от `resolve`) и нужна для ленивой подгрузки
+рейтинга в сетке каталога. Ошибка резолва — как у `resolve`.
 
 ### Карточка тайтла (`resolve`)
 
@@ -339,7 +350,7 @@
 Первое сообщение соединения:
 
 ```json
-{ "cmd": "hello", "params": { "protocol_version": 10, "client": "noctalia-plugin/0.1" } }
+{ "cmd": "hello", "params": { "protocol_version": 11, "client": "noctalia-plugin/0.1" } }
 ```
 
 Сервер отвечает поддерживаемой версией и списком capabilities. Несовместимость
@@ -354,7 +365,8 @@
 событие `job.priority` (FR-134); v7 — команда `poster` и код ошибки
 `poster_failed` (FR-137); v8 — команда `probe` (FR-006/012/018);
 v9 — команда `remove` (удаление задач вместе с файлами);
-v10 — команда `browse` (разделы каталога).
+v10 — команда `browse` (разделы каталога); v11 — команда `rating`
+(рейтинг для сетки).
 
 ## Ошибки
 
@@ -363,7 +375,7 @@ v10 — команда `browse` (разделы каталога).
 `unsupported_version`. Флаг `retryable` указывает клиенту, имеет ли смысл
 повторить.
 
-## Реализация сервера (v10)
+## Реализация сервера (v11)
 
 - `rezka-ipc::Server::bind(path)` создаёт Unix-сокет и выставляет права `0600`.
 - Устаревший сокет удаляется **только** если это действительно сокет; если на
@@ -376,8 +388,8 @@ v10 — команда `browse` (разделы каталога).
   [ADR-0014](../adr/0014-async-ipc-handler.md).
 - Демон (`rezka-daemon`) реализует `add`, `get`, `list`, `poster`, `probe`,
   `doctor`; capabilities: `ping`, `list`, `get`, `add`, `search`, `resolve`,
-  `poster`, `probe`, `browse`, `pause`, `resume`, `cancel`, `retry`, `remove`,
-  `set_priority`, `subscribe`, `doctor`.
+  `poster`, `probe`, `browse`, `rating`, `pause`, `resume`, `cancel`, `retry`,
+  `remove`, `set_priority`, `subscribe`, `doctor`.
 - `subscribe`: сервер отвечает ack и пересылает события из
   `rezka-daemon::EventBus` (broadcast); доменные события публикуются после
   успешной записи в event log.
