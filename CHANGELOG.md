@@ -3,6 +3,33 @@
 Формат основан на [Keep a Changelog](https://keepachangelog.com/ru/1.1.0/).
 Версионирование — [SemVer](https://semver.org/lang/ru/).
 
+## [0.42.1] - 2026-12-10
+
+### Added
+
+- **Диагностика установки.** `rezka doctor` теперь показывает путь бинарника,
+  все `rezka` в `PATH`, пользовательский systemd-юнит (он перекрывает пакетный
+  из `/usr/lib/systemd/user`), его `ExecStart` и состояние сервиса.
+  `rezka doctor --repair` перезаписывает устаревший user-юнит корректным
+  путём к текущему бинарнику.
+- **Баннер офлайна в TUI**: причина недоступности демона (включая несовпадение
+  `protocol_version`) и подсказки `systemctl --user status rezka.service` /
+  `rezka doctor --repair`.
+
+### Fixed
+
+- **`.SRCINFO` упаковки** перегенерирован: source-тег снова соответствует
+  `pkgver` (был застрявший `v0.37.0`), добавлен `install = rezka.install`.
+- Пакет печатает после установки напоминание включить демон и удалить старый
+  `~/.config/systemd/user/rezka.service` / `/usr/local/bin/rezka` от ручной
+  установки.
+
+### Notes
+
+- Тесты: **420**.
+- Проверено в чистом `archlinux:latest`: установка из репозитория ставит
+  0.42.1, `rezka ping` отвечает `pong`.
+
 ## [0.42.0] - 2026-12-10
 
 ### Added

@@ -2,8 +2,8 @@
 
 mod cli;
 
-use std::path::Path;
-use std::process::ExitCode;
+use std::path::{Path, PathBuf};
+use std::process::{Command as ProcessCommand, ExitCode};
 
 use clap::Parser;
 use rezka_core::{Config, ConfigError, Priority};
@@ -693,10 +693,80 @@ fn format_bytes(bytes: u64) -> String {
     }
 }
 
-/// `rezka doctor` — базовая локальная диагностика (расширяется в Phase 1+).
+/// Все исполняемые файлы `rezka` в `PATH` (по порядку).
+fn path_binaries() -> Vec<PathBuf> {
+    let Some(path) = std::env::var_os("PATH") else {
+        return Vec::new();
+    };
+    let mut found = Vec::new();
+    for directory in std::env::split_paths(&path) {
+        let candidate = directory.join("rezka");
+        if candidate.is_file() && !found.contains(&candidate) {
+            found.push(candidate);
+        }
+    }
+    found
+}
+
+/// Путь пользовательского systemd-юнита (переопределяет пакетный).
+fn user_unit_path() -> Option<PathBuf> {
+    let base = std::env::var_os("XDG_CONFIG_HOME")
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".config")))?;
+    Some(base.join("systemd/user/rezka.service"))
+}
+
+/// `ExecStart=` из текста юнита.
+fn exec_start(unit: &str) -> Option<String> {
+    unit.lines()
+        .map(str::trim)
+        .find_map(|line| line.strip_prefix("ExecStart="))
+        .map(str::to_string)
+}
+
+/// Готовый пользовательский юнит для текущего бинарника.
+fn render_user_unit(executable: &Path) -> String {
+    format!(
+        "[Unit]\n\
+         Description=Rezka downloader daemon\n\
+         Documentation=https://github.com/ModernByte/rezka\n\
+         After=network-online.target\n\
+         Wants=network-online.target\n\n\
+         [Service]\n\
+         Type=simple\n\
+         ExecStart={} daemon\n\
+         Environment=RUST_LOG=info\n\
+         Restart=on-failure\n\
+         RestartSec=2\n\
+         TimeoutStopSec=30\n\n\
+         [Install]\n\
+         WantedBy=default.target\n",
+        executable.display()
+    )
+}
+
+/// Состояние user-сервиса (`systemctl --user is-active`), если доступно.
+fn systemd_state() -> Option<String> {
+    let output = ProcessCommand::new("systemctl")
+        .args(["--user", "is-active", "rezka.service"])
+        .output()
+        .ok()?;
+    let state = String::from_utf8_lossy(&output.stdout).trim().to_string();
+    (!state.is_empty()).then_some(state)
+}
+
+/// `rezka doctor` — диагностика установки, демона и конфликтов в `PATH`.
 fn run_doctor(socket: &Path, config_path: &Path, repair: bool) -> ExitCode {
+    let current = std::env::current_exe().ok();
     println!("rezka {}", env!("CARGO_PKG_VERSION"));
     println!("os: {}/{}", std::env::consts::OS, std::env::consts::ARCH);
+    println!(
+        "binary: {}",
+        current
+            .as_ref()
+            .map(|path| path.display().to_string())
+            .unwrap_or_else(|| "unknown".to_string())
+    );
     println!(
         "config: {} ({})",
         config_path.display(),
@@ -706,14 +776,92 @@ fn run_doctor(socket: &Path, config_path: &Path, repair: bool) -> ExitCode {
             "default"
         }
     );
+
+    let binaries = path_binaries();
+    if binaries.len() > 1 {
+        println!("binaries: в PATH несколько rezka:");
+        for binary in &binaries {
+            println!("  {}", binary.display());
+        }
+        println!(
+            "  ⚠ первым запускается {} — старые копии могут перекрывать пакет",
+            binaries[0].display()
+        );
+    }
+    if let (Some(current), Some(first)) = (current.as_ref(), binaries.first())
+        && current != first
+    {
+        println!(
+            "  ⚠ запущен {}, а в PATH первым идёт {}",
+            current.display(),
+            first.display()
+        );
+    }
+    for binary in &binaries {
+        if binary.starts_with("/usr/local/bin")
+            && current.as_ref().is_none_or(|current| current != binary)
+        {
+            println!(
+                "  ⚠ старая копия {} — удалите: sudo rm -f {}",
+                binary.display(),
+                binary.display()
+            );
+        }
+    }
+
+    if let Some(unit) = user_unit_path()
+        && unit.exists()
+    {
+        let exec = std::fs::read_to_string(&unit)
+            .ok()
+            .and_then(|text| exec_start(&text));
+        println!(
+            "user unit: {} (ExecStart={})",
+            unit.display(),
+            exec.as_deref().unwrap_or("?")
+        );
+        if let (Some(exec), Some(current)) = (exec.as_ref(), current.as_ref()) {
+            let expected = format!("{} daemon", current.display());
+            if exec.trim() != expected {
+                println!("  ⚠ юнит указывает на другой бинарник; ожидалось: {expected}");
+            }
+        }
+    }
+
+    if let Some(state) = systemd_state() {
+        println!("systemd: rezka.service is {state}");
+    }
     println!("socket: {}", socket.display());
     if socket.exists() {
-        println!("daemon: socket present");
+        println!("daemon: socket present (проверьте: rezka ping)");
     } else {
         println!("daemon: not running");
+        println!("  запуск: systemctl --user enable --now rezka.service");
+        println!("  или вручную: rezka daemon");
     }
-    if repair {
-        println!("repair: пока не реализовано (Phase 0)");
+
+    if repair
+        && let Some(current) = current.as_ref()
+        && let Some(unit) = user_unit_path()
+    {
+        let stale = std::fs::read_to_string(&unit)
+            .ok()
+            .and_then(|text| exec_start(&text))
+            .is_none_or(|exec| exec.trim() != format!("{} daemon", current.display()));
+        if unit.exists() && stale {
+            if let Some(parent) = unit.parent() {
+                let _ = std::fs::create_dir_all(parent);
+            }
+            match std::fs::write(&unit, render_user_unit(current)) {
+                Ok(()) => {
+                    println!("repair: обновлён {}", unit.display());
+                    println!(
+                        "repair: выполните: systemctl --user daemon-reload && systemctl --user enable --now rezka.service"
+                    );
+                }
+                Err(err) => println!("repair: не удалось записать {}: {err}", unit.display()),
+            }
+        }
     }
     ExitCode::from(exit_code::OK)
 }
@@ -764,4 +912,24 @@ fn run_config(cmd: ConfigCmd, config_path: &Path) -> ExitCode {
 fn config_error(err: ConfigError) -> ExitCode {
     eprintln!("rezka: {err}");
     ExitCode::from(exit_code::CONFIG)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn exec_start_is_extracted() {
+        let unit = "[Service]\nType=simple\nExecStart=/usr/bin/rezka daemon\n";
+        assert_eq!(exec_start(unit).as_deref(), Some("/usr/bin/rezka daemon"));
+        assert_eq!(exec_start("[Service]\nType=simple\n"), None);
+    }
+
+    #[test]
+    fn rendered_unit_starts_current_binary() {
+        let unit = render_user_unit(Path::new("/usr/bin/rezka"));
+        assert!(unit.contains("ExecStart=/usr/bin/rezka daemon"));
+        assert!(unit.contains("WantedBy=default.target"));
+        assert_eq!(exec_start(&unit).as_deref(), Some("/usr/bin/rezka daemon"));
+    }
 }

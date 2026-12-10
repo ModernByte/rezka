@@ -10,7 +10,7 @@
 # Контрольная сумма источника — `SKIP`: tarball тега не публикуется, а хеш
 # git-клона зависит от упаковки. Целостность обеспечивает сам git-тег.
 pkgname=rezka
-pkgver=0.42.0
+pkgver=0.42.1
 pkgrel=1
 pkgdesc="Загрузчик медиа с HDrezka: демон, CLI и TUI"
 arch=('x86_64')
@@ -19,6 +19,7 @@ license=('MIT')
 depends=('gcc-libs')
 makedepends=('rust' 'git' 'cmake')
 conflicts=('rezka-bin')
+install=rezka.install
 # `!debug` — отладочные символы не нужны в релизном пакете.
 # `cmake` в makedepends — сборка C-части `aws-lc-sys` (TLS, ADR-0019).
 # `!lto` — makepkg собирает C-часть зависимостей (ring) с `-flto=auto`, а

@@ -48,14 +48,19 @@ pub fn draw(frame: &mut Frame<'_>, app: &mut App) {
 // ---------------------------------------------------------------------------
 
 fn draw_full(frame: &mut Frame<'_>, area: Rect, app: &mut App) {
-    let [header, body, footer] = Layout::vertical([
+    let banner_h = u16::from(!app.online);
+    let [header, banner, body, footer] = Layout::vertical([
         Constraint::Length(3),
+        Constraint::Length(banner_h),
         Constraint::Min(1),
         Constraint::Length(1),
     ])
     .areas(area);
 
     draw_header_full(frame, header, app);
+    if !app.online {
+        draw_daemon_banner(frame, banner, app);
+    }
 
     let [sidebar_area, content] =
         Layout::horizontal([Constraint::Length(22), Constraint::Min(20)]).areas(body);
@@ -407,8 +412,10 @@ fn draw_branding(frame: &mut Frame<'_>, area: Rect) {
 // ---------------------------------------------------------------------------
 
 fn draw_narrow(frame: &mut Frame<'_>, area: Rect, app: &mut App) {
-    let [header, body, footer] = Layout::vertical([
+    let banner_h = u16::from(!app.online);
+    let [header, banner, body, footer] = Layout::vertical([
         Constraint::Length(4),
+        Constraint::Length(banner_h),
         Constraint::Min(1),
         Constraint::Length(1),
     ])
@@ -438,6 +445,9 @@ fn draw_narrow(frame: &mut Frame<'_>, area: Rect, app: &mut App) {
     );
     draw_status(frame, status_area, app);
     draw_search_box(frame, search_area, app);
+    if !app.online {
+        draw_daemon_banner(frame, banner, app);
+    }
 
     draw_content(frame, body, app);
 
@@ -1854,6 +1864,28 @@ fn draw_poster(frame: &mut Frame<'_>, area: Rect, app: &mut App) {
     );
 }
 
+/// Красная строка с причиной офлайна и подсказкой, что проверить.
+fn draw_daemon_banner(frame: &mut Frame<'_>, area: Rect, app: &App) {
+    if area.height == 0 {
+        return;
+    }
+    let detail = app
+        .daemon_error
+        .as_deref()
+        .unwrap_or("демон недоступен: нет соединения");
+    let text =
+        format!(" {detail}  ·  systemctl --user status rezka.service  ·  rezka doctor --repair");
+    frame.render_widget(
+        Paragraph::new(Line::from(Span::styled(
+            text,
+            Style::default()
+                .fg(ratatui::style::Color::Rgb(255, 190, 190))
+                .bg(ratatui::style::Color::Rgb(70, 20, 20)),
+        ))),
+        area,
+    );
+}
+
 fn draw_footer(frame: &mut Frame<'_>, area: Rect, app: &App, mode: LayoutMode) {
     let status = if app.status.is_empty() {
         None
@@ -2390,6 +2422,17 @@ mod tests {
         let text = buffer_text(&mut app, 140, 45);
         assert!(text.contains("8.7"), "рейтинг в ячейке");
         assert!(text.contains("2024"), "год в ячейке");
+    }
+
+    #[test]
+    fn offline_banner_shows_daemon_error_and_hint() {
+        let mut app = sample_app();
+        app.online = false;
+        app.daemon_error = Some("рукопожатие: сервер поддерживает protocol_version 8".into());
+        let text = buffer_text(&mut app, 140, 45);
+        assert!(text.contains("рукопожатие"));
+        assert!(text.contains("systemctl --user status rezka.service"));
+        assert!(text.contains("protocol_version 8"));
     }
 
     #[test]

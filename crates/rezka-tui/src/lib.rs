@@ -2659,13 +2659,20 @@ fn request_grid_posters(app: &mut App, tx: &mpsc::UnboundedSender<Msg>, socket: 
 
 /// Один запрос к демону: отдельное соединение на вызов.
 async fn call_once(socket: &Path, cmd: &str, params: Value) -> Result<Value, String> {
-    let mut client = Client::connect(socket)
-        .await
-        .map_err(|err| format!("демон недоступен: {err}"))?;
+    let mut client = match Client::connect(socket).await {
+        Ok(client) => client,
+        Err(_) if !socket.exists() => {
+            return Err(format!(
+                "демон не запущен (сокет {} отсутствует)",
+                socket.display()
+            ));
+        }
+        Err(err) => return Err(format!("не удалось подключиться к демону: {err}")),
+    };
     client
         .hello("rezka-tui")
         .await
-        .map_err(|err| format!("рукопожатие: {err}"))?;
+        .map_err(|err| format!("рукопожатие: {err} (обновите демон/пакет)"))?;
     let response = client
         .call(Request::new(cmd, cmd, params))
         .await

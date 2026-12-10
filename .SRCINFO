@@ -1,8 +1,9 @@
 pkgbase = rezka
 	pkgdesc = Загрузчик медиа с HDrezka: демон, CLI и TUI
-	pkgver = 0.42.0
+	pkgver = 0.42.1
 	pkgrel = 1
 	url = https://github.com/ModernByte/rezka
+	install = rezka.install
 	arch = x86_64
 	license = MIT
 	makedepends = rust
@@ -12,7 +13,7 @@ pkgbase = rezka
 	conflicts = rezka-bin
 	options = !debug
 	options = !lto
-	source = rezka::git+https://github.com/ModernByte/rezka.git#tag=v0.37.0
+	source = rezka::git+https://github.com/ModernByte/rezka.git#tag=v0.42.1
 	sha256sums = SKIP
 
 pkgname = rezka
