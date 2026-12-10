@@ -12,7 +12,7 @@ mod ui;
 use std::collections::HashMap;
 use std::io::{self, stdout};
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use crossterm::event::{
     self, DisableMouseCapture, EnableMouseCapture, Event, KeyCode, KeyEvent, KeyEventKind,
@@ -27,6 +27,7 @@ use ratatui::backend::CrosstermBackend;
 use ratatui::layout::Rect;
 use ratatui_image::picker::{Picker, ProtocolType};
 use ratatui_image::protocol::StatefulProtocol;
+use rezka_core::BrowseSection;
 use rezka_ipc::{Client, Request};
 use serde_json::{Value, json};
 use tokio::sync::mpsc;
@@ -80,6 +81,8 @@ pub(crate) enum Screen {
     Search,
     /// Карточка выбранного тайтла.
     Title,
+    /// Каталог: популярное/фильмы/сериалы/… сеткой постеров.
+    Browse,
     /// Очередь задач.
     Queue,
 }
@@ -274,6 +277,10 @@ pub(crate) struct HitAreas {
     pub(crate) combo_rows: Vec<Rect>,
     /// Смещение первой видимой строки комбобокса.
     pub(crate) combo_offset: usize,
+    /// Ячейки сетки каталога.
+    pub(crate) grid: Vec<Rect>,
+    /// Индекс первого видимого результата сетки.
+    pub(crate) grid_offset: usize,
     pub(crate) queue: Vec<Rect>,
     /// Индекс первой видимой задачи в очереди.
     pub(crate) queue_offset: usize,
@@ -296,6 +303,16 @@ pub(crate) enum PendingRemove {
         /// Удалить вместе с файлами.
         delete_files: bool,
     },
+}
+
+/// Постер ячейки сетки.
+pub(crate) enum GridPoster {
+    /// Загружается.
+    Loading,
+    /// Готов к отрисовке.
+    Ready(Box<StatefulProtocol>),
+    /// Загрузка не удалась (показываем заглушку).
+    Failed,
 }
 
 /// Состояние интерфейса.
@@ -331,8 +348,24 @@ pub(crate) struct App {
     pub(crate) input_mode: bool,
     /// Текущий поисковый запрос.
     pub(crate) query: String,
-    /// Результаты поиска.
+    /// Результаты поиска или раздела каталога.
     pub(crate) results: Vec<Value>,
+    /// Текущий раздел каталога (`None` — обычный поиск).
+    pub(crate) browse_section: Option<BrowseSection>,
+    /// Постеры ячеек сетки по URL.
+    pub(crate) grid_posters: HashMap<String, GridPoster>,
+    /// Первая видимая строка сетки.
+    pub(crate) grid_row_offset: usize,
+    /// Число колонок сетки (обновляется при отрисовке).
+    pub(crate) grid_cols: usize,
+    /// Число видимых строк сетки.
+    pub(crate) grid_rows: usize,
+    /// Индексы видимых результатов сетки.
+    pub(crate) grid_visible: Vec<usize>,
+    /// Идёт запрос поиска (для debounce/без дублей).
+    pub(crate) search_inflight: bool,
+    /// Последний запрос, отправленный живым поиском.
+    pub(crate) last_live_query: String,
     /// Индекс выбранного результата.
     pub(crate) selected: usize,
     /// Карточка выбранного тайтла.
@@ -410,6 +443,14 @@ impl App {
             input_mode: false,
             query: String::new(),
             results: Vec::new(),
+            browse_section: None,
+            grid_posters: HashMap::new(),
+            grid_row_offset: 0,
+            grid_cols: 1,
+            grid_rows: 1,
+            grid_visible: Vec::new(),
+            search_inflight: false,
+            last_live_query: String::new(),
             selected: 0,
             title: None,
             voice_selected: 0,
@@ -462,7 +503,7 @@ impl App {
         let value = match self.screen {
             Screen::Search => self.results.get(self.selected),
             Screen::Title => self.title.as_ref(),
-            Screen::Queue => None,
+            Screen::Browse | Screen::Queue => None,
         }?;
         value["poster_url"].as_str()
     }
@@ -819,6 +860,45 @@ impl App {
         }
     }
 
+    fn apply_browse(&mut self, section: BrowseSection, page: u32, result: Result<Value, String>) {
+        self.loading = false;
+        match result {
+            Ok(value) => {
+                self.results = value["results"].as_array().cloned().unwrap_or_default();
+                self.selected = 0;
+                self.grid_row_offset = 0;
+                self.grid_posters.clear();
+                self.browse_section = Some(section);
+                self.screen = Screen::Browse;
+                self.focus = Focus::Content;
+                let _ = (section, page);
+                // Счётчик виден в заголовке панели; футер оставляем подсказкам.
+                self.status.clear();
+                self.daemon_error = None;
+            }
+            Err(error) => {
+                self.status = format!("раздел не загрузился: {error}");
+                self.daemon_error = Some(error);
+            }
+        }
+    }
+
+    fn apply_grid_poster(&mut self, url: String, result: Result<StatefulProtocol, String>) {
+        // Ответ мог прийти после смены раздела — не кэшируем лишнее.
+        if !self
+            .results
+            .iter()
+            .any(|item| item["poster_url"].as_str() == Some(url.as_str()))
+        {
+            return;
+        }
+        let state = match result {
+            Ok(protocol) => GridPoster::Ready(Box::new(protocol)),
+            Err(_) => GridPoster::Failed,
+        };
+        self.grid_posters.insert(url, state);
+    }
+
     fn apply_control(&mut self, result: Result<Value, String>) {
         match result {
             Ok(value) => {
@@ -874,7 +954,29 @@ impl App {
 /// Сообщения цикла событий.
 enum Msg {
     Input(Event),
-    Search(Result<Value, String>),
+    /// Результат поиска вместе с запросом (для отбрасывания устаревших).
+    Search {
+        /// Запрос, который выполнялся.
+        query: String,
+        /// Результат или ошибка.
+        result: Result<Value, String>,
+    },
+    /// Страница раздела каталога.
+    Browse {
+        /// Раздел.
+        section: BrowseSection,
+        /// Номер страницы (с нуля).
+        page: u32,
+        /// Результат или ошибка.
+        result: Result<Value, String>,
+    },
+    /// Постер ячейки сетки.
+    GridPoster {
+        /// URL постера.
+        url: String,
+        /// Готовый протокол или ошибка.
+        result: Result<StatefulProtocol, String>,
+    },
     Title(Result<Value, String>),
     Added(Result<Value, String>),
     Jobs(Result<Value, String>),
@@ -928,6 +1030,10 @@ pub async fn run(options: TuiOptions) -> Result<(), TuiError> {
     // Подписка ускоряет обновление очереди; опрос — резервный путь, если
     // событий нет (старый демон, переподключение).
     let mut refresh = tokio::time::interval(Duration::from_secs(1));
+    // Живой поиск: проверяем паузу в вводе каждые 50 мс.
+    let mut live_timer = tokio::time::interval(Duration::from_millis(50));
+    let mut last_query = app.query.clone();
+    let mut last_edit = Instant::now();
 
     loop {
         terminal.draw(|frame| ui::draw(frame, &mut app))?;
@@ -936,13 +1042,26 @@ pub async fn run(options: TuiOptions) -> Result<(), TuiError> {
         }
         request_poster(&mut app, &tx, &socket);
         request_probe(&mut app, &tx, &socket);
+        request_grid_posters(&mut app, &tx, &socket);
         tokio::select! {
             Some(msg) = rx.recv() => {
                 match msg {
                     Msg::Input(event) => {
                         handle_event(event, &mut app, &tx, &socket);
                     }
-                    Msg::Search(result) => app.apply_search(result),
+                    Msg::Search { query, result } => {
+                        app.search_inflight = false;
+                        // Пока запрос летел, пользователь мог изменить строку.
+                        if query == app.query.trim() {
+                            app.apply_search(result);
+                        }
+                    }
+                    Msg::Browse {
+                        section,
+                        page,
+                        result,
+                    } => app.apply_browse(section, page, result),
+                    Msg::GridPoster { url, result } => app.apply_grid_poster(url, result),
                     Msg::Title(result) => app.apply_title(result),
                     Msg::Added(result) => app.apply_added(result),
                     Msg::Jobs(result) => {
@@ -987,6 +1106,15 @@ pub async fn run(options: TuiOptions) -> Result<(), TuiError> {
                             spawn_call(&socket, "list", json!({}), tx.clone(), Msg::Jobs);
                         }
                     }
+                }
+            }
+            _ = live_timer.tick() => {
+                if app.query != last_query {
+                    last_query = app.query.clone();
+                    last_edit = Instant::now();
+                }
+                if live_search_due(&app, last_edit.elapsed()) {
+                    start_search(&mut app, &tx, &socket);
                 }
             }
             _ = refresh.tick() => {
@@ -1055,6 +1183,11 @@ fn detect_protocol() -> ProtocolType {
 
     let term = env::var("TERM").unwrap_or_default().to_lowercase();
     let program = env::var("TERM_PROGRAM").unwrap_or_default().to_lowercase();
+    // Внутри tmux графические протоколы часто не пробрасываются и дают
+    // мусорные private-use символы вместо картинки. Полублоки безопаснее.
+    if env::var_os("TMUX").is_some() {
+        return ProtocolType::Halfblocks;
+    }
     if env::var_os("KITTY_WINDOW_ID").is_some()
         || term.contains("kitty")
         || term.contains("ghostty")
@@ -1308,6 +1441,7 @@ fn handle_key(key: KeyEvent, app: &mut App, tx: &mpsc::UnboundedSender<Msg>, soc
         Focus::Sidebar => handle_sidebar_key(key, app, tx, socket),
         Focus::Content => match app.screen {
             Screen::Search => handle_search_key(key, app, tx, socket),
+            Screen::Browse => handle_browse_key(key, app, tx, socket),
             Screen::Title => handle_title_key(key, app, tx, socket),
             Screen::Queue => handle_queue_key(key, app, tx, socket),
         },
@@ -1318,8 +1452,8 @@ fn handle_key(key: KeyEvent, app: &mut App, tx: &mpsc::UnboundedSender<Msg>, soc
 fn handle_sidebar_key(
     key: KeyEvent,
     app: &mut App,
-    _tx: &mpsc::UnboundedSender<Msg>,
-    _socket: &Path,
+    tx: &mpsc::UnboundedSender<Msg>,
+    socket: &Path,
 ) {
     match key.code {
         KeyCode::Char('q') => app.quit = true,
@@ -1330,21 +1464,27 @@ fn handle_sidebar_key(
         KeyCode::Char('k') | KeyCode::Up => {
             app.sidebar_selected = clamp_move(app.sidebar_selected, -1, SidebarItem::all().len());
         }
-        KeyCode::Enter => activate_sidebar_item(app),
+        KeyCode::Enter => activate_sidebar_item(app, tx, socket),
         _ => {}
     }
 }
 
 /// Активирует выбранный пункт сайдбара (общая логика для клавиатуры и мыши).
-fn activate_sidebar_item(app: &mut App) {
+fn activate_sidebar_item(app: &mut App, tx: &mpsc::UnboundedSender<Msg>, socket: &Path) {
     let item = app.sidebar_item();
     match item {
         SidebarItem::Search => {
             app.screen = Screen::Search;
             app.focus = Focus::Content;
             app.input_mode = true;
+            app.browse_section = None;
             app.status.clear();
         }
+        SidebarItem::Popular => request_browse(app, tx, socket, BrowseSection::Popular),
+        SidebarItem::Series => request_browse(app, tx, socket, BrowseSection::Series),
+        SidebarItem::Films => request_browse(app, tx, socket, BrowseSection::Films),
+        SidebarItem::Cartoons => request_browse(app, tx, socket, BrowseSection::Cartoons),
+        SidebarItem::Anime => request_browse(app, tx, socket, BrowseSection::Anime),
         SidebarItem::Downloads => {
             app.screen = Screen::Queue;
             app.focus = Focus::Content;
@@ -1398,7 +1538,7 @@ fn handle_click(
         if hit(rect, column, row) {
             app.sidebar_selected = index;
             app.focus = Focus::Sidebar;
-            activate_sidebar_item(app);
+            activate_sidebar_item(app, tx, socket);
             return;
         }
     }
@@ -1473,6 +1613,18 @@ fn handle_click(
         return;
     }
 
+    for (index, rect) in hits.grid.iter().enumerate() {
+        if hit(rect, column, row) {
+            let selected = hits.grid_offset + index;
+            if app.selected == selected {
+                open_title(app, tx, socket);
+            } else {
+                app.selected = selected;
+            }
+            return;
+        }
+    }
+
     for (index, rect) in hits.queue.iter().enumerate() {
         if hit(rect, column, row) {
             let job = hits.queue_offset + index;
@@ -1488,6 +1640,11 @@ fn handle_click(
 }
 
 fn scroll(app: &mut App, delta: isize, column: u16, row: u16) {
+    if app.screen == Screen::Browse && app.hits.grid.iter().any(|rect| hit(rect, column, row)) {
+        let step = app.grid_cols.max(1) as isize;
+        app.selected = clamp_move(app.selected, delta * step, app.results.len());
+        return;
+    }
     // Колесо внутри раскрытого списка двигает подсветку, а не очередь.
     if let Some(state) = app.combo {
         let len = combo_len(app, state.combo);
@@ -1521,7 +1678,9 @@ fn scroll(app: &mut App, delta: isize, column: u16, row: u16) {
         return;
     }
     match app.screen {
-        Screen::Search => app.selected = clamp_move(app.selected, delta, app.results.len()),
+        Screen::Search | Screen::Browse => {
+            app.selected = clamp_move(app.selected, delta, app.results.len())
+        }
         Screen::Queue => app.job_selected = clamp_move(app.job_selected, delta, app.jobs.len()),
         Screen::Title => {}
     }
@@ -1620,19 +1779,7 @@ fn handle_input_key(key: KeyEvent, app: &mut App, tx: &mpsc::UnboundedSender<Msg
         KeyCode::Esc => app.input_mode = false,
         KeyCode::Enter => {
             app.input_mode = false;
-            let query = app.query.trim().to_string();
-            if query.is_empty() {
-                app.status = "введите поисковый запрос".to_string();
-                return;
-            }
-            app.loading = true;
-            spawn_call(
-                socket,
-                "search",
-                json!({ "query": query, "page": 0 }),
-                tx.clone(),
-                Msg::Search,
-            );
+            start_search(app, tx, socket);
         }
         _ => {}
     }
@@ -1656,6 +1803,54 @@ fn handle_search_key(key: KeyEvent, app: &mut App, tx: &mpsc::UnboundedSender<Ms
         KeyCode::Char('k') | KeyCode::Up => {
             app.selected = app.move_by(-1, app.results.len());
         }
+        KeyCode::Enter => open_title(app, tx, socket),
+        _ => {}
+    }
+}
+
+/// Клавиши экрана каталога (сетка постеров).
+fn handle_browse_key(key: KeyEvent, app: &mut App, tx: &mpsc::UnboundedSender<Msg>, socket: &Path) {
+    let cols = app.grid_cols.max(1);
+    let page = cols.saturating_mul(app.grid_rows.max(1));
+    match key.code {
+        KeyCode::Char('q') => app.quit = true,
+        KeyCode::Char('?') => app.help = true,
+        KeyCode::Esc => {
+            app.screen = Screen::Search;
+            app.focus = Focus::Content;
+            app.browse_section = None;
+        }
+        KeyCode::Char('/') | KeyCode::Char('i') => {
+            app.screen = Screen::Search;
+            app.focus = Focus::Content;
+            app.browse_section = None;
+            app.input_mode = true;
+            app.status.clear();
+        }
+        KeyCode::Char('g') => {
+            app.screen = Screen::Queue;
+            app.job_selected = 0;
+        }
+        KeyCode::Char('j') | KeyCode::Down => {
+            app.selected = clamp_move(app.selected, cols as isize, app.results.len());
+        }
+        KeyCode::Char('k') | KeyCode::Up => {
+            app.selected = clamp_move(app.selected, -(cols as isize), app.results.len());
+        }
+        KeyCode::Char('l') | KeyCode::Right => {
+            app.selected = clamp_move(app.selected, 1, app.results.len());
+        }
+        KeyCode::Char('h') | KeyCode::Left => {
+            app.selected = clamp_move(app.selected, -1, app.results.len());
+        }
+        KeyCode::PageDown => {
+            app.selected = clamp_move(app.selected, page as isize, app.results.len());
+        }
+        KeyCode::PageUp => {
+            app.selected = clamp_move(app.selected, -(page as isize), app.results.len());
+        }
+        KeyCode::Home => app.selected = 0,
+        KeyCode::End => app.selected = app.results.len().saturating_sub(1),
         KeyCode::Enter => open_title(app, tx, socket),
         _ => {}
     }
@@ -2114,18 +2309,139 @@ fn now_hhmm() -> String {
     format!("{:02}:{:02}", (secs / 3600) % 24, (secs / 60) % 60)
 }
 
-fn spawn_call(
+fn spawn_call<F>(
     socket: &Path,
     cmd: &'static str,
     params: Value,
     tx: mpsc::UnboundedSender<Msg>,
-    map: fn(Result<Value, String>) -> Msg,
-) {
+    map: F,
+) where
+    F: FnOnce(Result<Value, String>) -> Msg + Send + 'static,
+{
     let socket = socket.to_path_buf();
     tokio::spawn(async move {
         let result = call_once(&socket, cmd, params).await;
         let _ = tx.send(map(result));
     });
+}
+
+/// Подпись раздела каталога для заголовков/статуса.
+fn browse_label(section: BrowseSection) -> &'static str {
+    match section {
+        BrowseSection::Popular => "Популярное",
+        BrowseSection::Films => "Фильмы",
+        BrowseSection::Series => "Сериалы",
+        BrowseSection::Cartoons => "Мультфильмы",
+        BrowseSection::Anime => "Аниме",
+    }
+}
+
+/// Пора ли запускать живой поиск после паузы в вводе.
+fn live_search_due(app: &App, idle: Duration) -> bool {
+    app.input_mode
+        && !app.search_inflight
+        && app.query.trim().chars().count() >= 3
+        && app.query.trim() != app.last_live_query
+        && idle >= Duration::from_millis(500)
+}
+
+/// Запускает поиск (ручной Enter или debounce живого поиска).
+fn start_search(app: &mut App, tx: &mpsc::UnboundedSender<Msg>, socket: &Path) {
+    let query = app.query.trim().to_string();
+    if query.is_empty() {
+        app.status = "введите поисковый запрос".to_string();
+        return;
+    }
+    if app.search_inflight && app.last_live_query == query {
+        return;
+    }
+    app.loading = true;
+    app.search_inflight = true;
+    app.last_live_query = query.clone();
+    let echo = query.clone();
+    spawn_call(
+        socket,
+        "search",
+        json!({ "query": query, "page": 0 }),
+        tx.clone(),
+        move |result| Msg::Search {
+            query: echo.clone(),
+            result,
+        },
+    );
+}
+
+/// Переключает экран на раздел каталога и запрашивает первую страницу.
+fn request_browse(
+    app: &mut App,
+    tx: &mpsc::UnboundedSender<Msg>,
+    socket: &Path,
+    section: BrowseSection,
+) {
+    app.screen = Screen::Browse;
+    app.focus = Focus::Content;
+    app.browse_section = Some(section);
+    app.loading = true;
+    app.results.clear();
+    app.selected = 0;
+    app.grid_row_offset = 0;
+    app.grid_posters.clear();
+    app.grid_visible.clear();
+    app.status.clear();
+    spawn_call(
+        socket,
+        "browse",
+        json!({ "section": section.as_str(), "page": 0 }),
+        tx.clone(),
+        move |result| Msg::Browse {
+            section,
+            page: 0,
+            result,
+        },
+    );
+}
+
+/// Догружает постеры видимых ячеек сетки (не больше 6 одновременно).
+fn request_grid_posters(app: &mut App, tx: &mpsc::UnboundedSender<Msg>, socket: &Path) {
+    if app.screen != Screen::Browse {
+        return;
+    }
+    let Some(picker) = app.picker.clone() else {
+        return;
+    };
+    let mut loading = app
+        .grid_posters
+        .values()
+        .filter(|state| matches!(state, GridPoster::Loading))
+        .count();
+    if loading >= 6 {
+        return;
+    }
+    for index in app.grid_visible.clone() {
+        if loading >= 6 {
+            break;
+        }
+        let Some(url) = app
+            .results
+            .get(index)
+            .and_then(|result| result["poster_url"].as_str())
+            .map(str::to_string)
+        else {
+            continue;
+        };
+        if app.grid_posters.contains_key(&url) {
+            continue;
+        }
+        app.grid_posters.insert(url.clone(), GridPoster::Loading);
+        loading += 1;
+        let socket = socket.to_path_buf();
+        let tx = tx.clone();
+        let picker = picker.clone();
+        tokio::spawn(async move {
+            let result = load_poster(&socket, &url, picker).await;
+            let _ = tx.send(Msg::GridPoster { url, result });
+        });
+    }
 }
 
 /// Один запрос к демону: отдельное соединение на вызов.
@@ -2314,6 +2630,68 @@ mod tests {
         assert_eq!(app.move_by(5, 3), 2);
         assert_eq!(app.move_by(-5, 3), 0);
         assert_eq!(app.move_by(1, 0), 0);
+    }
+
+    #[test]
+    fn browse_keyboard_moves_by_grid_columns() {
+        let mut app = App::new(None);
+        app.screen = Screen::Browse;
+        app.results = (0..7).map(|_| json!({})).collect();
+        app.grid_cols = 3;
+        app.grid_rows = 2;
+        let (tx, _rx) = mpsc::unbounded_channel();
+        let socket = Path::new("/tmp/rezka-test.sock");
+        let press = |code| KeyEvent::new(code, KeyModifiers::NONE);
+
+        handle_browse_key(press(KeyCode::Down), &mut app, &tx, socket);
+        assert_eq!(app.selected, 3);
+        handle_browse_key(press(KeyCode::Right), &mut app, &tx, socket);
+        assert_eq!(app.selected, 4);
+        handle_browse_key(press(KeyCode::End), &mut app, &tx, socket);
+        assert_eq!(app.selected, 6);
+        handle_browse_key(press(KeyCode::Up), &mut app, &tx, socket);
+        assert_eq!(app.selected, 3);
+        handle_browse_key(press(KeyCode::Home), &mut app, &tx, socket);
+        assert_eq!(app.selected, 0);
+    }
+
+    #[test]
+    fn browse_response_switches_screen_and_results() {
+        let mut app = App::new(None);
+        app.apply_browse(
+            BrowseSection::Films,
+            0,
+            Ok(json!({
+                "results": [
+                    { "title": "Фильм 1", "url": "https://rezka.ag/films/1" },
+                    { "title": "Фильм 2", "url": "https://rezka.ag/films/2" }
+                ],
+                "has_more": true,
+            })),
+        );
+        assert_eq!(app.screen, Screen::Browse);
+        assert_eq!(app.browse_section, Some(BrowseSection::Films));
+        assert_eq!(app.results.len(), 2);
+        assert_eq!(app.selected, 0);
+        assert!(app.status.is_empty());
+    }
+
+    #[test]
+    fn live_search_waits_for_three_chars_and_pause() {
+        let mut app = App::new(None);
+        app.input_mode = true;
+        app.query = "ма".into();
+        assert!(!live_search_due(&app, Duration::from_millis(800)));
+        app.query = "мат".into();
+        assert!(!live_search_due(&app, Duration::from_millis(499)));
+        assert!(live_search_due(&app, Duration::from_millis(500)));
+        app.search_inflight = true;
+        assert!(!live_search_due(&app, Duration::from_secs(1)));
+        app.search_inflight = false;
+        app.last_live_query = "мат".into();
+        assert!(!live_search_due(&app, Duration::from_secs(1)));
+        app.query = "матр".into();
+        assert!(live_search_due(&app, Duration::from_millis(500)));
     }
 
     #[test]

@@ -12,6 +12,7 @@ crossterm = { workspace = true }
 image = { workspace = true }
 ratatui-image = { workspace = true }
 ratatui = { workspace = true }
+rezka-core = { path = "../rezka-core" }
 rezka-ipc = { path = "../rezka-ipc" }
 serde_json = { workspace = true }
 thiserror = { workspace = true }

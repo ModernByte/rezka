@@ -21,7 +21,7 @@ use std::time::Duration;
 use async_trait::async_trait;
 use url::Url;
 
-use rezka_core::{SearchPage, SearchQuery, TtlCache};
+use rezka_core::{BrowseSection, SearchPage, SearchQuery, TtlCache};
 
 pub use error::SearchError;
 pub use parser::{apply_filters, parse_search_page};
@@ -35,12 +35,23 @@ pub const DEFAULT_BASE_URL: &str = "https://rezka.ag";
 pub trait SearchProvider: Send + Sync {
     /// Выполняет поиск по запросу.
     async fn search(&self, query: &SearchQuery) -> Result<SearchPage, SearchError>;
+
+    /// Загружает страницу раздела каталога (популярное/фильмы/сериалы/…).
+    ///
+    /// Провайдеры без каталога возвращают ошибку; HTTP-провайдер реализует.
+    async fn browse(&self, section: BrowseSection, page: u32) -> Result<SearchPage, SearchError> {
+        let _ = (section, page);
+        Err(SearchError::Backend(
+            "провайдер не поддерживает разделы каталога".into(),
+        ))
+    }
 }
 
 /// Провайдер с фиксированными страницами (для тестов и офлайн-режима).
 #[derive(Debug, Default)]
 pub struct StaticSearchProvider {
     pages: HashMap<String, SearchPage>,
+    browse_pages: HashMap<String, SearchPage>,
 }
 
 impl StaticSearchProvider {
@@ -54,12 +65,27 @@ impl StaticSearchProvider {
         self.pages.insert(query.into(), page);
         self
     }
+
+    /// Добавляет страницу раздела каталога.
+    pub fn with_browse(mut self, section: BrowseSection, page: u32, results: SearchPage) -> Self {
+        self.browse_pages
+            .insert(format!("{}|{page}", section.as_str()), results);
+        self
+    }
 }
 
 #[async_trait]
 impl SearchProvider for StaticSearchProvider {
     async fn search(&self, query: &SearchQuery) -> Result<SearchPage, SearchError> {
         Ok(self.pages.get(&query.text).cloned().unwrap_or_default())
+    }
+
+    async fn browse(&self, section: BrowseSection, page: u32) -> Result<SearchPage, SearchError> {
+        Ok(self
+            .browse_pages
+            .get(&format!("{}|{page}", section.as_str()))
+            .cloned()
+            .unwrap_or_default())
     }
 }
 
@@ -89,6 +115,45 @@ impl HttpSearchProvider {
             .map_err(|err| SearchError::Backend(format!("некорректный base_url: {err}")))?;
         rezka_net::ensure_safe_url(&base_url)?;
         Ok(Self { client, base_url })
+    }
+
+    /// Путь раздела каталога на сайте (`films/`, `series/`, `animation/`…).
+    pub fn browse_path(section: BrowseSection) -> &'static str {
+        match section {
+            BrowseSection::Popular => "popular/",
+            BrowseSection::Films => "films/",
+            BrowseSection::Series => "series/",
+            BrowseSection::Cartoons => "cartoons/",
+            BrowseSection::Anime => "animation/",
+        }
+    }
+
+    /// Собирает URL страницы раздела (страница `page` с нуля).
+    pub fn browse_url(&self, section: BrowseSection, page: u32) -> Result<Url, SearchError> {
+        let base = Self::browse_path(section);
+        let path = if page > 0 {
+            format!("{base}page/{}/", page + 1)
+        } else {
+            base.to_string()
+        };
+        self.base_url
+            .join(&path)
+            .map_err(|err| SearchError::Backend(format!("некорректный URL раздела: {err}")))
+    }
+
+    /// Загружает и разбирает страницу раздела по известному пути.
+    async fn fetch_browse_path(&self, path: &str, page: u32) -> Result<SearchPage, SearchError> {
+        let path = if page > 0 {
+            format!("{path}page/{}/", page + 1)
+        } else {
+            path.to_string()
+        };
+        let url = self
+            .base_url
+            .join(&path)
+            .map_err(|err| SearchError::Backend(format!("некорректный URL раздела: {err}")))?;
+        let html = self.client.get_text(&url).await?;
+        parse_search_page(&html, &self.base_url)
     }
 
     /// Собирает URL страницы результатов для запроса.
@@ -122,6 +187,19 @@ impl SearchProvider for HttpSearchProvider {
         let mut page = parse_search_page(&html, &self.base_url)?;
         apply_filters(&mut page, query);
         Ok(page)
+    }
+
+    async fn browse(&self, section: BrowseSection, page: u32) -> Result<SearchPage, SearchError> {
+        if section == BrowseSection::Popular {
+            // На разных зеркалах «Популярное» живёт по разным путям.
+            let first = self.fetch_browse_path("popular/", page).await;
+            match first {
+                Ok(page) if !page.results.is_empty() => return Ok(page),
+                _ => return self.fetch_browse_path("top/", page).await,
+            }
+        }
+        self.fetch_browse_path(Self::browse_path(section), page)
+            .await
     }
 }
 
@@ -157,6 +235,16 @@ impl<P: SearchProvider> SearchProvider for CachedSearchProvider<P> {
         self.cache().insert(key, page.clone());
         Ok(page)
     }
+
+    async fn browse(&self, section: BrowseSection, page: u32) -> Result<SearchPage, SearchError> {
+        let key = format!("browse|{}|{page}", section.as_str());
+        if let Some(cached) = self.cache().get(&key) {
+            return Ok(cached);
+        }
+        let result = self.inner.browse(section, page).await?;
+        self.cache().insert(key, result.clone());
+        Ok(result)
+    }
 }
 
 /// Переключается на резервного провайдера, если основной вернул ошибку
@@ -183,6 +271,13 @@ where
         match self.primary.search(query).await {
             Ok(page) => Ok(page),
             Err(_) => self.secondary.search(query).await,
+        }
+    }
+
+    async fn browse(&self, section: BrowseSection, page: u32) -> Result<SearchPage, SearchError> {
+        match self.primary.browse(section, page).await {
+            Ok(page) => Ok(page),
+            Err(_) => self.secondary.browse(section, page).await,
         }
     }
 }
@@ -291,6 +386,46 @@ mod tests {
             url.as_str(),
             "https://rezka.ag/search/?do=search&subaction=search&q=%D0%BC%D0%B0%D1%82%D1%80%D0%B8%D1%86%D0%B0&page=3"
         );
+    }
+
+    #[test]
+    fn http_provider_builds_catalog_urls() {
+        let provider = HttpSearchProvider::new(DEFAULT_BASE_URL).unwrap();
+        assert_eq!(
+            provider
+                .browse_url(BrowseSection::Films, 0)
+                .unwrap()
+                .as_str(),
+            "https://rezka.ag/films/"
+        );
+        assert_eq!(
+            provider
+                .browse_url(BrowseSection::Anime, 1)
+                .unwrap()
+                .as_str(),
+            "https://rezka.ag/animation/page/2/"
+        );
+        assert_eq!(
+            provider
+                .browse_url(BrowseSection::Popular, 0)
+                .unwrap()
+                .as_str(),
+            "https://rezka.ag/popular/"
+        );
+    }
+
+    #[tokio::test]
+    async fn static_provider_serves_catalog_pages() {
+        let provider = StaticSearchProvider::new().with_browse(
+            BrowseSection::Series,
+            0,
+            sample_page("series"),
+        );
+        let page = provider.browse(BrowseSection::Series, 0).await.unwrap();
+        assert_eq!(page.results.len(), 1);
+        assert_eq!(page.results[0].title, "series");
+        let empty = provider.browse(BrowseSection::Films, 0).await.unwrap();
+        assert!(empty.results.is_empty());
     }
 
     #[test]
