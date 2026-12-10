@@ -1,6 +1,6 @@
 pkgbase = rezka
 	pkgdesc = Загрузчик медиа с HDrezka: демон, CLI и TUI
-	pkgver = 0.39.0
+	pkgver = 0.40.0
 	pkgrel = 1
 	url = https://github.com/ModernByte/rezka
 	arch = x86_64
