@@ -57,10 +57,20 @@ cp rezka.db.tar.gz.sig rezka.db.sig
 cp rezka.files.tar.gz.sig rezka.files.sig
 rm -f rezka.db.tar.gz.old rezka.files.tar.gz.old
 
-# Оставляем `keep` самых свежих пакетов (по mtime), остальные — на удаление.
-ls -1t ./*.pkg.tar.zst | tail -n "+$((keep + 1))" | while read -r old; do
-    rm -f "$old" "$old.sig"
-    echo "removed: $(basename "$old")"
+# Оставляем `keep` самых свежих версий ДЛЯ КАЖДОГО пакета отдельно
+# (`rezka`, `rezka-bin`, …): иначе два пакета на релиз вдвое сокращали бы
+# историю. Имя пакета — часть имени файла до версии.
+newest=$(ls -1t ./*.pkg.tar.zst)
+for name in $(printf '%s\n' "$newest" \
+    | sed -E 's#^\./(.*)-[0-9][^-]*-[0-9]+-[^-]+\.pkg\.tar\.zst$#\1#' \
+    | sort -u); do
+    printf '%s\n' "$newest" \
+        | grep -E "^\./${name}-[0-9][^-]*-[0-9]+-[^-]+\.pkg\.tar\.zst$" \
+        | tail -n "+$((keep + 1))" \
+        | while read -r old; do
+            rm -f "$old" "$old.sig"
+            echo "removed: $(basename "$old")"
+        done
 done
 
 echo "repo: $(pwd)"

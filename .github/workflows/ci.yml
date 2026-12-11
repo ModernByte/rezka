@@ -46,5 +46,17 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - name: pkgver совпадает с Cargo.toml и .SRCINFO
         run: sh packaging/arch/check-pkgver.sh
+      - name: скрипты упаковки и шаблон rezka-bin
+        run: |
+          set -eu
+          sh -n packaging/arch/check-pkgver.sh
+          sh -n packaging/arch/publish-repo.sh
+          sh -n packaging/arch/rezka-bin/render.sh
+          out=$(mktemp -d)
+          sha=$(printf '%064d' 0)
+          sh packaging/arch/rezka-bin/render.sh 0.0.0 "$sha" "$out"
+          grep -qx 'pkgver=0.0.0' "$out/PKGBUILD"
+          grep -Fqx "sha256sums=('$sha')" "$out/PKGBUILD"
+          test -f "$out/rezka.install"
       - name: Cargo.lock актуален (иначе makepkg --locked упадёт)
         run: cargo metadata --locked --format-version 1 > /dev/null

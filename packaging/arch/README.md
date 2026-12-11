@@ -67,15 +67,43 @@ GCC-биткод — линковка падает с
 
 Tarball тега не публикуется, а хеш git-клона зависит от упаковки, поэтому
 `sha256sums=('SKIP')`. Целостность обеспечивает сам git-тег: `makepkg` клонирует
-ровно `tag=v$pkgver`. Переход на проверяемый tarball — вместе с публикацией
-бинарных артефактов релиза (FR-142/143).
+ровно `tag=v$pkgver`. Проверяемая альтернатива с контрольной суммой — пакет
+`rezka-bin` и бинарный архив релиза (см. ниже, ADR-0028).
 
-## `rezka-bin`
+## `rezka-bin` (готовый бинарник)
 
-Пакет для установки без компиляции появится вместе с бинарными артефактами
-релиза (`FR-142/143`): `PKGBUILD` для него имеет смысл только тогда, когда
-`rezka-$pkgver-x86_64.tar.gz` действительно публикуется в GitHub Releases.
-До этого единственный канал — сборка из исходников.
+Пакет для установки без компиляции. Архив и готовый PKGBUILD публикуются в
+GitHub Release `vX.Y.Z` ([ADR-0028](../../docs/adr/0028-binary-release-artifacts.md)):
+
+- `rezka-X.Y.Z-x86_64.tar.gz` (+ `.sha256`) — бинарник, юнит, лицензия, docs;
+- `rezka-bin-X.Y.Z-PKGBUILD`, `rezka-bin-X.Y.Z.SRCINFO` — с реальным `sha256`.
+
+Установка из собственного репозитория (рекомендуется):
+
+```bash
+sudo pacman -S rezka-bin
+```
+
+Установка из ассетов релиза (без своего репозитория):
+
+```bash
+gh release download vX.Y.Z --pattern 'rezka-bin-*' --pattern 'rezka-*-x86_64.tar.gz*'
+mv rezka-bin-X.Y.Z-PKGBUILD PKGBUILD
+mv rezka-bin-X.Y.Z.SRCINFO .SRCINFO
+makepkg -si
+```
+
+`PKGBUILD` в репозитории **не хранится замороженным**: версия и `sha256`
+зависят от конкретного релиза. Шаблон — [`rezka-bin/PKGBUILD.in`](rezka-bin/PKGBUILD.in),
+рендер — [`rezka-bin/render.sh`](rezka-bin/render.sh):
+
+```bash
+packaging/arch/rezka-bin/render.sh <version> <sha256> /tmp/rezka-bin
+```
+
+`rezka-bin` объявляет `provides=('rezka')` и `conflicts=('rezka')`, поэтому
+одновременно с `rezka` не ставится. CI проверяет `provides`/`conflicts` по
+`.PKGINFO` и ставит/удаляет пакет в чистом контейнере.
 
 ## Репозиторий и подпись (FR-141/142)
 

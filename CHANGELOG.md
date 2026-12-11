@@ -3,6 +3,36 @@
 Формат основан на [Keep a Changelog](https://keepachangelog.com/ru/1.1.0/).
 Версионирование — [SemVer](https://semver.org/lang/ru/).
 
+## [0.46.0] - 2026-12-12
+
+### Added
+
+- **Пакет `rezka-bin` и бинарные артефакты релиза** (FR-142/143). CI собирает
+  `rezka-$ver-x86_64.tar.gz` из того же бинарника, что и пакет `rezka`,
+  публикует архив, `.sha256` и готовые PKGBUILD/`.SRCINFO` в релиз `vX.Y.Z`, а
+  пакет `rezka-bin` — в подписанный `pacman-repo` рядом с `rezka`.
+  [ADR-0028](docs/adr/0028-binary-release-artifacts.md).
+- `rezka-bin` объявляет `provides=('rezka')`/`conflicts=('rezka')`; CI
+  проверяет это по `.PKGINFO` и ставит/удаляет пакет в чистом контейнере.
+
+### Changed
+
+- `packaging/arch/rezka-bin/PKGBUILD.in` + `render.sh`: PKGBUILD для
+  `rezka-bin` рендерится с реальным `sha256` архива — в репозитории
+  замороженный PKGBUILD не хранится, `sha256sums=('SKIP')` для бинарника
+  недопустим.
+- `publish-repo.sh` хранит последние 5 версий **каждого** пакета отдельно
+  (`rezka`, `rezka-bin`), а не 5 файлов суммарно.
+- CI job `packaging` проверяет синтаксис скриптов упаковки и рендер шаблона
+  `rezka-bin`.
+
+### Notes
+
+- Rust-код не менялся; тесты — **447**. IPC и `protocol_version` (11) не
+  менялись.
+- Документация: ADR-0028, SPEC 013, план дистрибуции,
+  `packaging/arch/README.md`, README.
+
 ## [0.45.0] - 2026-12-12
 
 ### Added

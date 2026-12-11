@@ -50,8 +50,10 @@ AUR остаётся желаемым каналом, но по состояни
 - [x] `packaging/arch/README.md` — локальная сборка и проверка.
 - [x] `packaging/arch/check-pkgver.sh` + job `packaging` в CI: `pkgver`
       совпадает с версией workspace и `.SRCINFO`.
-- [ ] `packaging/arch/rezka-bin/PKGBUILD` — перенесено в FR-142/143: без
-      бинарных артефактов релиза пакет не собирается, а `sha256sums=('SKIP')`
+- [x] `packaging/arch/rezka-bin/PKGBUILD.in` + `render.sh` — готовый бинарник
+      из архива релиза; PKGBUILD рендерится в CI с реальным `sha256`
+      ([ADR-0028](../adr/0028-binary-release-artifacts.md)). Замороженный
+      PKGBUILD в репозитории не хранится (устарел бы), `sha256sums=('SKIP')`
       для готового бинарника недопустим.
 
 **Готово, когда:** на чистой Arch/CachyOS `makepkg -si` ставит `rezka`,
@@ -68,8 +70,9 @@ AUR остаётся желаемым каналом, но по состояни
 - [x] Установка в чистый контейнер Arch (`pacman -U`), `rezka --version` и
       `rezka doctor` работают; на CachyOS пакет установлен и работает.
 - [x] `pacman -R` не удаляет `~/.config/rezka` и `~/.local/share/rezka`.
-- [ ] Проверка конфликта `rezka` и `rezka-bin` — после появления `rezka-bin`
-      (FR-142/143).
+- [x] Проверка конфликта `rezka` и `rezka-bin`: CI сверяет
+      `provides`/`conflicts` в `.PKGINFO`/PKGBUILD и ставит/удаляет
+      `rezka-bin` в чистом контейнере (FR-142/143).
 
 ### FR-141 — Подпись
 
@@ -92,6 +95,8 @@ AUR остаётся желаемым каналом, но по состояни
       удаляет ассеты.
 - [x] `pacman -S rezka` и `pacman -Syu` (0.35.0 → 0.35.1) на чистом
       контейнере с `SigLevel = Required DatabaseOptional`.
+- [x] Бинарный архив `rezka-$ver-x86_64.tar.gz` + `.sha256` и пакет
+      `rezka-bin` публикуются вместе с релизом (ADR-0028).
 - [ ] Замерить размер и скорость; при лимитах GitHub переехать на R2.
 
 ### FR-143 — CI
@@ -104,6 +109,10 @@ AUR остаётся желаемым каналом, но по состояни
       `pkgver` = версия тега (в workflow).
 - [x] Публикация только на теге/вручную; PR-сборки ничего не публикуют.
 - [x] Артефакты и логи сохраняются 30 дней.
+- [x] Job `bin`: архив из уже собранного бинарника, рендер PKGBUILD, сборка
+      `rezka-bin`, `namcap`, проверка `provides`/`conflicts`, smoke-install.
+- [x] Бинарные ассеты (архив, `.sha256`, PKGBUILD, `.SRCINFO`) — в релиз
+      `vX.Y.Z`; пакет `rezka-bin` — в `pacman-repo`.
 
 ### FR-144 — AUR через доверенного мейнтейнера
 
