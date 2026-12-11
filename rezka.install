@@ -5,7 +5,10 @@ post_install() {
   echo "    Если раньше была ручная установка, удалите старый юнит и бинарник:"
   echo "      rm -f ~/.config/systemd/user/rezka.service"
   echo "      sudo rm -f /usr/local/bin/rezka"
+  echo "      rm -f ~/.local/bin/rezka ~/.cargo/bin/rezka"
   echo "      systemctl --user daemon-reload"
+  echo "    Копия в ~/.local/bin или ~/.cargo/bin идёт в PATH раньше /usr/bin"
+  echo "    и перекрывает пакет (rezka --version покажет старую версию)."
   echo "    Диагностика: rezka doctor (или rezka doctor --repair)"
 }
 

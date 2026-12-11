@@ -74,6 +74,13 @@ sudo pacman -R rezka         # удаление (конфиг и данные о
 `siglevel = Optional TrustAll` использовать нельзя — он позволяет подменить
 пакет.
 
+> **Была ручная сборка?** Копия `rezka` в `~/.local/bin` или `~/.cargo/bin`
+> стоит в `PATH` раньше `/usr/bin` и перекрывает пакет — `rezka --version`
+> тогда показывает старую версию, хотя `pacman -Q rezka` уже новый. Удалите
+> копии (`rm -f ~/.local/bin/rezka ~/.cargo/bin/rezka`) и проверьте
+> `rezka doctor`: он перечисляет все бинарники `rezka` в `PATH` и говорит,
+> какой запускается первым.
+
 ### Arch Linux / CachyOS — сборка из тега
 
 ```bash
@@ -94,7 +101,7 @@ systemctl --user enable --now rezka.service
 
 ### Из исходников
 
-Нужен [Rust](https://rustup.rs/) 1.85 или новее и Linux.
+Нужен [Rust](https://rustup.rs/) 1.89 или новее и Linux.
 
 ```bash
 git clone https://github.com/ModernByte/rezka.git

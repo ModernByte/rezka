@@ -3,6 +3,23 @@
 Формат основан на [Keep a Changelog](https://keepachangelog.com/ru/1.1.0/).
 Версионирование — [SemVer](https://semver.org/lang/ru/).
 
+## [0.42.3] - 2026-12-11
+
+### Fixed
+
+- **Устаревшая копия бинарника перекрывает пакет.** После ручной сборки
+  `rezka` в `~/.local/bin` (или `~/.cargo/bin`) копия идёт в `PATH` раньше
+  `/usr/bin`, поэтому `rezka --version` показывал старую версию при свежем
+  `pacman -Q rezka`. `rezka.install` теперь подсказывает удалить и эти копии,
+  README и `packaging/arch/README.md` объясняют симптом, SPEC 008 — что
+  именно печатает `doctor`.
+- README: минимальная версия Rust исправлена на 1.89 (MSRV из
+  `rust-toolchain.toml`/`Cargo.toml`).
+
+### Notes
+
+- Код не менялся; правки — установочное сообщение и документация.
+
 ## [0.42.2] - 2026-12-10
 
 ### Fixed

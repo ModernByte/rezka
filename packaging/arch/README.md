@@ -46,6 +46,13 @@ makepkg --printsrcinfo > .SRCINFO
 systemctl --user enable --now rezka.service
 ```
 
+Пакет ставит бинарник только в `/usr/bin`. Если раньше собирали вручную и
+копировали `rezka` в `~/.local/bin` или `~/.cargo/bin`, эта копия идёт в
+`PATH` раньше `/usr/bin` и перекрывает пакет: `rezka --version` показывает
+старую версию при свежем `pacman -Q rezka`. Удалите копии и проверьте
+`rezka doctor` — он перечисляет все найденные бинарники и порядок обхода
+`PATH`.
+
 ## Почему `!lto`
 
 `/etc/makepkg.conf` включает `lto` в `OPTIONS`: C-часть `ring` собирается с

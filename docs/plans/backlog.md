@@ -104,7 +104,7 @@
 | FR-028 | Per-host concurrency limit | [004](../specs/004-resolver.md) | Done |
 | FR-045 | Санитизация + уникализация имён | [006](../specs/006-naming-and-filesystem.md) | Todo |
 | FR-052 | CLI: коды возврата | [008](../specs/008-cli.md) | Todo |
-| FR-091 | `rezka doctor --repair` | [008](../specs/008-cli.md) | Todo |
+| FR-091 | `rezka doctor --repair` | [008](../specs/008-cli.md) | Done |
 | FR-092 | `rezka config reset` | [008](../specs/008-cli.md) | Todo |
 | FR-093 | `rezka cache clear` | [008](../specs/008-cli.md) | Todo |
 | FR-095 | `rezka history clear` | [008](../specs/008-cli.md) | Todo |
