@@ -127,7 +127,7 @@
 | FR-144 | AUR через доверенного мейнтейнера | [013](../specs/013-distribution.md) | Todo |
 | FR-147 | Документация установки/обновления/удаления | [013](../specs/013-distribution.md) | Todo |
 | FR-148 | QA пакета: `namcap`, `pkgctl build`, smoke-install | [013](../specs/013-distribution.md) | Todo |
-| FR-154 | Prefetch следующей страницы поиска/каталога (`has_more`) | [011](../specs/011-tui.md) | Todo |
+| FR-154 | Prefetch следующей страницы поиска/каталога (`has_more`) | [011](../specs/011-tui.md) | Done |
 | FR-162 | Парсинг стран и жанров в результатах поиска | [010](../specs/010-search-and-metadata.md) | Todo |
 | FR-163 | Модель фильтров `FilterAtom`/`FilterExpr` + матчер | [010](../specs/010-search-and-metadata.md) | Todo |
 | FR-164 | Плоские фильтры и chips в TUI | [011](../specs/011-tui.md) | Todo |

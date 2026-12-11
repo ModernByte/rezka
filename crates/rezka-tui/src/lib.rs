@@ -325,6 +325,76 @@ pub(crate) enum GridRating {
     Failed,
 }
 
+/// Заблаговременно загруженная страница поиска или раздела (FR-154).
+struct PrefetchedPage {
+    /// Ключ: запрос поиска или раздел каталога.
+    key: String,
+    /// Номер страницы (с нуля).
+    page: u32,
+    /// Ответ демона, готовый к применению.
+    value: Value,
+}
+
+/// Что предзагружать: следующая страница поиска или раздела.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum PrefetchTarget {
+    /// Следующая страница поиска.
+    Search {
+        /// Запрос (обрезанный).
+        query: String,
+        /// Номер страницы.
+        page: u32,
+    },
+    /// Следующая страница раздела каталога.
+    Browse {
+        /// Раздел.
+        section: BrowseSection,
+        /// Номер страницы.
+        page: u32,
+    },
+}
+
+impl PrefetchTarget {
+    /// Ключ страницы: одинаковые ключ и номер означают одну и ту же страницу.
+    fn key(&self) -> String {
+        match self {
+            Self::Search { query, .. } => search_prefetch_key(query),
+            Self::Browse { section, .. } => browse_prefetch_key(*section),
+        }
+    }
+
+    /// Номер страницы.
+    fn page(&self) -> u32 {
+        match self {
+            Self::Search { page, .. } | Self::Browse { page, .. } => *page,
+        }
+    }
+
+    /// Полный идентификатор: ключ и номер страницы.
+    fn id(&self) -> String {
+        format!("{}|{}", self.key(), self.page())
+    }
+}
+
+/// Забирает заранее загруженную страницу, если она совпадает с запрошенной.
+fn take_prefetched(cache: &mut Option<PrefetchedPage>, target: &PrefetchTarget) -> Option<Value> {
+    let page = cache.as_ref()?;
+    if page.key != target.key() || page.page != target.page() {
+        return None;
+    }
+    cache.take().map(|page| page.value)
+}
+
+/// Ключ предзагрузки поиска.
+fn search_prefetch_key(query: &str) -> String {
+    format!("search:{query}")
+}
+
+/// Ключ предзагрузки раздела каталога.
+fn browse_prefetch_key(section: BrowseSection) -> String {
+    format!("browse:{}", section.as_str())
+}
+
 /// Состояние интерфейса.
 pub(crate) struct App {
     /// Какая центральная область показана.
@@ -391,6 +461,17 @@ pub(crate) struct App {
     pub(crate) browse_inflight: bool,
     /// Рейтинги ячеек сетки по URL.
     pub(crate) grid_ratings: HashMap<String, GridRating>,
+    /// Заранее загруженная следующая страница поиска.
+    pub(crate) search_prefetch: Option<PrefetchedPage>,
+    /// Заранее загруженная следующая страница раздела каталога.
+    pub(crate) browse_prefetch: Option<PrefetchedPage>,
+    /// Задача предзагрузки страницы (одна на TUI).
+    pub(crate) prefetch_task: Option<tokio::task::JoinHandle<()>>,
+    /// Ключ страницы, которая грузится в фоне (`ключ|номер`).
+    pub(crate) prefetch_key: Option<String>,
+    /// Идентификатор фоновой загрузки, которую пользователь «повысил» до
+    /// обычного запроса нажатием «дальше», пока она летела.
+    pub(crate) prefetch_promoted: Option<String>,
     /// Индекс выбранного результата.
     pub(crate) selected: usize,
     /// Карточка выбранного тайтла.
@@ -483,6 +564,11 @@ impl App {
             browse_has_more: false,
             browse_inflight: false,
             grid_ratings: HashMap::new(),
+            search_prefetch: None,
+            browse_prefetch: None,
+            prefetch_task: None,
+            prefetch_key: None,
+            prefetch_promoted: None,
             selected: 0,
             title: None,
             voice_selected: 0,
@@ -617,6 +703,13 @@ impl App {
                 }
                 self.search_page = page;
                 self.search_has_more = value["has_more"].as_bool().unwrap_or(false);
+                if self
+                    .search_prefetch
+                    .as_ref()
+                    .is_some_and(|cached| cached.page <= page)
+                {
+                    self.search_prefetch = None;
+                }
                 self.status = format!("найдено: {}", self.results.len());
                 self.daemon_error = None;
             }
@@ -916,6 +1009,13 @@ impl App {
                 }
                 self.browse_page = page;
                 self.browse_has_more = value["has_more"].as_bool().unwrap_or(false);
+                if self
+                    .browse_prefetch
+                    .as_ref()
+                    .is_some_and(|cached| cached.page <= page)
+                {
+                    self.browse_prefetch = None;
+                }
                 self.browse_section = Some(section);
                 self.screen = Screen::Browse;
                 self.focus = Focus::Content;
@@ -998,6 +1098,121 @@ impl App {
             Err(_) => GridRating::Failed,
         };
         self.grid_ratings.insert(url, state);
+    }
+
+    /// Отменяет фоновую загрузку страницы, если она идёт.
+    fn cancel_prefetch(&mut self) {
+        if let Some(task) = self.prefetch_task.take() {
+            task.abort();
+        }
+        self.prefetch_key = None;
+        self.prefetch_promoted = None;
+    }
+
+    /// Сбрасывает фоновую загрузку вместе с кэшем (сменился запрос/раздел).
+    fn reset_prefetch(&mut self) {
+        self.cancel_prefetch();
+        self.search_prefetch = None;
+        self.browse_prefetch = None;
+    }
+
+    /// Какую страницу имеет смысл грузить в фоне прямо сейчас (FR-154).
+    fn next_prefetch_target(&self) -> Option<PrefetchTarget> {
+        match self.screen {
+            Screen::Browse => {
+                let section = self.browse_section?;
+                if !self.browse_has_more || self.browse_inflight {
+                    return None;
+                }
+                Some(PrefetchTarget::Browse {
+                    section,
+                    page: self.browse_page + 1,
+                })
+            }
+            Screen::Search => {
+                if self.browse_section.is_some() {
+                    return None;
+                }
+                let query = self.query.trim();
+                // Пока текст отличается от показанных результатов, грузить
+                // нечего: страница относилась бы к другому запросу.
+                if query.is_empty() || query != self.last_live_query {
+                    return None;
+                }
+                if !self.search_has_more || self.search_inflight {
+                    return None;
+                }
+                Some(PrefetchTarget::Search {
+                    query: query.to_string(),
+                    page: self.search_page + 1,
+                })
+            }
+            Screen::Title | Screen::Queue => None,
+        }
+    }
+
+    /// Кладёт готовую страницу в кэш, если она всё ещё следующая нужная.
+    fn store_prefetched(&mut self, target: PrefetchTarget, value: Value) {
+        if self.next_prefetch_target().as_ref() != Some(&target) {
+            return;
+        }
+        let page = PrefetchedPage {
+            key: target.key(),
+            page: target.page(),
+            value,
+        };
+        match target {
+            PrefetchTarget::Search { .. } => self.search_prefetch = Some(page),
+            PrefetchTarget::Browse { .. } => self.browse_prefetch = Some(page),
+        }
+    }
+
+    /// Применяет фоновую загрузку: кэширует страницу или отдаёт её как
+    /// «повышенную» (пользователь нажал «дальше», пока она летела).
+    fn apply_prefetch(
+        &mut self,
+        target: PrefetchTarget,
+        result: Result<Value, String>,
+        tx: &mpsc::UnboundedSender<Msg>,
+        socket: &Path,
+    ) {
+        let id = target.id();
+        if self.prefetch_key.as_deref() == Some(id.as_str()) {
+            self.prefetch_key = None;
+            self.prefetch_task = None;
+        }
+        let promoted = self.prefetch_promoted.take().as_deref() == Some(id.as_str());
+        if !promoted {
+            if let Ok(value) = result {
+                self.store_prefetched(target, value);
+            }
+            return;
+        }
+        match result {
+            Ok(value) => match target {
+                PrefetchTarget::Search { page, .. } => {
+                    self.search_inflight = false;
+                    self.loading = false;
+                    self.apply_search(page, Ok(value));
+                }
+                PrefetchTarget::Browse { section, page } => {
+                    self.browse_inflight = false;
+                    self.loading = false;
+                    self.apply_browse(section, page, Ok(value));
+                }
+            },
+            // Фоновая загрузка не удалась — делаем обычный запрос.
+            Err(_) => match target {
+                PrefetchTarget::Search { .. } => {
+                    self.search_inflight = false;
+                    request_search_next(self, tx, socket);
+                }
+                PrefetchTarget::Browse { .. } => {
+                    self.browse_inflight = false;
+                    request_browse_next(self, tx, socket);
+                }
+            },
+        }
     }
 
     fn apply_control(&mut self, result: Result<Value, String>) {
@@ -1111,6 +1326,13 @@ enum Msg {
         /// Готовый протокол отрисовки или ошибка.
         result: Result<StatefulProtocol, String>,
     },
+    /// Фоновая загрузка следующей страницы (FR-154).
+    Prefetch {
+        /// Что именно загружали.
+        target: PrefetchTarget,
+        /// Ответ демона или ошибка.
+        result: Result<Value, String>,
+    },
 }
 
 /// Запускает TUI и работает до `q`/Ctrl-C.
@@ -1154,6 +1376,7 @@ pub async fn run(options: TuiOptions) -> Result<(), TuiError> {
         request_probe(&mut app, &tx, &socket);
         request_grid_posters(&mut app, &tx, &socket);
         request_grid_ratings(&mut app, &tx, &socket);
+        request_prefetch(&mut app, &tx, &socket);
         tokio::select! {
             Some(msg) = rx.recv() => {
                 match msg {
@@ -1206,6 +1429,9 @@ pub async fn run(options: TuiOptions) -> Result<(), TuiError> {
                     }
                     Msg::Probe { key, result } => app.apply_probe(key, result),
                     Msg::Poster { url, result } => app.apply_poster(url, result),
+                    Msg::Prefetch { target, result } => {
+                        app.apply_prefetch(target, result, &tx, &socket);
+                    }
                     Msg::Daemon(event) => {
                         if matches!(
                             event.event.as_str(),
@@ -1232,6 +1458,9 @@ pub async fn run(options: TuiOptions) -> Result<(), TuiError> {
                         app.selected = 0;
                         app.status.clear();
                         app.loading = false;
+                        app.search_page = 0;
+                        app.search_has_more = false;
+                        app.reset_prefetch();
                     }
                 }
                 if live_search_due(&app, last_edit.elapsed()) {
@@ -2509,6 +2738,7 @@ fn start_search(app: &mut App, tx: &mpsc::UnboundedSender<Msg>, socket: &Path) {
     app.loading = true;
     app.search_inflight = true;
     app.last_live_query = query.clone();
+    app.reset_prefetch();
     let echo = query.clone();
     spawn_call(
         socket,
@@ -2543,6 +2773,7 @@ fn request_browse(
     app.browse_page = 0;
     app.browse_has_more = false;
     app.browse_inflight = true;
+    app.reset_prefetch();
     app.status.clear();
     spawn_call(
         socket,
@@ -2567,6 +2798,22 @@ fn request_search_next(app: &mut App, tx: &mpsc::UnboundedSender<Msg>, socket: &
         return;
     }
     let page = app.search_page + 1;
+    let target = PrefetchTarget::Search {
+        query: query.clone(),
+        page,
+    };
+    // Страница уже загружена в фоне — показываем без запроса.
+    if let Some(value) = take_prefetched(&mut app.search_prefetch, &target) {
+        app.apply_search(page, Ok(value));
+        return;
+    }
+    // Она ещё летит: не дублируем запрос, а «повышаем» фоновую загрузку.
+    if app.prefetch_key.as_deref() == Some(target.id().as_str()) {
+        app.prefetch_promoted = Some(target.id());
+        app.search_inflight = true;
+        app.loading = true;
+        return;
+    }
     app.search_inflight = true;
     app.loading = true;
     let echo = query.clone();
@@ -2592,6 +2839,17 @@ fn request_browse_next(app: &mut App, tx: &mpsc::UnboundedSender<Msg>, socket: &
         return;
     };
     let page = app.browse_page + 1;
+    let target = PrefetchTarget::Browse { section, page };
+    if let Some(value) = take_prefetched(&mut app.browse_prefetch, &target) {
+        app.apply_browse(section, page, Ok(value));
+        return;
+    }
+    if app.prefetch_key.as_deref() == Some(target.id().as_str()) {
+        app.prefetch_promoted = Some(target.id());
+        app.browse_inflight = true;
+        app.loading = true;
+        return;
+    }
     app.browse_inflight = true;
     app.loading = true;
     spawn_call(
@@ -2605,6 +2863,65 @@ fn request_browse_next(app: &mut App, tx: &mpsc::UnboundedSender<Msg>, socket: &
             result,
         },
     );
+}
+
+/// Запускает фоновую загрузку следующей страницы, если она нужна (FR-154).
+fn request_prefetch(app: &mut App, tx: &mpsc::UnboundedSender<Msg>, socket: &Path) {
+    let Some(target) = app.next_prefetch_target() else {
+        // Нечего предзагружать — снимаем лишнюю задачу. «Повышенную»
+        // загрузку не трогаем: её ответ станет следующей страницей.
+        if app.prefetch_promoted.is_none() {
+            app.cancel_prefetch();
+        }
+        return;
+    };
+    if app.prefetch_key.as_deref() == Some(target.id().as_str()) {
+        return;
+    }
+    // Готовая страница уже есть — второй запрос не нужен.
+    let cached = match &target {
+        PrefetchTarget::Search { .. } => app.search_prefetch.as_ref(),
+        PrefetchTarget::Browse { .. } => app.browse_prefetch.as_ref(),
+    };
+    if cached.is_some_and(|page| page.key == target.key() && page.page == target.page()) {
+        return;
+    }
+    spawn_prefetch(app, tx, socket, target);
+}
+
+/// Отменяет текущую фоновую загрузку и запускает новую.
+fn spawn_prefetch(
+    app: &mut App,
+    tx: &mpsc::UnboundedSender<Msg>,
+    socket: &Path,
+    target: PrefetchTarget,
+) {
+    app.cancel_prefetch();
+    let id = target.id();
+    let socket = socket.to_path_buf();
+    let tx = tx.clone();
+    let echo = target.clone();
+    let handle = tokio::spawn(async move {
+        let result = match &echo {
+            PrefetchTarget::Search { query, page } => {
+                call_once(&socket, "search", json!({ "query": query, "page": page })).await
+            }
+            PrefetchTarget::Browse { section, page } => {
+                call_once(
+                    &socket,
+                    "browse",
+                    json!({ "section": section.as_str(), "page": page }),
+                )
+                .await
+            }
+        };
+        let _ = tx.send(Msg::Prefetch {
+            target: echo,
+            result,
+        });
+    });
+    app.prefetch_task = Some(handle);
+    app.prefetch_key = Some(id);
 }
 
 /// Догружает рейтинги видимых ячеек сетки (не больше 3 одновременно).
@@ -3638,5 +3955,189 @@ mod tests {
         app.clear_grid_posters();
         assert!(app.grid_posters.is_empty());
         assert!(app.grid_poster_tasks.is_empty());
+    }
+
+    #[test]
+    fn prefetch_target_follows_search_results() {
+        let mut app = App::new(None);
+        app.query = "матрица".into();
+        app.last_live_query = "матрица".into();
+        app.search_has_more = true;
+        assert_eq!(
+            app.next_prefetch_target(),
+            Some(PrefetchTarget::Search {
+                query: "матрица".into(),
+                page: 1,
+            })
+        );
+        app.search_has_more = false;
+        assert_eq!(app.next_prefetch_target(), None);
+    }
+
+    #[test]
+    fn prefetch_target_waits_for_query_to_match_results() {
+        let mut app = App::new(None);
+        app.query = "мат".into();
+        app.last_live_query = "матрица".into();
+        app.search_has_more = true;
+        assert_eq!(app.next_prefetch_target(), None, "текст ещё не искали");
+        app.query = "матрица".into();
+        assert!(app.next_prefetch_target().is_some());
+        app.search_inflight = true;
+        assert_eq!(app.next_prefetch_target(), None, "запрос уже идёт");
+    }
+
+    #[test]
+    fn prefetch_target_uses_browse_section() {
+        let mut app = App::new(None);
+        app.screen = Screen::Browse;
+        app.browse_section = Some(BrowseSection::Films);
+        app.browse_has_more = true;
+        assert_eq!(
+            app.next_prefetch_target(),
+            Some(PrefetchTarget::Browse {
+                section: BrowseSection::Films,
+                page: 1,
+            })
+        );
+        app.browse_inflight = true;
+        assert_eq!(app.next_prefetch_target(), None);
+    }
+
+    #[test]
+    fn take_prefetched_matches_key_and_page_only() {
+        let mut cache = Some(PrefetchedPage {
+            key: search_prefetch_key("матрица"),
+            page: 1,
+            value: json!({ "results": [1] }),
+        });
+        let other_query = PrefetchTarget::Search {
+            query: "иное".into(),
+            page: 1,
+        };
+        assert!(take_prefetched(&mut cache, &other_query).is_none());
+        assert!(cache.is_some(), "чужая страница из кэша не тратится");
+
+        let other_page = PrefetchTarget::Search {
+            query: "матрица".into(),
+            page: 2,
+        };
+        assert!(take_prefetched(&mut cache, &other_page).is_none());
+
+        let wanted = PrefetchTarget::Search {
+            query: "матрица".into(),
+            page: 1,
+        };
+        assert!(take_prefetched(&mut cache, &wanted).is_some());
+        assert!(cache.is_none());
+    }
+
+    #[test]
+    fn store_prefetched_only_keeps_next_page() {
+        let mut app = App::new(None);
+        app.query = "матрица".into();
+        app.last_live_query = "матрица".into();
+        app.search_has_more = true;
+
+        let far = PrefetchTarget::Search {
+            query: "матрица".into(),
+            page: 2,
+        };
+        app.store_prefetched(far, json!({ "results": [] }));
+        assert!(app.search_prefetch.is_none(), "не следующая страница");
+
+        let next = PrefetchTarget::Search {
+            query: "матрица".into(),
+            page: 1,
+        };
+        app.store_prefetched(next, json!({ "results": [] }));
+        assert_eq!(app.search_prefetch.as_ref().map(|page| page.page), Some(1));
+    }
+
+    #[test]
+    fn applying_page_drops_stale_prefetch_cache() {
+        let mut app = App::new(None);
+        app.search_prefetch = Some(PrefetchedPage {
+            key: search_prefetch_key("матрица"),
+            page: 1,
+            value: json!({ "results": [] }),
+        });
+        app.apply_search(1, Ok(json!({ "results": [], "has_more": false })));
+        assert!(
+            app.search_prefetch.is_none(),
+            "показанная страница больше не «следующая»"
+        );
+    }
+
+    #[test]
+    fn prefetch_promotion_applies_page_without_new_request() {
+        let mut app = App::new(None);
+        app.query = "матрица".into();
+        app.last_live_query = "матрица".into();
+        app.search_has_more = true;
+        let target = PrefetchTarget::Search {
+            query: "матрица".into(),
+            page: 1,
+        };
+        app.prefetch_key = Some(target.id());
+        app.prefetch_promoted = Some(target.id());
+        app.search_inflight = true;
+
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        app.apply_prefetch(
+            target,
+            Ok(json!({ "results": [{ "url": "u1" }], "has_more": false })),
+            &tx,
+            Path::new("/tmp/rezka-test.sock"),
+        );
+
+        assert_eq!(app.results.len(), 1);
+        assert_eq!(app.search_page, 1);
+        assert!(!app.search_inflight);
+        assert!(app.prefetch_key.is_none());
+        assert!(app.prefetch_promoted.is_none());
+        assert!(rx.try_recv().is_err(), "повторный запрос не отправлялся");
+    }
+
+    #[test]
+    fn request_prefetch_keeps_promoted_in_flight_page() {
+        let mut app = App::new(None);
+        app.query = "матрица".into();
+        app.last_live_query = "матрица".into();
+        app.search_has_more = true;
+        let id = "search:матрица|1".to_string();
+        app.prefetch_key = Some(id.clone());
+        app.prefetch_promoted = Some(id.clone());
+        app.search_inflight = true;
+
+        let (tx, _rx) = mpsc::unbounded_channel();
+        request_prefetch(&mut app, &tx, Path::new("/tmp/rezka-test.sock"));
+
+        assert_eq!(app.prefetch_key.as_deref(), Some(id.as_str()));
+        assert!(app.prefetch_task.is_none(), "новых задач не появилось");
+    }
+
+    #[test]
+    fn reset_prefetch_drops_cached_pages_and_flags() {
+        let mut app = App::new(None);
+        app.prefetch_key = Some("search:x|1".into());
+        app.prefetch_promoted = Some("search:x|1".into());
+        app.search_prefetch = Some(PrefetchedPage {
+            key: search_prefetch_key("x"),
+            page: 1,
+            value: json!({}),
+        });
+        app.browse_prefetch = Some(PrefetchedPage {
+            key: browse_prefetch_key(BrowseSection::Films),
+            page: 1,
+            value: json!({}),
+        });
+
+        app.reset_prefetch();
+
+        assert!(app.search_prefetch.is_none());
+        assert!(app.browse_prefetch.is_none());
+        assert!(app.prefetch_key.is_none());
+        assert!(app.prefetch_promoted.is_none());
     }
 }

@@ -52,3 +52,4 @@
 | [0023](0023-monotonic-job-progress.md) | Монотонный прогресс задачи по файлам | accepted |
 | [0024](0024-remove-downloads-with-files.md) | Удаление загрузок вместе с файлами | accepted |
 | [0025](0025-poster-priority-queue.md) | Приоритетная загрузка постеров сетки | accepted |
+| [0026](0026-page-prefetch.md) | Фоновая предзагрузка следующей страницы | accepted |
