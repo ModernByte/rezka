@@ -3,6 +3,26 @@
 Формат основан на [Keep a Changelog](https://keepachangelog.com/ru/1.1.0/).
 Версионирование — [SemVer](https://semver.org/lang/ru/).
 
+## [0.43.1] - 2026-12-11
+
+### Added
+
+- **План производительности и фильтров**
+  (`docs/plans/performance-and-filters.md`): рекомендации внешнего обзора
+  разложены на 12 этапов с требованиями FR-154…FR-168 и критериями приёмки.
+  Уже реализованное (TTL/LRU-кэш, кэш поиска, дисковый кэш постеров по
+  ADR-0017, приоритет постеров FR-153, пагинация, рейтинг) в план не
+  дублируется.
+- Новые требования в `docs/product/features.md`: prefetch страниц и карточек,
+  раздельные кэши и метрики, health-score зеркал, виртуализация сетки, лимиты
+  search/browse, настройки `[search]`/`[cache]`, разбор стран и жанров, модель
+  `FilterAtom`/`FilterExpr`, chips и Filter Builder, server-side фильтры,
+  пресеты, DSL.
+
+### Notes
+
+- Код не менялся; обновлены backlog, roadmap и STATUS.
+
 ## [0.43.0] - 2026-12-11
 
 ### Added
