@@ -64,9 +64,16 @@ Server = https://github.com/ModernByte/rezka/releases/download/pacman-repo
 ```
 
 ```bash
-sudo pacman -Sy rezka        # установка
+sudo pacman -Sy rezka        # установка (пакет уже собран в CI)
 sudo pacman -Syu             # обновление
 sudo pacman -R rezka         # удаление (конфиг и данные остаются)
+```
+
+Также доступен `rezka-bin` — пакет с готовым бинарным архивом релиза
+(`provides`/`conflicts` с `rezka`, одновременно не ставятся):
+
+```bash
+sudo pacman -S rezka-bin
 ```
 
 Публичный ключ лежит и в репозитории:

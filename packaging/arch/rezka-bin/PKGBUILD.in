@@ -1,0 +1,36 @@
+# Maintainer: Yuriy Tretyakov <code_warlord@proton.me>
+#
+# `rezka-bin` — установка готового бинарника из GitHub Releases (SPEC 013).
+#
+# Это ШАБЛОН. Готовый PKGBUILD генерируется скриптом `render.sh` во время
+# релиза: `pkgver` и `sha256` зависят от конкретного архива, поэтому хранить
+# один «замороженный» PKGBUILD в репозитории нельзя (после следующего релиза
+# он устареет, а `sha256sums=('SKIP')` для готового бинарника недопустим).
+#
+# Готовые `PKGBUILD` и `.SRCINFO` прикладываются к GitHub Release `vX.Y.Z`.
+
+pkgname=rezka-bin
+pkgver=@PKGVER@
+pkgrel=1
+pkgdesc="Загрузчик медиа с HDrezka: демон, CLI и TUI (готовый бинарник)"
+arch=('x86_64')
+url="https://github.com/ModernByte/rezka"
+license=('MIT')
+depends=('gcc-libs')
+provides=('rezka')
+conflicts=('rezka')
+options=('!debug' '!lto')
+install=rezka.install
+source=("rezka-$pkgver-x86_64.tar.gz::$url/releases/download/v$pkgver/rezka-$pkgver-x86_64.tar.gz")
+sha256sums=('@SHA256@')
+
+package() {
+  cd "rezka-$pkgver-x86_64"
+
+  install -Dm755 rezka "$pkgdir/usr/bin/rezka"
+  install -Dm644 rezka.service \
+    "$pkgdir/usr/lib/systemd/user/rezka.service"
+  install -Dm644 LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+  install -Dm644 README.md "$pkgdir/usr/share/doc/$pkgname/README.md"
+  install -Dm644 CHANGELOG.md "$pkgdir/usr/share/doc/$pkgname/CHANGELOG.md"
+}

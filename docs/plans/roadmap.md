@@ -93,10 +93,12 @@
 [SPEC 013](../specs/013-distribution.md), [план](../plans/distribution.md)).
 
 - [x] `PKGBUILD` + `.SRCINFO`, установка `makepkg -si` — FR-140
-- [ ] GPG-подпись пакетов и базы — FR-141
-- [ ] Собственный pacman-репозиторий на GitHub Releases/R2 — FR-142
-- [ ] CI: чистая chroot-сборка, `namcap`, smoke-install — FR-143/148
-- [ ] Документация установки, обновления и удаления — FR-147
+- [x] GPG-подпись пакетов и базы — FR-141
+- [x] Собственный pacman-репозиторий на GitHub Releases/R2 — FR-142
+- [x] CI: чистая chroot-сборка, `namcap`, smoke-install — FR-143/148
+- [x] `rezka-bin` + бинарные артефакты релиза (архив, `.sha256`, PKGBUILD) —
+  FR-142/143 ([ADR-0028](../adr/0028-binary-release-artifacts.md))
+- [x] Документация установки, обновления и удаления — FR-147
 - [ ] Запрос в AUR через доверенного мейнтейнера — FR-144
 - [ ] Заявки в Chaotic-AUR и CachyOS-PKGBUILDS — FR-145/146
 

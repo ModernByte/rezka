@@ -1,6 +1,13 @@
 name: Package
 
-# Сборка пакета Arch, подпись и публикация в pacman-репозиторий (FR-142/143).
+# Сборка пакетов Arch, подпись и публикация в pacman-репозиторий (FR-142/143).
+#
+# Собираются два пакета:
+#   * `rezka` — из исходников тега (`makepkg`);
+#   * `rezka-bin` — из готового бинарного архива `rezka-$ver-x86_64.tar.gz`,
+#     который этот же workflow прикладывает к релизу `v$ver` (SPEC 013,
+#     ADR-0028). PKGBUILD для него рендерится из `PKGBUILD.in` с настоящим
+#     sha256 архива — в репозитории замороженный PKGBUILD не хранится.
 #
 # Запуск: по тегу `v*`, вручную (workflow_dispatch) и из workflow Release
 # (reusable workflow — публикация после нового релиза). PR ничего не публикует.
@@ -50,15 +57,100 @@ jobs:
           pacman -U --noconfirm ./*.pkg.tar.zst
           rezka --version
           rezka doctor
+          pacman -R --noconfirm rezka
+      - name: Бинарный архив для rezka-bin
+        run: |
+          set -euo pipefail
+          version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n1)
+          binary=$(find src -path '*/target/release/rezka' -type f | head -n1)
+          [ -n "$binary" ] || { echo "не найден release-бинарник в src/" >&2; exit 1; }
+          name="rezka-$version-x86_64"
+          stage="$GITHUB_WORKSPACE/dist/$name"
+          mkdir -p "$stage"
+          install -m755 "$binary" "$stage/rezka"
+          strip "$stage/rezka" || true
+          install -m644 systemd/rezka.service LICENSE README.md CHANGELOG.md \
+            rezka.install "$stage/"
+          tar -C "$GITHUB_WORKSPACE/dist" -czf "$GITHUB_WORKSPACE/dist/$name.tar.gz" "$name"
+          (cd "$GITHUB_WORKSPACE/dist" && sha256sum "$name.tar.gz" > "$name.tar.gz.sha256")
+          cat "$GITHUB_WORKSPACE/dist/$name.tar.gz.sha256"
       - uses: actions/upload-artifact@v4
         with:
           name: packages
           path: "*.pkg.tar.zst"
           retention-days: 30
+      - uses: actions/upload-artifact@v4
+        with:
+          name: bin-dist
+          path: dist/*
+          retention-days: 30
+
+  bin:
+    name: rezka-bin (arch)
+    needs: build
+    runs-on: ubuntu-latest
+    container: archlinux:latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Пакеты для сборки
+        run: |
+          pacman -Syu --noconfirm --needed base-devel namcap
+          useradd -m builder
+      - uses: actions/download-artifact@v4
+        with:
+          name: bin-dist
+          path: dist
+      - name: PKGBUILD из шаблона (версия + sha256)
+        run: |
+          set -euo pipefail
+          version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n1)
+          sha256=$(cut -d' ' -f1 "dist/rezka-$version-x86_64.tar.gz.sha256")
+          sh packaging/arch/rezka-bin/render.sh "$version" "$sha256" rendered
+          chown -R builder "$GITHUB_WORKSPACE"
+          su builder -c "cd '$GITHUB_WORKSPACE/rendered' && makepkg --printsrcinfo > .SRCINFO"
+      - name: makepkg rezka-bin
+        run: |
+          set -euo pipefail
+          chown -R builder "$GITHUB_WORKSPACE"
+          su builder -c "cd '$GITHUB_WORKSPACE/rendered' && SRCDEST='$GITHUB_WORKSPACE/dist' makepkg -f --nocheck --noconfirm"
+      - name: namcap
+        run: |
+          set -euo pipefail
+          cd rendered
+          namcap PKGBUILD
+          namcap ./*.pkg.tar.zst
+      - name: Конфликты с rezka + установка в чистом контейнере
+        run: |
+          set -euo pipefail
+          pkg=$(ls -1 rendered/*.pkg.tar.zst | head -n1)
+          bsdtar -xOf "$pkg" .PKGINFO | grep -qx 'conflict = rezka'
+          bsdtar -xOf "$pkg" .PKGINFO | grep -qx 'provides = rezka'
+          grep -q "conflicts=('rezka-bin')" PKGBUILD
+          pacman -U --noconfirm "$pkg"
+          rezka --version
+          rezka doctor
+          pacman -R --noconfirm rezka-bin
+          test ! -e /usr/bin/rezka
+      - name: Ассеты релиза
+        run: |
+          set -euo pipefail
+          version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n1)
+          mkdir -p release
+          cp "dist/rezka-$version-x86_64.tar.gz" release/
+          cp "dist/rezka-$version-x86_64.tar.gz.sha256" release/
+          cp rendered/PKGBUILD "release/rezka-bin-$version-PKGBUILD"
+          cp rendered/.SRCINFO "release/rezka-bin-$version.SRCINFO"
+          cp rendered/*.pkg.tar.zst release/
+          ls -l release
+      - uses: actions/upload-artifact@v4
+        with:
+          name: bin-release
+          path: release/*
+          retention-days: 30
 
   publish:
     name: sign + publish
-    needs: build
+    needs: [build, bin]
     runs-on: ubuntu-latest
     container: archlinux:latest
     env:
@@ -69,6 +161,10 @@ jobs:
         with:
           name: packages
           path: ${{ github.workspace }}/packages
+      - uses: actions/download-artifact@v4
+        with:
+          name: bin-release
+          path: ${{ github.workspace }}/bin-release
       - name: Инструменты
         # git нужен `gh` (даже для работы с релизами).
         run: pacman -Syu --noconfirm --needed gnupg github-cli git
@@ -101,9 +197,12 @@ jobs:
           PACMAN_GPG_KEY_ID: ${{ secrets.PACMAN_GPG_KEY_ID }}
         run: |
           set -euo pipefail
+          mkdir -p "$GITHUB_WORKSPACE/packages-all"
+          cp "$GITHUB_WORKSPACE"/packages/*.pkg.tar.zst "$GITHUB_WORKSPACE/packages-all/"
+          cp "$GITHUB_WORKSPACE"/bin-release/*.pkg.tar.zst "$GITHUB_WORKSPACE/packages-all/"
           sh "$GITHUB_WORKSPACE/packaging/arch/publish-repo.sh" \
-            "$GITHUB_WORKSPACE/packages" "$GITHUB_WORKSPACE/repo" | tee "$GITHUB_WORKSPACE/publish.log"
-      - name: Публикация
+            "$GITHUB_WORKSPACE/packages-all" "$GITHUB_WORKSPACE/repo" | tee "$GITHUB_WORKSPACE/publish.log"
+      - name: Публикация репозитория
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
@@ -118,3 +217,22 @@ jobs:
             gh release delete-asset "$TAG" "$name" --repo "$GITHUB_REPOSITORY" --yes || true
           done
           echo "опубликовано: $(ls -1 repo/*.pkg.tar.zst | wc -l) пакетов"
+      - name: Бинарные артефакты релиза
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          cd "$GITHUB_WORKSPACE"
+          version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n1)
+          tag="v$version"
+          if ! gh release view "$tag" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release create "$tag" --repo "$GITHUB_REPOSITORY" --title "$tag" \
+              --generate-notes --target "$GITHUB_SHA"
+          fi
+          gh release upload "$tag" \
+            "$GITHUB_WORKSPACE"/bin-release/rezka-*-x86_64.tar.gz \
+            "$GITHUB_WORKSPACE"/bin-release/rezka-*-x86_64.tar.gz.sha256 \
+            "$GITHUB_WORKSPACE"/bin-release/rezka-bin-*-PKGBUILD \
+            "$GITHUB_WORKSPACE"/bin-release/rezka-bin-*.SRCINFO \
+            --repo "$GITHUB_REPOSITORY" --clobber
+          echo "бинарные артефакты опубликованы в $tag"
