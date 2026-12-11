@@ -364,6 +364,9 @@ pub(crate) struct App {
     pub(crate) browse_section: Option<BrowseSection>,
     /// Постеры ячеек сетки по URL.
     pub(crate) grid_posters: HashMap<String, GridPoster>,
+    /// Идущие загрузки постеров: URL → задача (нужна, чтобы отменять
+    /// загрузки ячеек, ушедших из видимой области).
+    pub(crate) grid_poster_tasks: HashMap<String, tokio::task::JoinHandle<()>>,
     /// Первая видимая строка сетки.
     pub(crate) grid_row_offset: usize,
     /// Число колонок сетки (обновляется при отрисовке).
@@ -467,6 +470,7 @@ impl App {
             results: Vec::new(),
             browse_section: None,
             grid_posters: HashMap::new(),
+            grid_poster_tasks: HashMap::new(),
             grid_row_offset: 0,
             grid_cols: 1,
             grid_rows: 1,
@@ -905,7 +909,7 @@ impl App {
                     self.results = items;
                     self.selected = 0;
                     self.grid_row_offset = 0;
-                    self.grid_posters.clear();
+                    self.clear_grid_posters();
                     self.grid_ratings.clear();
                 } else {
                     self.results.extend(items);
@@ -926,13 +930,25 @@ impl App {
         }
     }
 
+    /// Сбрасывает постеры сетки и отменяет их загрузки.
+    fn clear_grid_posters(&mut self) {
+        for (_, task) in self.grid_poster_tasks.drain() {
+            task.abort();
+        }
+        self.grid_posters.clear();
+    }
+
     fn apply_grid_poster(&mut self, url: String, result: Result<StatefulProtocol, String>) {
+        self.grid_poster_tasks.remove(&url);
         // Ответ мог прийти после смены раздела — не кэшируем лишнее.
         if !self
             .results
             .iter()
             .any(|item| item["poster_url"].as_str() == Some(url.as_str()))
         {
+            if matches!(self.grid_posters.get(&url), Some(GridPoster::Loading)) {
+                self.grid_posters.remove(&url);
+            }
             return;
         }
         let state = match result {
@@ -940,6 +956,28 @@ impl App {
             Err(_) => GridPoster::Failed,
         };
         self.grid_posters.insert(url, state);
+    }
+
+    /// URL постеров видимых ячеек в порядке приоритета (без дублей).
+    fn visible_poster_urls(&self) -> Vec<String> {
+        let Some(last) = self.results.len().checked_sub(1) else {
+            return Vec::new();
+        };
+        let selected = self.selected.min(last);
+        let mut urls: Vec<String> = Vec::new();
+        for index in poster_priority(&self.grid_visible, selected) {
+            let Some(url) = self
+                .results
+                .get(index)
+                .and_then(|item| item["poster_url"].as_str())
+            else {
+                continue;
+            };
+            if !urls.iter().any(|seen| seen == url) {
+                urls.push(url.to_string());
+            }
+        }
+        urls
     }
 
     fn apply_grid_rating(&mut self, url: String, result: Result<Value, String>) {
@@ -2499,7 +2537,7 @@ fn request_browse(
     app.results.clear();
     app.selected = 0;
     app.grid_row_offset = 0;
-    app.grid_posters.clear();
+    app.clear_grid_posters();
     app.grid_ratings.clear();
     app.grid_visible.clear();
     app.browse_page = 0;
@@ -2614,46 +2652,119 @@ fn request_grid_ratings(app: &mut App, tx: &mpsc::UnboundedSender<Msg>, socket: 
     }
 }
 
-/// Догружает постеры видимых ячеек сетки (не больше 6 одновременно).
-fn request_grid_posters(app: &mut App, tx: &mpsc::UnboundedSender<Msg>, socket: &Path) {
-    if app.screen != Screen::Browse {
-        return;
+/// Сколько постеров сетки грузим одновременно.
+const GRID_POSTER_CONCURRENCY: usize = 6;
+
+/// Порядок загрузки постеров: выбранная ячейка, затем остальные видимые по
+/// возрастанию расстояния до выбранной (соседи по строке — раньше дальних).
+fn poster_priority(visible: &[usize], selected: usize) -> Vec<usize> {
+    let mut ordered = visible.to_vec();
+    ordered.sort_by_cached_key(|index| {
+        (
+            u8::from(*index != selected),
+            index.abs_diff(selected),
+            *index,
+        )
+    });
+    ordered
+}
+
+/// Что делать с загрузками постеров на текущем кадре.
+#[derive(Debug, Default, PartialEq, Eq)]
+struct PosterPlan {
+    /// Загрузки, ушедшие из видимой области: их надо отменить.
+    cancel: Vec<String>,
+    /// Загрузки, которые надо начать, в порядке приоритета.
+    start: Vec<String>,
+}
+
+/// Планирует загрузки постеров.
+///
+/// `visible` — URL видимых ячеек в порядке приоритета, `known` — уже
+/// загруженные/загружающиеся постеры, `in_flight` — идущие загрузки.
+///
+/// Загрузки ячеек вне экрана не рвутся «на всякий случай»: слот освобождается
+/// отменой, только когда он нужен видимой ячейке. Так быстрый скролл не
+/// запускает одну и ту же загрузку заново, а видимое всё равно стартует первым.
+fn plan_grid_posters(
+    visible: &[String],
+    known: &HashMap<String, GridPoster>,
+    in_flight: &[String],
+    limit: usize,
+) -> PosterPlan {
+    let pending: Vec<String> = visible
+        .iter()
+        .filter(|url| !known.contains_key(*url) && !in_flight.contains(*url))
+        .cloned()
+        .collect();
+    if pending.is_empty() {
+        return PosterPlan::default();
     }
+
+    let mut slots = limit.saturating_sub(in_flight.len());
+    let mut stale = in_flight
+        .iter()
+        .filter(|url| !visible.contains(url))
+        .cloned();
+    let mut cancel = Vec::new();
+    while slots < pending.len() {
+        let Some(url) = stale.next() else {
+            break;
+        };
+        cancel.push(url);
+        slots += 1;
+    }
+
+    PosterPlan {
+        cancel,
+        start: pending.into_iter().take(slots).collect(),
+    }
+}
+
+/// Догружает постеры видимых ячеек сетки.
+///
+/// Приоритет: выбранная ячейка → видимые по расстоянию → остальные. Не больше
+/// [`GRID_POSTER_CONCURRENCY`] одновременных загрузок; слот для видимой ячейки
+/// освобождается отменой загрузки, ушедшей из видимой области.
+fn request_grid_posters(app: &mut App, tx: &mpsc::UnboundedSender<Msg>, socket: &Path) {
+    let visible = if app.screen == Screen::Browse && app.picker.is_some() {
+        app.visible_poster_urls()
+    } else {
+        Vec::new()
+    };
+    let in_flight: Vec<String> = app.grid_poster_tasks.keys().cloned().collect();
+    let plan = plan_grid_posters(
+        &visible,
+        &app.grid_posters,
+        &in_flight,
+        GRID_POSTER_CONCURRENCY,
+    );
+
+    for url in plan.cancel {
+        if let Some(task) = app.grid_poster_tasks.remove(&url) {
+            task.abort();
+        }
+        // Прерванную загрузку забываем: вернувшись на экран, ячейка попросит
+        // постер заново.
+        if matches!(app.grid_posters.get(&url), Some(GridPoster::Loading)) {
+            app.grid_posters.remove(&url);
+        }
+    }
+
     let Some(picker) = app.picker.clone() else {
         return;
     };
-    let mut loading = app
-        .grid_posters
-        .values()
-        .filter(|state| matches!(state, GridPoster::Loading))
-        .count();
-    if loading >= 6 {
-        return;
-    }
-    for index in app.grid_visible.clone() {
-        if loading >= 6 {
-            break;
-        }
-        let Some(url) = app
-            .results
-            .get(index)
-            .and_then(|result| result["poster_url"].as_str())
-            .map(str::to_string)
-        else {
-            continue;
-        };
-        if app.grid_posters.contains_key(&url) {
-            continue;
-        }
+    for url in plan.start {
         app.grid_posters.insert(url.clone(), GridPoster::Loading);
-        loading += 1;
         let socket = socket.to_path_buf();
         let tx = tx.clone();
         let picker = picker.clone();
-        tokio::spawn(async move {
-            let result = load_poster(&socket, &url, picker).await;
-            let _ = tx.send(Msg::GridPoster { url, result });
+        let echo = url.clone();
+        let task = tokio::spawn(async move {
+            let result = load_poster(&socket, &echo, picker).await;
+            let _ = tx.send(Msg::GridPoster { url: echo, result });
         });
+        app.grid_poster_tasks.insert(url, task);
     }
 }
 
@@ -3407,5 +3518,125 @@ mod tests {
         app.apply_added(Ok(json!({ "job": { "id": "job-42" } })));
         assert_eq!(app.screen, Screen::Queue);
         assert!(app.status.contains("job-42"));
+    }
+
+    #[test]
+    fn poster_priority_starts_with_selected_then_nearest() {
+        assert_eq!(poster_priority(&[0, 1, 2, 3, 4], 2), vec![2, 1, 3, 0, 4]);
+        assert_eq!(poster_priority(&[6, 7, 8], 8), vec![8, 7, 6]);
+        assert!(poster_priority(&[], 0).is_empty());
+        // Выбранная за пределами видимой области: порядок по расстоянию.
+        assert_eq!(poster_priority(&[10, 11], 0), vec![10, 11]);
+    }
+
+    #[test]
+    fn grid_poster_plan_prioritizes_selected_and_respects_limit() {
+        let visible = vec!["b".to_string(), "a".to_string(), "c".to_string()];
+        let known = HashMap::new();
+        let plan = plan_grid_posters(&visible, &known, &[], 2);
+        assert_eq!(plan.start, vec!["b".to_string(), "a".to_string()]);
+        assert!(plan.cancel.is_empty());
+    }
+
+    #[test]
+    fn grid_poster_plan_skips_loaded_and_in_flight() {
+        let visible = vec!["a".to_string(), "b".to_string(), "c".to_string()];
+        let mut known = HashMap::new();
+        known.insert("a".to_string(), GridPoster::Loading);
+        let in_flight = vec!["b".to_string()];
+        let plan = plan_grid_posters(&visible, &known, &in_flight, 6);
+        // "a" уже в кэше, "b" грузится — остаётся только "c", слоты не тратятся.
+        assert_eq!(plan.start, vec!["c".to_string()]);
+        assert!(plan.cancel.is_empty());
+    }
+
+    #[test]
+    fn grid_poster_plan_cancels_out_of_view_only_to_free_a_slot() {
+        // Шесть загрузок вне экрана заняли все слоты — для двух видимых
+        // отменяем ровно две, остальные докручиваются в кэш.
+        let visible = vec!["x".to_string(), "y".to_string()];
+        let in_flight = ["a", "b", "c", "d", "e", "f"]
+            .iter()
+            .map(|url| url.to_string())
+            .collect::<Vec<_>>();
+        let plan = plan_grid_posters(&visible, &HashMap::new(), &in_flight, 6);
+        assert_eq!(plan.cancel, vec!["a".to_string(), "b".to_string()]);
+        assert_eq!(plan.start, visible);
+    }
+
+    #[test]
+    fn grid_poster_plan_keeps_offscreen_tasks_when_slots_are_free() {
+        let visible = vec!["d".to_string()];
+        let in_flight = vec!["a".to_string(), "b".to_string()];
+        let plan = plan_grid_posters(&visible, &HashMap::new(), &in_flight, 6);
+        assert!(plan.cancel.is_empty(), "лишние слоты есть — не рвём работу");
+        assert_eq!(plan.start, vec!["d".to_string()]);
+    }
+
+    #[test]
+    fn grid_poster_plan_without_pending_does_not_cancel() {
+        // Видимых без постера нет: загрузки вне экрана завершатся и попадут
+        // в кэш — при возврате на экран будут готовы.
+        let visible = vec!["c".to_string()];
+        let in_flight = vec!["a".to_string(), "c".to_string()];
+        let plan = plan_grid_posters(&visible, &HashMap::new(), &in_flight, 6);
+        assert_eq!(plan, PosterPlan::default());
+    }
+
+    #[test]
+    fn grid_poster_plan_respects_limit_without_stale_tasks() {
+        let visible = vec![
+            "a".to_string(),
+            "b".to_string(),
+            "c".to_string(),
+            "d".to_string(),
+        ];
+        let plan = plan_grid_posters(&visible, &HashMap::new(), &[], 2);
+        assert_eq!(plan.start, vec!["a".to_string(), "b".to_string()]);
+        assert!(plan.cancel.is_empty());
+    }
+
+    #[test]
+    fn visible_poster_urls_follow_selection_order() {
+        let mut app = App::new(None);
+        app.results = (0..4)
+            .map(|index| json!({ "url": format!("u{index}"), "poster_url": format!("p{index}") }))
+            .collect();
+        app.grid_visible = vec![0, 1, 2, 3];
+        app.selected = 2;
+        assert_eq!(
+            app.visible_poster_urls(),
+            vec![
+                "p2".to_string(),
+                "p1".to_string(),
+                "p3".to_string(),
+                "p0".to_string()
+            ]
+        );
+    }
+
+    #[test]
+    fn visible_poster_urls_skip_items_without_poster_and_dedup() {
+        let mut app = App::new(None);
+        app.results = vec![
+            json!({ "url": "u0" }),
+            json!({ "url": "u1", "poster_url": "p1" }),
+            json!({ "url": "u2", "poster_url": "p1" }),
+        ];
+        app.grid_visible = vec![0, 1, 2];
+        app.selected = 0;
+        assert_eq!(app.visible_poster_urls(), vec!["p1".to_string()]);
+    }
+
+    #[test]
+    fn clearing_grid_posters_drops_loading_state_and_tasks() {
+        let mut app = App::new(None);
+        app.grid_posters
+            .insert("p0".to_string(), GridPoster::Loading);
+        app.grid_posters
+            .insert("p1".to_string(), GridPoster::Failed);
+        app.clear_grid_posters();
+        assert!(app.grid_posters.is_empty());
+        assert!(app.grid_poster_tasks.is_empty());
     }
 }
