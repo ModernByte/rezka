@@ -78,6 +78,8 @@ fetch_posters = true
 [tui]
 posters = "auto"             # auto | off | ascii
 probe_quality = true         # проверять реальное качество (HEAD + Range)
+rating_concurrency = 6       # одновременных rating-запросов (FR-169)
+rating_cache_ttl_hours = 24  # TTL кэша рейтингов в TUI (FR-170)
 theme = "default"
 tick_ms = 100
 
@@ -99,6 +101,13 @@ format = "plain"             # plain | json
 - `probe_quality` — проверять реальное разрешение выбранного потока
   (FR-006/012/018). `true` стоит одного `HEAD` + 256 КиБ Range-запроса на
   каждый новый выбор в карточке; `false` выключает и запросы, и пометку;
+- `rating_concurrency` — сколько рейтингов сетки грузить одновременно
+  (FR-169). По умолчанию `6`; `rating` дороже постера, поэтому значения выше
+  `8` допустимы, но TUI предупреждает о риске 429/Cloudflare (это не ошибка
+  конфигурации);
+- `rating_cache_ttl_hours` — сколько часов TUI держит успешный рейтинг
+  (включая «рейтинга нет») в TTL/LRU-кэше (FR-170). Сетевые ошибки
+  кэшируются отдельно на фиксированные 10 минут;
 - `theme` — имя темы (пока единственная `default`);
 - `tick_ms` — период тика UI, ≥ 1.
 
@@ -117,6 +126,7 @@ format = "plain"             # plain | json
 
 - `max_concurrent_downloads`, `max_concurrent_episodes_per_series`,
   `max_attempts`, `max_concurrent_resolves`, `per_host_limit` — ≥ 1.
+- `tui.rating_concurrency`, `tui.rating_cache_ttl_hours` — ≥ 1.
 - `root_folder_name` не пустой, если `create_root_folder = true`.
 - Шаблоны `movie_template` / `series_template` / `subtitle_template` не пустые.
 - Шаблоны папок `series_folder_template` / `movie_folder_template` могут быть
@@ -143,6 +153,8 @@ format = "plain"             # plain | json
 - [x] `[tui].posters` управляет отображением постеров (FR-137).
 - [x] `[tui].probe_quality` управляет проверкой реального качества
   (FR-006/012/018).
+- [x] `[tui].rating_concurrency` и `rating_cache_ttl_hours` настраивают очередь
+  и кэш рейтингов (FR-169/170/171); значения ≥ 1, выше 8 — предупреждение.
 
 ## Открытые вопросы
 

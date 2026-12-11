@@ -128,9 +128,9 @@
 | FR-147 | Документация установки/обновления/удаления | [013](../specs/013-distribution.md) | Todo |
 | FR-148 | QA пакета: `namcap`, `pkgctl build`, smoke-install | [013](../specs/013-distribution.md) | Todo |
 | FR-154 | Prefetch следующей страницы поиска/каталога (`has_more`) | [011](../specs/011-tui.md) | Done |
-| FR-169 | Приоритетная очередь рейтингов (выбранная → видимые, лимит 6, отмена ради слота) | [011](../specs/011-tui.md) | Todo |
-| FR-170 | Кэш рейтингов TTL/LRU + отдельные негативные ответы | [011](../specs/011-tui.md) | Todo |
-| FR-171 | Настройки `[tui].rating_concurrency` / `rating_cache_ttl_hours` | [012](../specs/012-config.md) | Todo |
+| FR-169 | Приоритетная очередь рейтингов (выбранная → видимые, лимит 6, отмена ради слота) | [011](../specs/011-tui.md) | Done |
+| FR-170 | Кэш рейтингов TTL/LRU + отдельные негативные ответы | [011](../specs/011-tui.md) | Done |
+| FR-171 | Настройки `[tui].rating_concurrency` / `rating_cache_ttl_hours` | [012](../specs/012-config.md) | Done |
 | FR-162 | Парсинг стран и жанров в результатах поиска | [010](../specs/010-search-and-metadata.md) | Todo |
 | FR-163 | Модель фильтров `FilterAtom`/`FilterExpr` + матчер | [010](../specs/010-search-and-metadata.md) | Todo |
 | FR-164 | Плоские фильтры и chips в TUI | [011](../specs/011-tui.md) | Todo |

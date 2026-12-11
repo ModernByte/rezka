@@ -12,8 +12,8 @@ use serde_json::Value;
 
 use crate::theme;
 use crate::{
-    App, Combo, Focus, GridPoster, GridRating, LayoutMode, PendingRemove, Screen, SidebarItem,
-    TitleBlock, browse_label, subtitle_choice_label,
+    App, Combo, Focus, GridPoster, LayoutMode, PendingRemove, Screen, SidebarItem, TitleBlock,
+    browse_label, subtitle_choice_label,
 };
 
 /// Рисует текущий экран.
@@ -642,10 +642,7 @@ fn draw_browse(frame: &mut Frame<'_>, area: Rect, app: &mut App) {
                 .or_else(|| {
                     item["url"]
                         .as_str()
-                        .and_then(|url| match app.grid_ratings.get(url) {
-                            Some(GridRating::Ready(Some(rating))) => Some(*rating),
-                            _ => None,
-                        })
+                        .and_then(|url| app.grid_ratings.get_by(url).flatten())
                 });
             let poster = url.as_ref().and_then(|url| app.grid_posters.get_mut(url));
             draw_grid_cell(frame, cell, &item, rating, is_selected, poster);
@@ -2415,10 +2412,8 @@ mod tests {
             "poster_url": Value::Null,
             "url": "https://rezka.ag/films/1",
         })];
-        app.grid_ratings.insert(
-            "https://rezka.ag/films/1".into(),
-            crate::GridRating::Ready(Some(8.7)),
-        );
+        app.grid_ratings
+            .insert("https://rezka.ag/films/1".into(), Some(8.7));
         let text = buffer_text(&mut app, 140, 45);
         assert!(text.contains("8.7"), "рейтинг в ячейке");
         assert!(text.contains("2024"), "год в ячейке");

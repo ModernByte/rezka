@@ -265,6 +265,13 @@ pub struct TuiConfig {
     /// Один `probe` стоит `HEAD` + 256 КиБ Range-запроса; при лимитированном
     /// трафике проверку можно выключить.
     pub probe_quality: bool,
+    /// Сколько рейтингов сетки грузить одновременно (FR-169).
+    ///
+    /// `rating` дороже постера (запрос страницы тайтла), поэтому лимит
+    /// сознательно низкий: 6 по умолчанию, выше 8 — предупреждение.
+    pub rating_concurrency: usize,
+    /// Сколько часов держать рейтинг в TTL/LRU-кэше TUI (FR-170).
+    pub rating_cache_ttl_hours: u64,
     /// Тема.
     pub theme: String,
     /// Частота обновления, мс.
@@ -276,6 +283,8 @@ impl Default for TuiConfig {
         Self {
             posters: PosterMode::Auto,
             probe_quality: true,
+            rating_concurrency: 6,
+            rating_cache_ttl_hours: 24,
             theme: "default".into(),
             tick_ms: 100,
         }
@@ -448,6 +457,12 @@ impl Config {
         }
         if self.resolver.per_host_limit == 0 {
             errors.push("resolver.per_host_limit должен быть ≥ 1".into());
+        }
+        if self.tui.rating_concurrency == 0 {
+            errors.push("tui.rating_concurrency должен быть ≥ 1".into());
+        }
+        if self.tui.rating_cache_ttl_hours == 0 {
+            errors.push("tui.rating_cache_ttl_hours должен быть ≥ 1".into());
         }
         if self.naming.create_root_folder && self.naming.root_folder_name.trim().is_empty() {
             errors.push("naming.root_folder_name не может быть пустым".into());
@@ -713,6 +728,22 @@ mod tests {
     #[test]
     fn invalid_values_are_rejected() {
         let err = Config::from_toml("[download]\nmax_attempts = 0\n").unwrap_err();
+        assert!(matches!(err, ConfigError::Invalid(_)));
+    }
+
+    #[test]
+    fn rating_settings_are_parsed_and_validated() {
+        let config =
+            Config::from_toml("[tui]\nrating_concurrency = 8\nrating_cache_ttl_hours = 12\n")
+                .unwrap();
+        assert_eq!(config.tui.rating_concurrency, 8);
+        assert_eq!(config.tui.rating_cache_ttl_hours, 12);
+        assert_eq!(Config::default().tui.rating_concurrency, 6);
+        assert_eq!(Config::default().tui.rating_cache_ttl_hours, 24);
+
+        let err = Config::from_toml("[tui]\nrating_concurrency = 0\n").unwrap_err();
+        assert!(matches!(err, ConfigError::Invalid(_)));
+        let err = Config::from_toml("[tui]\nrating_cache_ttl_hours = 0\n").unwrap_err();
         assert!(matches!(err, ConfigError::Invalid(_)));
     }
 
