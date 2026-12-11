@@ -27,7 +27,7 @@ use ratatui::backend::CrosstermBackend;
 use ratatui::layout::Rect;
 use ratatui_image::picker::{Picker, ProtocolType};
 use ratatui_image::protocol::StatefulProtocol;
-use rezka_core::BrowseSection;
+use rezka_core::{BrowseSection, TtlCache};
 use rezka_ipc::{Client, Request};
 use serde_json::{Value, json};
 use tokio::sync::mpsc;
@@ -61,6 +61,10 @@ pub struct TuiOptions {
     pub posters: PosterMode,
     /// Проверять реальное качество выбранного потока (`[tui].probe_quality`).
     pub probe_quality: bool,
+    /// Сколько рейтингов сетки грузить одновременно (`[tui].rating_concurrency`).
+    pub rating_concurrency: usize,
+    /// TTL кэша рейтингов в часах (`[tui].rating_cache_ttl_hours`).
+    pub rating_cache_ttl_hours: u64,
 }
 
 impl TuiOptions {
@@ -70,6 +74,8 @@ impl TuiOptions {
             socket,
             posters: PosterMode::Auto,
             probe_quality: true,
+            rating_concurrency: 6,
+            rating_cache_ttl_hours: 24,
         }
     }
 }
@@ -315,15 +321,12 @@ pub(crate) enum GridPoster {
     Failed,
 }
 
-/// Рейтинг ячейки сетки (лениво подгружается из карточки).
-pub(crate) enum GridRating {
-    /// Загружается.
-    Loading,
-    /// Готов (может быть `None`, если рейтинга нет).
-    Ready(Option<f32>),
-    /// Не удалось получить.
-    Failed,
-}
+/// Рейтинг ячейки сетки: значение или `None`, если рейтинга нет.
+///
+/// Успешные ответы (включая «рейтинга нет») кэшируются на
+/// `[tui].rating_cache_ttl_hours`; ошибки сети — отдельно и недолго, чтобы один
+/// сбой не прятал рейтинг на весь TTL (FR-170).
+pub(crate) type GridRating = Option<f32>;
 
 /// Заблаговременно загруженная страница поиска или раздела (FR-154).
 struct PrefetchedPage {
@@ -459,8 +462,14 @@ pub(crate) struct App {
     pub(crate) browse_has_more: bool,
     /// Идёт запрос следующей страницы раздела.
     pub(crate) browse_inflight: bool,
-    /// Рейтинги ячеек сетки по URL.
-    pub(crate) grid_ratings: HashMap<String, GridRating>,
+    /// Рейтинги ячеек сетки по URL: TTL/LRU-кэш (FR-170).
+    pub(crate) grid_ratings: TtlCache<String, GridRating>,
+    /// Неудачные запросы рейтинга: короткий TTL, чтобы повторять позже.
+    pub(crate) grid_rating_failures: TtlCache<String, ()>,
+    /// Идущие загрузки рейтингов: URL → задача (отмена ради слота видимой).
+    pub(crate) grid_rating_tasks: HashMap<String, tokio::task::JoinHandle<()>>,
+    /// Сколько рейтингов грузить одновременно (`[tui].rating_concurrency`).
+    pub(crate) rating_concurrency: usize,
     /// Заранее загруженная следующая страница поиска.
     pub(crate) search_prefetch: Option<PrefetchedPage>,
     /// Заранее загруженная следующая страница раздела каталога.
@@ -563,7 +572,16 @@ impl App {
             browse_page: 0,
             browse_has_more: false,
             browse_inflight: false,
-            grid_ratings: HashMap::new(),
+            grid_ratings: TtlCache::new(
+                GRID_RATING_CACHE_CAPACITY,
+                Duration::from_secs(GRID_RATING_CACHE_TTL_HOURS * 3600),
+            ),
+            grid_rating_failures: TtlCache::new(
+                GRID_RATING_CACHE_CAPACITY,
+                GRID_RATING_FAILURE_TTL,
+            ),
+            grid_rating_tasks: HashMap::new(),
+            rating_concurrency: GRID_RATING_CONCURRENCY,
             search_prefetch: None,
             browse_prefetch: None,
             prefetch_task: None,
@@ -1003,7 +1021,6 @@ impl App {
                     self.selected = 0;
                     self.grid_row_offset = 0;
                     self.clear_grid_posters();
-                    self.grid_ratings.clear();
                 } else {
                     self.results.extend(items);
                 }
@@ -1065,7 +1082,7 @@ impl App {
         };
         let selected = self.selected.min(last);
         let mut urls: Vec<String> = Vec::new();
-        for index in poster_priority(&self.grid_visible, selected) {
+        for index in cell_priority(&self.grid_visible, selected) {
             let Some(url) = self
                 .results
                 .get(index)
@@ -1080,24 +1097,49 @@ impl App {
         urls
     }
 
-    fn apply_grid_rating(&mut self, url: String, result: Result<Value, String>) {
-        if !self
-            .results
-            .iter()
-            .any(|item| item["url"].as_str() == Some(url.as_str()))
-        {
-            return;
+    /// URL тайтлов видимых ячеек в порядке приоритета (без дублей).
+    ///
+    /// Строки, у которых рейтинг уже пришёл в самой выдаче, не запрашиваем.
+    fn visible_rating_urls(&self) -> Vec<String> {
+        let Some(last) = self.results.len().checked_sub(1) else {
+            return Vec::new();
+        };
+        let selected = self.selected.min(last);
+        let mut urls: Vec<String> = Vec::new();
+        for index in cell_priority(&self.grid_visible, selected) {
+            let Some(item) = self.results.get(index) else {
+                continue;
+            };
+            if item["rating"].as_f64().is_some() {
+                continue;
+            }
+            let Some(url) = item["url"].as_str() else {
+                continue;
+            };
+            if !urls.iter().any(|seen| seen == url) {
+                urls.push(url.to_string());
+            }
         }
-        let state = match result {
-            Ok(value) => GridRating::Ready(
-                value["rating"]
+        urls
+    }
+
+    fn apply_grid_rating(&mut self, url: String, result: Result<Value, String>) {
+        self.grid_rating_tasks.remove(&url);
+        match result {
+            Ok(value) => {
+                let rating = value["rating"]
                     .as_f64()
                     .map(|rating| rating as f32)
-                    .or_else(|| value["imdb_rating"].as_f64().map(|rating| rating as f32)),
-            ),
-            Err(_) => GridRating::Failed,
-        };
-        self.grid_ratings.insert(url, state);
+                    .or_else(|| value["imdb_rating"].as_f64().map(|rating| rating as f32));
+                // Успех (в том числе «рейтинга нет») кэшируем по URL независимо
+                // от текущего экрана: при возврате к разделу запрос не нужен.
+                self.grid_ratings.insert(url, rating);
+            }
+            Err(_) => {
+                // Ошибку помним недолго и отдельно: повтор — после TTL.
+                self.grid_rating_failures.insert(url, ());
+            }
+        }
     }
 
     /// Отменяет фоновую загрузку страницы, если она идёт.
@@ -1357,6 +1399,17 @@ pub async fn run(options: TuiOptions) -> Result<(), TuiError> {
 
     let mut app = App::new(picker);
     app.probe_enabled = options.probe_quality;
+    app.rating_concurrency = options.rating_concurrency.max(1);
+    app.grid_ratings = TtlCache::new(
+        GRID_RATING_CACHE_CAPACITY,
+        Duration::from_secs(options.rating_cache_ttl_hours.max(1) * 3600),
+    );
+    if app.rating_concurrency > 8 {
+        app.status = format!(
+            "tui.rating_concurrency={} > 8: выше риск 429/Cloudflare",
+            app.rating_concurrency
+        );
+    }
     let mut jobs_inflight = false;
     let mut detail_inflight = false;
     // Подписка ускоряет обновление очереди; опрос — резервный путь, если
@@ -2768,7 +2821,6 @@ fn request_browse(
     app.selected = 0;
     app.grid_row_offset = 0;
     app.clear_grid_posters();
-    app.grid_ratings.clear();
     app.grid_visible.clear();
     app.browse_page = 0;
     app.browse_has_more = false;
@@ -2924,57 +2976,70 @@ fn spawn_prefetch(
     app.prefetch_key = Some(id);
 }
 
-/// Догружает рейтинги видимых ячеек сетки (не больше 3 одновременно).
+/// Догружает рейтинги видимых ячеек сетки.
+///
+/// Приоритет как у постеров (ADR-0025): выбранная ячейка → видимые по
+/// расстоянию до неё. Не больше [`App::rating_concurrency`] одновременных
+/// загрузок; слот для видимой ячейки освобождается отменой задачи, ушедшей из
+/// видимой области, и только ради этого. Успешные ответы и «рейтинга нет»
+/// кэшируются надолго, ошибки — коротко и отдельно (FR-170).
 fn request_grid_ratings(app: &mut App, tx: &mpsc::UnboundedSender<Msg>, socket: &Path) {
     if app.screen != Screen::Browse {
         return;
     }
-    let mut loading = app
-        .grid_ratings
-        .values()
-        .filter(|state| matches!(state, GridRating::Loading))
-        .count();
-    if loading >= 3 {
+    let visible = app.visible_rating_urls();
+    if visible.is_empty() {
         return;
     }
-    for index in app.grid_visible.clone() {
-        if loading >= 3 {
-            break;
+    let in_flight: Vec<String> = app.grid_rating_tasks.keys().cloned().collect();
+    // Свежий кэш (успех или недавняя ошибка) повторный запрос не делает.
+    let pending: Vec<String> = visible
+        .iter()
+        .filter(|url| {
+            !in_flight.contains(*url)
+                && app.grid_ratings.get(*url).is_none()
+                && app.grid_rating_failures.get(*url).is_none()
+        })
+        .cloned()
+        .collect();
+    let plan = plan_queue(&visible, pending, &in_flight, app.rating_concurrency);
+
+    for url in plan.cancel {
+        if let Some(task) = app.grid_rating_tasks.remove(&url) {
+            task.abort();
         }
-        let Some(item) = app.results.get(index) else {
-            continue;
-        };
-        if item["rating"].as_f64().is_some() {
-            continue;
-        }
-        let Some(url) = item["url"].as_str().map(str::to_string) else {
-            continue;
-        };
-        if app.grid_ratings.contains_key(&url) {
-            continue;
-        }
-        app.grid_ratings.insert(url.clone(), GridRating::Loading);
-        loading += 1;
+    }
+
+    for url in plan.start {
         let echo = url.clone();
-        spawn_call(
-            socket,
-            "rating",
-            json!({ "url": url }),
-            tx.clone(),
-            move |result| Msg::GridRating {
-                url: echo.clone(),
-                result,
-            },
-        );
+        let socket = socket.to_path_buf();
+        let tx = tx.clone();
+        let task = tokio::spawn(async move {
+            let result = call_once(&socket, "rating", json!({ "url": echo })).await;
+            let _ = tx.send(Msg::GridRating { url: echo, result });
+        });
+        app.grid_rating_tasks.insert(url, task);
     }
 }
 
 /// Сколько постеров сетки грузим одновременно.
 const GRID_POSTER_CONCURRENCY: usize = 6;
 
-/// Порядок загрузки постеров: выбранная ячейка, затем остальные видимые по
+/// Сколько рейтингов сетки грузим одновременно по умолчанию.
+const GRID_RATING_CONCURRENCY: usize = 6;
+
+/// Ёмкость кэша рейтингов (значения и ошибки) — ограничивает память.
+const GRID_RATING_CACHE_CAPACITY: usize = 512;
+
+/// TTL рейтинга по умолчанию, часы (переопределяется в `[tui]`).
+const GRID_RATING_CACHE_TTL_HOURS: u64 = 24;
+
+/// Короткий TTL неудачного запроса рейтинга.
+const GRID_RATING_FAILURE_TTL: Duration = Duration::from_secs(10 * 60);
+
+/// Порядок фоновых загрузок ячеек: выбранная ячейка, затем остальные видимые по
 /// возрастанию расстояния до выбранной (соседи по строке — раньше дальних).
-fn poster_priority(visible: &[usize], selected: usize) -> Vec<usize> {
+fn cell_priority(visible: &[usize], selected: usize) -> Vec<usize> {
     let mut ordered = visible.to_vec();
     ordered.sort_by_cached_key(|index| {
         (
@@ -2986,36 +3051,32 @@ fn poster_priority(visible: &[usize], selected: usize) -> Vec<usize> {
     ordered
 }
 
-/// Что делать с загрузками постеров на текущем кадре.
+/// Что делать с очередью фоновых загрузок (постеры/рейтинги) на кадре.
 #[derive(Debug, Default, PartialEq, Eq)]
-struct PosterPlan {
+struct QueuePlan {
     /// Загрузки, ушедшие из видимой области: их надо отменить.
     cancel: Vec<String>,
     /// Загрузки, которые надо начать, в порядке приоритета.
     start: Vec<String>,
 }
 
-/// Планирует загрузки постеров.
+/// Планирует очередь фоновых загрузок.
 ///
-/// `visible` — URL видимых ячеек в порядке приоритета, `known` — уже
-/// загруженные/загружающиеся постеры, `in_flight` — идущие загрузки.
+/// `visible` — URL видимых ячеек в порядке приоритета, `pending` — видимые,
+/// которых ещё нет в кэше и которые не грузятся, `in_flight` — идущие
+/// загрузки. `pending` уже отсортирован по приоритету.
 ///
 /// Загрузки ячеек вне экрана не рвутся «на всякий случай»: слот освобождается
 /// отменой, только когда он нужен видимой ячейке. Так быстрый скролл не
 /// запускает одну и ту же загрузку заново, а видимое всё равно стартует первым.
-fn plan_grid_posters(
+fn plan_queue(
     visible: &[String],
-    known: &HashMap<String, GridPoster>,
+    pending: Vec<String>,
     in_flight: &[String],
     limit: usize,
-) -> PosterPlan {
-    let pending: Vec<String> = visible
-        .iter()
-        .filter(|url| !known.contains_key(*url) && !in_flight.contains(*url))
-        .cloned()
-        .collect();
+) -> QueuePlan {
     if pending.is_empty() {
-        return PosterPlan::default();
+        return QueuePlan::default();
     }
 
     let mut slots = limit.saturating_sub(in_flight.len());
@@ -3032,10 +3093,25 @@ fn plan_grid_posters(
         slots += 1;
     }
 
-    PosterPlan {
+    QueuePlan {
         cancel,
         start: pending.into_iter().take(slots).collect(),
     }
+}
+
+/// Планирует загрузки постеров (обёртка над [`plan_queue`]).
+fn plan_grid_posters(
+    visible: &[String],
+    known: &HashMap<String, GridPoster>,
+    in_flight: &[String],
+    limit: usize,
+) -> QueuePlan {
+    let pending: Vec<String> = visible
+        .iter()
+        .filter(|url| !known.contains_key(*url) && !in_flight.contains(*url))
+        .cloned()
+        .collect();
+    plan_queue(visible, pending, in_flight, limit)
 }
 
 /// Догружает постеры видимых ячеек сетки.
@@ -3838,12 +3914,12 @@ mod tests {
     }
 
     #[test]
-    fn poster_priority_starts_with_selected_then_nearest() {
-        assert_eq!(poster_priority(&[0, 1, 2, 3, 4], 2), vec![2, 1, 3, 0, 4]);
-        assert_eq!(poster_priority(&[6, 7, 8], 8), vec![8, 7, 6]);
-        assert!(poster_priority(&[], 0).is_empty());
+    fn cell_priority_starts_with_selected_then_nearest() {
+        assert_eq!(cell_priority(&[0, 1, 2, 3, 4], 2), vec![2, 1, 3, 0, 4]);
+        assert_eq!(cell_priority(&[6, 7, 8], 8), vec![8, 7, 6]);
+        assert!(cell_priority(&[], 0).is_empty());
         // Выбранная за пределами видимой области: порядок по расстоянию.
-        assert_eq!(poster_priority(&[10, 11], 0), vec![10, 11]);
+        assert_eq!(cell_priority(&[10, 11], 0), vec![10, 11]);
     }
 
     #[test]
@@ -3897,7 +3973,7 @@ mod tests {
         let visible = vec!["c".to_string()];
         let in_flight = vec!["a".to_string(), "c".to_string()];
         let plan = plan_grid_posters(&visible, &HashMap::new(), &in_flight, 6);
-        assert_eq!(plan, PosterPlan::default());
+        assert_eq!(plan, QueuePlan::default());
     }
 
     #[test]
@@ -3955,6 +4031,97 @@ mod tests {
         app.clear_grid_posters();
         assert!(app.grid_posters.is_empty());
         assert!(app.grid_poster_tasks.is_empty());
+    }
+
+    #[test]
+    fn visible_rating_urls_follow_selection_and_skip_inline_rating() {
+        let mut app = App::new(None);
+        app.results = (0..4)
+            .map(|index| {
+                json!({
+                    "url": format!("u{index}"),
+                    // У ячейки 1 рейтинг уже пришёл в выдаче — не запрашиваем.
+                    "rating": if index == 1 { json!(8.1) } else { Value::Null },
+                })
+            })
+            .collect();
+        app.grid_visible = vec![0, 1, 2, 3];
+        app.selected = 2;
+        assert_eq!(
+            app.visible_rating_urls(),
+            vec!["u2".to_string(), "u3".to_string(), "u0".to_string()]
+        );
+    }
+
+    #[test]
+    fn rating_plan_cancels_out_of_view_only_to_free_a_slot() {
+        let visible = vec!["x".to_string(), "y".to_string()];
+        let in_flight = ["a", "b", "c", "d", "e", "f"]
+            .iter()
+            .map(|url| url.to_string())
+            .collect::<Vec<_>>();
+        let plan = plan_queue(&visible, visible.clone(), &in_flight, 6);
+        assert_eq!(plan.cancel, vec!["a".to_string(), "b".to_string()]);
+        assert_eq!(plan.start, visible);
+    }
+
+    #[test]
+    fn rating_plan_keeps_offscreen_tasks_when_slots_are_free() {
+        let visible = vec!["d".to_string()];
+        let in_flight = vec!["a".to_string(), "b".to_string()];
+        let plan = plan_queue(&visible, visible.clone(), &in_flight, 6);
+        assert!(plan.cancel.is_empty(), "лишние слоты есть — не рвём работу");
+        assert_eq!(plan.start, visible);
+    }
+
+    #[test]
+    fn rating_cache_splits_values_no_rating_and_failures() {
+        let mut app = App::new(None);
+        app.apply_grid_rating("u1".into(), Ok(json!({ "rating": 7.8 })));
+        app.apply_grid_rating("u2".into(), Ok(json!({ "rating": null })));
+        app.apply_grid_rating("u3".into(), Err("network".into()));
+
+        // Значение и «рейтинга нет» живут в основном кэше.
+        assert_eq!(app.grid_ratings.get_by("u1"), Some(Some(7.8)));
+        assert_eq!(app.grid_ratings.get_by("u2"), Some(None));
+        // Ошибка — отдельно, чтобы короткий TTL не прятал рейтинг надолго.
+        assert_eq!(app.grid_ratings.get_by("u3"), None);
+        assert_eq!(app.grid_rating_failures.get_by("u3"), Some(()));
+        // Ответ снимает задачу из in-flight.
+        assert!(app.grid_rating_tasks.is_empty());
+    }
+
+    #[test]
+    fn rating_cache_survives_section_change() {
+        let mut app = App::new(None);
+        app.grid_ratings.insert("u".into(), Some(8.0));
+        app.apply_browse(
+            BrowseSection::Films,
+            0,
+            Ok(json!({ "results": [], "has_more": false })),
+        );
+        assert_eq!(
+            app.grid_ratings.get_by("u"),
+            Some(Some(8.0)),
+            "переключение раздела не сбрасывает кэш рейтингов"
+        );
+    }
+
+    #[test]
+    fn rating_cache_respects_ttl() {
+        let now = Instant::now();
+        let mut app = App::new(None);
+        app.grid_ratings.insert_at("u".into(), Some(8.0), now);
+        assert_eq!(
+            app.grid_ratings
+                .get_by_at("u", now + Duration::from_secs(60)),
+            Some(Some(8.0))
+        );
+        assert_eq!(
+            app.grid_ratings
+                .get_by_at("u", now + Duration::from_secs(24 * 3600 + 1)),
+            None
+        );
     }
 
     #[test]

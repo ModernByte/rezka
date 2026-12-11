@@ -30,6 +30,8 @@ async fn main() -> ExitCode {
                 socket: socket.clone(),
                 posters: poster_mode(config.tui.posters),
                 probe_quality: config.tui.probe_quality,
+                rating_concurrency: config.tui.rating_concurrency,
+                rating_cache_ttl_hours: config.tui.rating_cache_ttl_hours,
             };
             match rezka_tui::run(options).await {
                 Ok(()) => ExitCode::from(exit_code::OK),

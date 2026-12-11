@@ -7,6 +7,7 @@
 //!
 //! Время передаётся явно (`*_at`) — это делает кэш детерминированным в тестах.
 
+use std::borrow::Borrow;
 use std::collections::HashMap;
 use std::hash::Hash;
 use std::time::{Duration, Instant};
@@ -79,6 +80,25 @@ where
 
     /// Читает значение на заданный момент времени.
     pub fn get_at(&mut self, key: &K, now: Instant) -> Option<V> {
+        self.get_by_at(key, now)
+    }
+
+    /// Читает значение по «заимствованному» ключу (например, `&str` для
+    /// `String`), не создавая аллокацию на каждый вызов.
+    pub fn get_by<Q>(&mut self, key: &Q) -> Option<V>
+    where
+        K: Borrow<Q>,
+        Q: Hash + Eq + ?Sized,
+    {
+        self.get_by_at(key, Instant::now())
+    }
+
+    /// Читает значение по «заимствованному» ключу на заданный момент времени.
+    pub fn get_by_at<Q>(&mut self, key: &Q, now: Instant) -> Option<V>
+    where
+        K: Borrow<Q>,
+        Q: Hash + Eq + ?Sized,
+    {
         let expired = self.map.get(key).map(|entry| entry.expires_at <= now)?;
         if expired {
             self.map.remove(key);
@@ -148,6 +168,17 @@ mod tests {
         assert_eq!(cache.get(&"a"), Some(1));
         assert_eq!(cache.get(&"missing"), None);
         assert_eq!(cache.len(), 1);
+    }
+
+    #[test]
+    fn get_by_borrowed_key() {
+        let now = Instant::now();
+        let mut cache = TtlCache::new(4, Duration::from_secs(10));
+        cache.insert_at("a".to_string(), 1, now);
+        // `&str` заимствуется у `String` — без аллокации ключа.
+        assert_eq!(cache.get_by("a"), Some(1));
+        assert_eq!(cache.get_by("missing"), None);
+        assert_eq!(cache.get_by_at("a", now + Duration::from_secs(11)), None);
     }
 
     #[test]
