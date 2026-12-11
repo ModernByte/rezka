@@ -74,6 +74,8 @@
 - [x] Управление (pause/resume/cancel/retry/priority) — FR-134
 - [x] Push-события `subscribe` + прогресс в реальном времени в TUI — FR-101
 - [x] Поток «поиск → resolve → add» — FR-123
+- [x] Очередь постеров в сетке: выбранная → видимые, отмена ради слота —
+  FR-153 ([ADR-0025](../adr/0025-poster-priority-queue.md))
 - [x] Горячие клавиши + справка (`?`) — FR-138
 
 **Exit criteria (готовность MVP):**

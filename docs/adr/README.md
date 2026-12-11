@@ -51,3 +51,4 @@
 | [0022](0022-progressive-mp4-over-hls.md) | Прогрессивный MP4 вместо HLS, когда сайт даёт оба | accepted |
 | [0023](0023-monotonic-job-progress.md) | Монотонный прогресс задачи по файлам | accepted |
 | [0024](0024-remove-downloads-with-files.md) | Удаление загрузок вместе с файлами | accepted |
+| [0025](0025-poster-priority-queue.md) | Приоритетная загрузка постеров сетки | accepted |
