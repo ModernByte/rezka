@@ -4,9 +4,9 @@
 > Детали — в [roadmap](docs/plans/roadmap.md) и [backlog](docs/plans/backlog.md).
 
 - **Текущая фаза:** Phase 1 — Resolve + Download MVP (ядро)
-- **Текущая версия:** `0.42.2`
+- **Текущая версия:** `0.42.3`
 - **Последний PR:** #70 — doctor: канонизация путей и usrmerge (0.42.2)
-- **Обновлено:** 2026-12-10
+- **Обновлено:** 2026-12-11
 
 ---
 
@@ -139,6 +139,11 @@
 
 - [x] **#70** `doctor`: канонизация `/bin`, `/sbin`, `/usr/sbin` (usrmerge)
   без ложных предупреждений о нескольких бинарниках — 420 тестов.
+
+- [x] **#71** Установка: объяснено, почему `rezka --version` отстаёт от
+  `pacman -Q rezka` — копия в `~/.local/bin`/`~/.cargo/bin` идёт в `PATH`
+  раньше `/usr/bin`; подсказка в `rezka.install`, README,
+  `packaging/arch/README.md`, SPEC 008. README: MSRV 1.89.
 
 ## Следующее (ближайшие PR)
 
