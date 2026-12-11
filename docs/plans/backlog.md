@@ -128,6 +128,9 @@
 | FR-147 | Документация установки/обновления/удаления | [013](../specs/013-distribution.md) | Todo |
 | FR-148 | QA пакета: `namcap`, `pkgctl build`, smoke-install | [013](../specs/013-distribution.md) | Todo |
 | FR-154 | Prefetch следующей страницы поиска/каталога (`has_more`) | [011](../specs/011-tui.md) | Done |
+| FR-169 | Приоритетная очередь рейтингов (выбранная → видимые, лимит 6, отмена ради слота) | [011](../specs/011-tui.md) | Todo |
+| FR-170 | Кэш рейтингов TTL/LRU + отдельные негативные ответы | [011](../specs/011-tui.md) | Todo |
+| FR-171 | Настройки `[tui].rating_concurrency` / `rating_cache_ttl_hours` | [012](../specs/012-config.md) | Todo |
 | FR-162 | Парсинг стран и жанров в результатах поиска | [010](../specs/010-search-and-metadata.md) | Todo |
 | FR-163 | Модель фильтров `FilterAtom`/`FilterExpr` + матчер | [010](../specs/010-search-and-metadata.md) | Todo |
 | FR-164 | Плоские фильтры и chips в TUI | [011](../specs/011-tui.md) | Todo |
@@ -155,6 +158,9 @@
 | FR-112 | Disk space guard | [005](../specs/005-download-engine.md) | Todo |
 | FR-113 | Пресеты настроек | [011](../specs/011-tui.md) | Todo |
 | FR-114 | Экспорт/импорт очереди и истории | [002](../specs/002-state-store-and-recovery.md) | Todo |
+| FR-172 | Персистентный кэш рейтингов между запусками | [011](../specs/011-tui.md) | Todo |
+| FR-173 | `rating_batch` в IPC (пачка URL за одним запросом) | [003](../specs/003-ipc-protocol.md) | Todo |
+| FR-174 | Prefetch рейтингов следующей страницы под флагом | [011](../specs/011-tui.md) | Todo |
 | FR-155 | Раздельные кэши + метрики hit/miss в `doctor` | [010](../specs/010-search-and-metadata.md) | Todo |
 | FR-156 | Prefetch соседних карточек результатов | [011](../specs/011-tui.md) | Todo |
 | FR-157 | Prefetch разделов каталога | [011](../specs/011-tui.md) | Todo |
