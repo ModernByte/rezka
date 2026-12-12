@@ -4,8 +4,8 @@
 > Детали — в [roadmap](docs/plans/roadmap.md) и [backlog](docs/plans/backlog.md).
 
 - **Текущая фаза:** Phase 3 — паритет (субтитры, умные defaults)
-- **Текущая версия:** `0.59.0`
-- **Последний PR:** #95 — Обслуживание: `cache clear` и `factory-reset` (0.59.0)
+- **Текущая версия:** `0.59.1`
+- **Последний PR:** #96 — Property-based тесты (proptest) (0.59.1)
 - **Обновлено:** 2026-12-13
 
 ---
@@ -272,6 +272,10 @@
   `ratings.db`, `catalog.db`; требует остановленного демона) и
   `rezka factory-reset [--yes]` (данные, конфиг, кэш, сокет; подтверждение);
   `config reset` отмечен выполненным — SPEC 008 — **517 тестов**.
+
+- [x] **#96** Property-based тесты (P1-аудит): `proptest` для разбора серий,
+  порядка границ диапазона, `sanitize_segment` и `extension_for` —
+  `crates/rezka-core/tests/properties.rs` — **523 теста**.
 
 ## Следующее (ближайшие PR)
 

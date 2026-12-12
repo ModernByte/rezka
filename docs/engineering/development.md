@@ -81,6 +81,8 @@ rezka --socket /tmp/test.sock --data-dir /tmp/rezka-data daemon
 - Тесты загрузчика на локальном HTTP-сервере (Range/If-Range, retry, диск,
   лимит параллелизма).
 - Contract-тесты IPC.
+- Property-based тесты (`proptest`) для разбора серий, границ диапазонов и
+  санитизации имён (`crates/rezka-core/tests/properties.rs`).
 - Ручной `rezka doctor`.
 
 ## CI
