@@ -28,8 +28,8 @@ pub use artifact::{ArtifactError, ArtifactKind, FileArtifact};
 pub use cache::TtlCache;
 pub use clock::{now, rfc3339, unix_millis};
 pub use config::{
-    Config, ConfigError, DownloadConfig, LogFormat, NamingConfig, PosterMode, SearchConfig,
-    StreamProtocol, TuiConfig,
+    Autostart, Config, ConfigError, DaemonConfig, DownloadConfig, LogFormat, NamingConfig,
+    NotifyConfig, PosterMode, SearchConfig, StreamProtocol, TuiConfig,
 };
 pub use event::DomainEvent;
 pub use failure::{

@@ -283,6 +283,18 @@
 
 ---
 
+## 16. Жизненный цикл демона и уведомления
+
+| ID | Фича | Тип | Приоритет | Спека |
+|----|------|-----|-----------|-------|
+| FR-189 | Автозапуск демона при обращении CLI/TUI (`systemd --user` или `setsid`) | Обязательно | P1 | [015](../specs/015-daemon-lifecycle-and-notifications.md) |
+| FR-190 | Вопрос про автозагрузку при первом запуске → `[daemon].autostart` | Обязательно | P1 | [015](../specs/015-daemon-lifecycle-and-notifications.md) |
+| FR-191 | Загрузки продолжаются после закрытия терминала/TUI | Обязательно | P1 | [015](../specs/015-daemon-lifecycle-and-notifications.md) |
+| FR-192 | Системное уведомление по завершении задачи (успех/ошибка) | Обязательно | P1 | [015](../specs/015-daemon-lifecycle-and-notifications.md) |
+| FR-193 | Без TTY — без вопроса; `[daemon].auto_start` отключает автоподъём | Улучшение | P2 | [015](../specs/015-daemon-lifecycle-and-notifications.md) |
+
+---
+
 ## Критерий готовности MVP
 
 MVP = **Phase 0 + 1 + 2** ([roadmap](../plans/roadmap.md)):

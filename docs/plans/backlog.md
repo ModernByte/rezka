@@ -95,6 +95,16 @@
 | FR-132 | Экран очереди с прогрессом | [011](../specs/011-tui.md) | Done |
 | FR-015 | Предпросмотр постера в форме | [011](../specs/011-tui.md) | Todo |
 
+### Phase 2.7 — запуск и уведомления
+
+| ID | Требование | Спека | Статус |
+|----|------------|-------|--------|
+| FR-189 | Автозапуск демона при обращении CLI/TUI (`systemd --user`/`setsid`) | [015](../specs/015-daemon-lifecycle-and-notifications.md) | Done |
+| FR-190 | Вопрос про автозагрузку при первом запуске → `[daemon].autostart` | [015](../specs/015-daemon-lifecycle-and-notifications.md) | Done |
+| FR-191 | Загрузки продолжаются после закрытия терминала/TUI | [015](../specs/015-daemon-lifecycle-and-notifications.md) | Done |
+| FR-192 | Системное уведомление по завершении задачи (успех/ошибка) | [015](../specs/015-daemon-lifecycle-and-notifications.md) | Done |
+| FR-193 | Без TTY — без вопроса; `[daemon].auto_start` отключает автоподъём | [015](../specs/015-daemon-lifecycle-and-notifications.md) | Done |
+
 ## P2 — Паритет и дистрибуция (Фазы 2.5–3)
 
 | ID | Требование | Спека | Статус |

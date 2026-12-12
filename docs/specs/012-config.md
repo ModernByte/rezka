@@ -90,6 +90,13 @@ snapshot_max_events = 100000
 [logging]
 level = "info"
 format = "plain"             # plain | json
+
+[daemon]
+auto_start = true            # поднимать демон при обращении CLI/TUI
+autostart = "ask"            # ask | enabled | disabled
+
+[notify]
+enabled = true               # системные уведомления о завершении задач
 ```
 
 ## Секция `[tui]`
@@ -132,6 +139,16 @@ format = "plain"             # plain | json
 - Шаблоны папок `series_folder_template` / `movie_folder_template` могут быть
   пустыми (пустой — папка не создаётся); `replace_spaces` к папкам не
   применяется.
+
+## Секция `[daemon]` и `[notify]`
+
+- `[daemon].auto_start` (по умолчанию `true`) — поднимать демон автоматически
+  при обращении CLI/TUI (SPEC 015, ADR-0030).
+- `[daemon].autostart` (`ask`/`enabled`/`disabled`, по умолчанию `ask`) —
+  автозагрузка через `systemd --user`. `ask` превращается в `enabled`/
+  `disabled` после ответа на вопрос первого запуска.
+- `[notify].enabled` (по умолчанию `true`) — desktop-уведомления из демона о
+  завершении задачи (успех/ошибка).
 
 ## CLI `config`
 

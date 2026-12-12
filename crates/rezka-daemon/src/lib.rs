@@ -9,6 +9,7 @@
 mod download;
 mod events;
 mod handler;
+mod notify;
 mod posters;
 
 use std::path::{Path, PathBuf};
@@ -132,6 +133,9 @@ pub async fn run(options: DaemonOptions) -> Result<(), DaemonError> {
     let notify = Arc::new(Notify::new());
     let control = JobControl::new();
     let events = EventBus::new();
+    if config.notify.enabled {
+        spawn_notifications(&events, store.clone());
+    }
     let handler = Arc::new(
         DaemonHandler::with_control(
             store.clone(),
@@ -199,6 +203,44 @@ pub async fn run(options: DaemonOptions) -> Result<(), DaemonError> {
     server_result?;
     tracing::info!("демон остановлен");
     Ok(())
+}
+
+/// Подписывается на события демона и шлёт desktop-уведомления о завершении
+/// задач (FR-192). Работает независимо от CLI/TUI, поэтому уведомление
+/// приходит, даже если терминал уже закрыт.
+fn spawn_notifications(events: &EventBus, store: Arc<Mutex<Store>>) {
+    let mut rx = events.sender().subscribe();
+    tokio::spawn(async move {
+        loop {
+            let event = match rx.recv().await {
+                Ok(event) => event,
+                Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
+                Err(_) => break,
+            };
+            if event.event != "job.status" {
+                continue;
+            }
+            let terminal = matches!(
+                event.data.get("to").and_then(|value| value.as_str()),
+                Some("completed") | Some("failed")
+            );
+            if !terminal {
+                continue;
+            }
+            let Some(id) = event.data.get("job_id").and_then(|value| value.as_str()) else {
+                continue;
+            };
+            let job = store
+                .lock()
+                .ok()
+                .and_then(|store| store.get_job(&rezka_core::JobId::new(id)).ok().flatten());
+            if let Some(job) = job
+                && let Some((summary, body)) = notify::notification(&job)
+            {
+                notify::send(summary, &body);
+            }
+        }
+    });
 }
 
 /// Создаёт провайдера поиска: HTTP к первому зеркалу + короткий кэш.
