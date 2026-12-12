@@ -93,6 +93,8 @@ rezka --socket /tmp/test.sock --data-dir /tmp/rezka-data daemon
 - `cargo clippy --workspace --all-targets -- -D warnings`
 - `cargo test --workspace`
 - `cargo audit`
+- `cargo deny check`
+- Покрытие (`cargo llvm-cov`) по `rezka-core` и `rezka-downloader`
 - Сборка release-бинарника и релиз по тегу.
 
 ## Документация и версии
