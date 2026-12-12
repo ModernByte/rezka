@@ -83,6 +83,8 @@ rezka --socket /tmp/test.sock --data-dir /tmp/rezka-data daemon
 - Contract-тесты IPC.
 - Property-based тесты (`proptest`) для разбора серий, границ диапазонов и
   санитизации имён (`crates/rezka-core/tests/properties.rs`).
+- E2E «add → download → crash → resume» со store + recovery + загрузчиком на
+  локальном HTTP-сервере (`crates/rezka-daemon/tests/e2e_resume.rs`).
 - Ручной `rezka doctor`.
 
 ## CI

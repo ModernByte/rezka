@@ -3,6 +3,19 @@
 Формат основан на [Keep a Changelog](https://keepachangelog.com/ru/1.1.0/).
 Версионирование — [SemVer](https://semver.org/lang/ru/).
 
+## [0.59.2] - 2026-12-13
+
+### Added
+
+- **E2E «add → download → crash → resume»** (P1-аудит):
+  `crates/rezka-daemon/tests/e2e_resume.rs` — задача качается, процесс
+  «падает» на середине, recovery переводит её в `Ready`, загрузчик докачивает
+  с места обрыва (`Range: bytes=<n>-`) и файл собирается целиком.
+
+### Notes
+
+- Тесты — **524**.
+
 ## [0.59.1] - 2026-12-13
 
 ### Added
