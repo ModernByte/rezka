@@ -560,7 +560,13 @@ impl Config {
     pub fn get_value(path: &Path, key: &str) -> Result<Option<toml::Value>, ConfigError> {
         let parts = split_key(key)?;
         let document = load_document(path)?;
-        Ok(get_nested(&document, &parts).cloned())
+        if let Some(value) = get_nested(&document, &parts) {
+            return Ok(Some(value.clone()));
+        }
+        // Файл есть, но ключа в нём нет — показываем действующее значение по
+        // умолчанию (SPEC 012: «из файла или дефолтов»).
+        let defaults = toml::Value::try_from(Config::default())?;
+        Ok(get_nested(&defaults, &parts).cloned())
     }
 
     /// Устанавливает значение по точечному ключу и атомарно пишет файл.
@@ -761,6 +767,18 @@ mod tests {
         assert_eq!(resolver.rating_concurrency, 6);
         assert_eq!(resolver.rating_cache_ttl_hours, 168);
         assert_eq!(resolver.rating_cache_capacity, 5000);
+    }
+
+    #[test]
+    fn get_value_falls_back_to_defaults_for_missing_key() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        std::fs::write(&path, "[download]\nmax_attempts = 3\n").unwrap();
+
+        let value = Config::get_value(&path, "download.max_attempts").unwrap();
+        assert_eq!(value, Some(toml::Value::Integer(3)));
+        let value = Config::get_value(&path, "resolver.rating_concurrency").unwrap();
+        assert_eq!(value, Some(toml::Value::Integer(6)));
     }
 
     #[test]

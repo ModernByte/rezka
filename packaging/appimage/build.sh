@@ -40,6 +40,9 @@ mkdir -p "$appdir/usr/bin"
 install -m755 "$src/rezka" "$appdir/usr/bin/rezka"
 install -m644 "$here/rezka.desktop" "$appdir/rezka.desktop"
 install -m644 "$root/packaging/assets/rezka.svg" "$appdir/rezka.svg"
+# appimagetool ждёт .DirIcon (симлинк на иконку) — иначе предупреждение, а в
+# будущих версиях отказ сборки.
+ln -sf rezka.svg "$appdir/.DirIcon"
 
 cat >"$appdir/AppRun" <<'EOF'
 #!/bin/sh
