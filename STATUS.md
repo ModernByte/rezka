@@ -4,8 +4,8 @@
 > Детали — в [roadmap](docs/plans/roadmap.md) и [backlog](docs/plans/backlog.md).
 
 - **Текущая фаза:** Phase 3 — паритет (субтитры, умные defaults)
-- **Текущая версия:** `0.59.1`
-- **Последний PR:** #96 — Property-based тесты (proptest) (0.59.1)
+- **Текущая версия:** `0.59.2`
+- **Последний PR:** #97 — E2E «add → download → crash → resume» (0.59.2)
 - **Обновлено:** 2026-12-13
 
 ---
@@ -276,6 +276,11 @@
 - [x] **#96** Property-based тесты (P1-аудит): `proptest` для разбора серий,
   порядка границ диапазона, `sanitize_segment` и `extension_for` —
   `crates/rezka-core/tests/properties.rs` — **523 теста**.
+
+- [x] **#97** E2E «add → download → crash → resume» (P1-аудит):
+  `crates/rezka-daemon/tests/e2e_resume.rs` — задача «падает» на середине,
+  recovery возвращает её в `Ready`, загрузчик докачивает с места обрыва
+  (`Range`), файл собирается целиком — **524 теста**.
 
 ## Следующее (ближайшие PR)
 

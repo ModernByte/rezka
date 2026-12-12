@@ -220,7 +220,7 @@
 | P0 | Явная документация поведения при Challenge (сообщение, без обхода) | Done (0.56.1) |
 | P1 | Property-based тесты (`proptest`) для диапазонов серий и шаблонов имён | Done (0.59.1) |
 | P1 | Coverage для `rezka-core` и `rezka-downloader` | Todo |
-| P1 | E2E «add → download → crash → resume» | Todo |
+| P1 | E2E «add → download → crash → resume» | Done (0.59.2) |
 | P1 | `rezka-bin` + подпись бинарных артефактов | Todo |
 | P2 | Субтитры (FR-031/032, FR-044) | Done (0.57.0) |
 | P2 | aria2c backend (FR-110) | Todo |
