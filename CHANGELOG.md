@@ -3,6 +3,26 @@
 Формат основан на [Keep a Changelog](https://keepachangelog.com/ru/1.1.0/).
 Версионирование — [SemVer](https://semver.org/lang/ru/).
 
+## [0.60.0] - 2026-12-13
+
+### Added
+
+- **История загрузок (FR-100/095)**: завершённые задачи
+  (`completed`/`failed`/`cancelled`) сохраняются в отдельную таблицу `history`
+  (схема БД v2) и **переживают** удаление из очереди и перезапуск. CLI —
+  `rezka history [--limit N] [--json]` и `rezka history clear`; IPC v14 —
+  команды `history` и `history_clear`.
+
+### Changed
+
+- Схема хранилища поднята до **v2** (миграция создаёт таблицу `history`);
+  `upsert_job` пишет компактную запись истории при сохранении терминальной
+  задачи.
+
+### Notes
+
+- Тесты — **529**.
+
 ## [0.59.2] - 2026-12-13
 
 ### Added

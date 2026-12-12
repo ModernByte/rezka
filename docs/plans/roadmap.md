@@ -200,7 +200,7 @@
 - [ ] aria2c backend — FR-110, [ADR-0005](../adr/0005-downloader-backends.md)
 - [x] Все failure-политики и их комбинации — SPEC 007
 - [x] Субтитры + приоритет video/subtitles — FR-021/031/032/044
-- [ ] История загрузок — FR-100
+- [x] История загрузок — FR-100 (SPEC 002, IPC v14, CLI `history`)
 - [x] `rezka config reset` / `cache clear` / `factory-reset` — FR-092/093/096
 - [ ] `rezka doctor` — полная диагностика (`--watch`) — FR-097;
   `history clear` — вместе с историей (FR-095)

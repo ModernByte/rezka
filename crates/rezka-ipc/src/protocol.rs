@@ -19,7 +19,8 @@ use rezka_core::{BrowseSection, Priority};
 /// v10: команда `browse` — разделы каталога (популярное/фильмы/…).
 /// v11: команда `rating` — лёгкий рейтинг тайтла для сетки.
 /// v13: команда `rating_batch` — пачка лёгких рейтингов одним запросом.
-pub const PROTOCOL_VERSION: u32 = 13;
+/// v14: команды `history`/`history_clear` — история загрузок (FR-100/095).
+pub const PROTOCOL_VERSION: u32 = 14;
 
 /// Входящий запрос от клиента.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -234,6 +235,14 @@ pub struct BrowseParams {
 pub struct RatingParams {
     /// URL страницы тайтла.
     pub url: String,
+}
+
+/// Параметры команды `history` (FR-100).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HistoryParams {
+    /// Сколько записей вернуть (по умолчанию 50, максимум 500).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limit: Option<u32>,
 }
 
 /// Наибольшее число URL в одной пачке `rating_batch` (FR-173).
@@ -522,6 +531,14 @@ mod tests {
         let empty: RatingBatchParams = serde_json::from_str("{}").unwrap();
         assert!(empty.urls.is_empty());
         assert_eq!(MAX_RATING_BATCH, 64);
+    }
+
+    #[test]
+    fn history_params_parse() {
+        let params: HistoryParams = serde_json::from_str(r#"{"limit":7}"#).unwrap();
+        assert_eq!(params.limit, Some(7));
+        let default: HistoryParams = serde_json::from_str("{}").unwrap();
+        assert_eq!(default.limit, None);
     }
 
     #[test]

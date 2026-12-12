@@ -218,6 +218,18 @@ pub enum Command {
         #[arg(long)]
         yes: bool,
     },
+    /// История загрузок.
+    History {
+        /// Действие с историей.
+        #[command(subcommand)]
+        cmd: Option<HistoryCmd>,
+        /// Сколько записей показать.
+        #[arg(long, default_value_t = 50)]
+        limit: u32,
+        /// Машиночитаемый вывод.
+        #[arg(long)]
+        json: bool,
+    },
     /// Изменить приоритет задачи в очереди.
     Priority {
         /// Идентификатор задачи.
@@ -281,6 +293,13 @@ impl From<PriorityArg> for Priority {
 #[derive(Debug, Subcommand)]
 pub enum CacheCmd {
     /// Удалить кэш (постеры, рейтинги, локальный каталог).
+    Clear,
+}
+
+/// Подкоманды `rezka history`.
+#[derive(Debug, Subcommand)]
+pub enum HistoryCmd {
+    /// Очистить историю.
     Clear,
 }
 
