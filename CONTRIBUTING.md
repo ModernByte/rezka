@@ -32,10 +32,13 @@ cargo fmt --check
 cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
 cargo audit
+cargo deny check
 ```
 
 `cargo audit` должен быть полностью зелёным: ни уязвимостей, ни
-предупреждений об unmaintained-зависимостях.
+предупреждений об unmaintained-зависимостях. `cargo deny check` проверяет
+лицензии, запреты, источники и advisories (`deny.toml`); установка:
+`cargo install cargo-deny --locked`.
 
 Если PR меняет упаковку, дополнительно нужны `namcap`, сборка в чистом chroot
 (`pkgctl build`) и smoke-install на Arch/CachyOS —

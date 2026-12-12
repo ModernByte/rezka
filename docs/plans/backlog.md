@@ -216,8 +216,8 @@
 | Приоритет | Задача | Статус |
 |-----------|--------|--------|
 | P0 | Синхронизировать README с реальным состоянием (DownloadRunner работает) | Done (0.38.0) |
-| P0 | `cargo-deny` (licenses/bans/advisories) в CI | Todo |
-| P0 | Явная документация поведения при Challenge (сообщение, без обхода) | Todo |
+| P0 | `cargo-deny` (licenses/bans/advisories) в CI | Done (0.56.1) |
+| P0 | Явная документация поведения при Challenge (сообщение, без обхода) | Done (0.56.1) |
 | P1 | Property-based тесты (`proptest`) для диапазонов серий и шаблонов имён | Todo |
 | P1 | Coverage для `rezka-core` и `rezka-downloader` | Todo |
 | P1 | E2E «add → download → crash → resume» | Todo |
