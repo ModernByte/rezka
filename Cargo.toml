@@ -13,7 +13,7 @@ members = [
 ]
 
 [workspace.package]
-version = "0.59.0"
+version = "0.59.1"
 edition = "2024"
 rust-version = "1.89"
 license = "MIT"
@@ -44,3 +44,4 @@ ratatui = "0.30"
 ratatui-image = { version = "12", default-features = false }
 image = { version = "0.25", default-features = false, features = ["gif", "jpeg", "png", "webp"] }
 crossterm = "0.29"
+proptest = "1"

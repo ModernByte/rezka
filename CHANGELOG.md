@@ -3,6 +3,18 @@
 Формат основан на [Keep a Changelog](https://keepachangelog.com/ru/1.1.0/).
 Версионирование — [SemVer](https://semver.org/lang/ru/).
 
+## [0.59.1] - 2026-12-13
+
+### Added
+
+- **Property-based тесты (`proptest`)** (P1-аудит): `crates/rezka-core/tests/`
+  `properties.rs` — разбор `SxxExx`/`x`-формы, порядок границ `EpisodeRange`,
+  безопасность `sanitize_segment` и `extension_for` на произвольном вводе.
+
+### Notes
+
+- Тесты — **523**.
+
 ## [0.59.0] - 2026-12-13
 
 ### Added
