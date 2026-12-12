@@ -34,7 +34,7 @@
 | FR-070 | Unix-socket IPC + JSON Lines | [003](../specs/003-ipc-protocol.md) | Todo |
 | FR-071 | Права сокета `0600`, только XDG runtime dir | [003](../specs/003-ipc-protocol.md) | Todo |
 | FR-080 | SQLite + append-only event log | [002](../specs/002-state-store-and-recovery.md) | Todo |
-| FR-081 | Snapshot + compaction event log | [002](../specs/002-state-store-and-recovery.md) | Todo |
+| FR-081 | Snapshot + compaction event log | [002](../specs/002-state-store-and-recovery.md) | Done |
 | FR-082 | Полный recovery после краха / рестарта | [002](../specs/002-state-store-and-recovery.md) | Todo |
 
 ## P1 — Ядро MVP (Фазы 1–2)
@@ -75,7 +75,7 @@
 | FR-050 | CLI: команды управления | [008](../specs/008-cli.md) | Doing |
 | FR-051 | CLI: `--json` | [008](../specs/008-cli.md) | Doing |
 | FR-072 | Версионирование протокола | [003](../specs/003-ipc-protocol.md) | Todo |
-| FR-083 | Graceful shutdown | [002](../specs/002-state-store-and-recovery.md) | Todo |
+| FR-083 | Graceful shutdown | [002](../specs/002-state-store-and-recovery.md) | Done |
 | FR-090 | Логирование | [008](../specs/008-cli.md) | Todo |
 | FR-094 | `pause --all` / `cancel --all` | [008](../specs/008-cli.md) | Done |
 | FR-101 | Прогресс в реальном времени | [003](../specs/003-ipc-protocol.md) | Done |
@@ -180,7 +180,7 @@
 | FR-049 | Компактный/подробный режим | [011](../specs/011-tui.md) | Todo |
 | FR-058 | Pause/resume/priority в runtime | [005](../specs/005-download-engine.md) | Todo |
 | FR-098 | Экспорт логов | [008](../specs/008-cli.md) | Todo |
-| FR-104 | Статистика | [002](../specs/002-state-store-and-recovery.md) | Todo |
+| FR-104 | Статистика | [002](../specs/002-state-store-and-recovery.md) | Done |
 | FR-105 | Открыть папку/файл | [011](../specs/011-tui.md) | Todo |
 | FR-106 | Экспорт истории JSON/CSV | [002](../specs/002-state-store-and-recovery.md) | Todo |
 | FR-111 | Priority queue | [005](../specs/005-download-engine.md) | Todo |

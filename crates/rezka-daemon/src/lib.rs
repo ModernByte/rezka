@@ -256,6 +256,7 @@ pub async fn run(options: DaemonOptions) -> Result<(), DaemonError> {
             "rating_batch".to_string(),
             "history".to_string(),
             "history_clear".to_string(),
+            "stats".to_string(),
             "resolve".to_string(),
             "pause".to_string(),
             "resume".to_string(),

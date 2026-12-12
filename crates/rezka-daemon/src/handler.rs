@@ -655,6 +655,21 @@ impl DaemonHandler {
         }
     }
 
+    /// `stats`: агрегированная статистика очереди и истории (FR-104).
+    fn stats(&self, request: Request) -> Response {
+        let store = match self.store.lock() {
+            Ok(store) => store,
+            Err(_) => return internal_error(request.id),
+        };
+        match store.stats() {
+            Ok(stats) => Response::ok(request.id, json!(stats)),
+            Err(err) => {
+                tracing::warn!(error = %err, "не удалось собрать статистику");
+                internal_error(request.id)
+            }
+        }
+    }
+
     /// `rating`: только рейтинг тайтла (для ленивой подгрузки в сетке).
     ///
     /// Сначала смотрит в персистентный кеш (FR-172); при промахе ходит за
@@ -1228,6 +1243,7 @@ impl Handler for DaemonHandler {
             "get" => self.get(request),
             "history" => self.history(request),
             "history_clear" => self.history_clear(request),
+            "stats" => self.stats(request),
             "add" => self.add(request).await,
             "search" => self.search(request).await,
             "browse" => self.browse(request).await,
@@ -2943,6 +2959,29 @@ mod tests {
         assert_eq!(cleared["removed"], 1);
         let empty = ok_result(call(&handler, "history", json!({})).await);
         assert_eq!(empty["total"], 0);
+    }
+
+    #[tokio::test]
+    async fn stats_reports_counts_and_bytes() {
+        let store = Store::open_in_memory().unwrap();
+        let mut job = DownloadJob::new(
+            JobId::new("j1"),
+            movie_title().to_title(Source::Rezka),
+            VoiceId::new("v1"),
+            Quality::Q1080,
+        );
+        job.transition(JobStatus::Resolving).unwrap();
+        job.transition(JobStatus::Ready).unwrap();
+        job.transition(JobStatus::Downloading).unwrap();
+        job.transition(JobStatus::Completed).unwrap();
+        job.progress.downloaded_bytes = 2048;
+        store.save_job(&job).unwrap();
+        let handler = DaemonHandler::new(store, Arc::new(FakeResolver::new(movie_title())));
+
+        let result = ok_result(call(&handler, "stats", Value::Null).await);
+        assert_eq!(result["completed"], 1);
+        assert_eq!(result["active"], 0);
+        assert_eq!(result["bytes_downloaded"], 2048);
     }
 
     #[tokio::test]
