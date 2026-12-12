@@ -316,6 +316,11 @@ pub struct TuiConfig {
     pub rating_concurrency: usize,
     /// Сколько часов держать рейтинг в TTL/LRU-кэше TUI (FR-170).
     pub rating_cache_ttl_hours: u64,
+    /// Прогревать рейтинги заранее загруженной следующей страницы (FR-174).
+    ///
+    /// Выключить на лимитированном трафике: прогрев тратит тот же бюджет
+    /// запросов к сайту, что и видимые ячейки.
+    pub rating_prefetch: bool,
     /// Тема.
     pub theme: String,
     /// Частота обновления, мс.
@@ -330,6 +335,7 @@ impl Default for TuiConfig {
             probe_quality: true,
             rating_concurrency: 6,
             rating_cache_ttl_hours: 24,
+            rating_prefetch: true,
             theme: "default".into(),
             tick_ms: 100,
         }
@@ -981,6 +987,13 @@ mod tests {
         assert!(matches!(err, ConfigError::Invalid(_)));
         let err = Config::from_toml("[tui]\nrating_cache_ttl_hours = 0\n").unwrap_err();
         assert!(matches!(err, ConfigError::Invalid(_)));
+    }
+
+    #[test]
+    fn rating_prefetch_defaults_on_and_is_configurable() {
+        assert!(Config::default().tui.rating_prefetch);
+        let config = Config::from_toml("[tui]\nrating_prefetch = false\n").unwrap();
+        assert!(!config.tui.rating_prefetch);
     }
 
     #[test]

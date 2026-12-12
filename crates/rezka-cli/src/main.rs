@@ -51,6 +51,7 @@ async fn main() -> ExitCode {
                 probe_quality: config.tui.probe_quality,
                 rating_concurrency: config.tui.rating_concurrency,
                 rating_cache_ttl_hours: config.tui.rating_cache_ttl_hours,
+                rating_prefetch: config.tui.rating_prefetch,
                 preferred_quality: config.download.preferred_quality.clone(),
                 preferred_voices: config.resolver.preferred_voices.clone(),
             };

@@ -168,7 +168,8 @@
   с `resolve`) — FR-194
 - [x] Персистентный кеш рейтингов в `cache_dir/ratings.db` (TTL/LRU,
   негативный кеш) — FR-172
-- [ ] `rating_batch` в IPC и prefetch следующей страницы — FR-173/174
+- [x] `rating_batch` в IPC и prefetch следующей страницы — FR-173/174
+  ([ADR-0035](../adr/0035-rating-batch-and-prefetch.md))
 - [ ] Фоновый прогрев кэша метаданных по первым страницам разделов + умный
   догрев у края (идея и дизайн — [research/cache-warming.md](../research/cache-warming.md))
   — FR-197/198

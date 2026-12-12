@@ -11,9 +11,9 @@ use rezka_core::{
     RangeEnd, SearchQuery, Source, Store, StreamProtocol, TitleKind, VoiceId,
 };
 use rezka_ipc::{
-    AddParams, BrowseParams, ErrorBody, ErrorCode, GetParams, Handler, JobCmdParams, PosterParams,
-    ProbeParams, RatingParams, RemoveParams, Request, ResolveParams, Response, SearchParams,
-    SetPriorityParams,
+    AddParams, BrowseParams, ErrorBody, ErrorCode, GetParams, Handler, JobCmdParams,
+    MAX_RATING_BATCH, PosterParams, ProbeParams, RatingBatchParams, RatingParams, RemoveParams,
+    Request, ResolveParams, Response, SearchParams, SetPriorityParams,
 };
 use rezka_resolver::{
     QualityProbe, RealQuality, ResolveError, ResolveOpts, ResolvedTitle, ResolvedVoice, Resolver,
@@ -628,13 +628,13 @@ impl DaemonHandler {
         {
             return Response::ok(
                 request.id,
-                json!({
-                    "rating": hit.rating,
-                    "imdb_rating": hit.imdb_rating,
-                    "country": hit.country,
-                    "genres": hit.genres,
-                    "cached": true,
-                }),
+                rating_value(
+                    hit.rating,
+                    hit.imdb_rating,
+                    hit.country.as_deref(),
+                    &hit.genres,
+                    true,
+                ),
             );
         }
         match self
@@ -663,17 +663,131 @@ impl DaemonHandler {
                 }
                 Response::ok(
                     request.id,
-                    json!({
-                        "rating": title.rating,
-                        "imdb_rating": title.imdb_rating,
-                        "country": title.country,
-                        "genres": title.genres,
-                        "cached": false,
-                    }),
+                    rating_value(
+                        title.rating,
+                        title.imdb_rating,
+                        title.country.as_deref(),
+                        &title.genres,
+                        false,
+                    ),
                 )
             }
             Err(err) => resolve_error(request.id, err),
         }
+    }
+
+    /// `rating_batch`: пачка лёгких рейтингов одним запросом (FR-173).
+    ///
+    /// Сначала отдаёт попадания из персистентного кеша (FR-172), затем
+    /// догружает промахи через отдельный пул рейтингов (FR-194). Каждый URL
+    /// идёт тем же путём, что `rating`. Ошибка одного URL попадает в `failed`
+    /// и не валит остальные. Пейсинг ADR-0033 не меняется.
+    async fn rating_batch(&self, request: Request) -> Response {
+        let params: RatingBatchParams = match serde_json::from_value(request.params.clone()) {
+            Ok(params) => params,
+            Err(err) => {
+                return bad_request(request.id, format!("некорректные параметры: {err}"));
+            }
+        };
+        // Нормализация: обрезаем, отбрасываем пустые, схлопываем дубликаты.
+        let mut urls: Vec<String> = Vec::new();
+        for raw in &params.urls {
+            let url = raw.trim();
+            if url.is_empty() || urls.iter().any(|seen| seen == url) {
+                continue;
+            }
+            urls.push(url.to_string());
+        }
+        if urls.is_empty() {
+            return bad_request(request.id, "пустой список URL".to_string());
+        }
+        if urls.len() > MAX_RATING_BATCH {
+            return bad_request(
+                request.id,
+                format!("слишком много URL: {} > {MAX_RATING_BATCH}", urls.len()),
+            );
+        }
+
+        let mut ratings = serde_json::Map::new();
+        let mut failed = serde_json::Map::new();
+        let mut misses: Vec<String> = Vec::new();
+        for url in &urls {
+            let hit = self.rating_cache.as_ref().and_then(|cache| {
+                cache
+                    .lock()
+                    .ok()
+                    .and_then(|cache| cache.get(url).ok().flatten())
+            });
+            match hit {
+                Some(hit) => {
+                    ratings.insert(
+                        url.clone(),
+                        rating_value(
+                            hit.rating,
+                            hit.imdb_rating,
+                            hit.country.as_deref(),
+                            &hit.genres,
+                            true,
+                        ),
+                    );
+                }
+                None => misses.push(url.clone()),
+            }
+        }
+
+        // Промахи догружаем параллельно: конкурентность ограничивает сам пул
+        // рейтингов (`rating_concurrency`, FR-194), а не длина пакета.
+        let fetches = misses.into_iter().map(|url| {
+            let resolver = self.rating_resolver.clone();
+            let protocol = self.protocol;
+            async move {
+                let options = ResolveOpts {
+                    probe_sizes: false,
+                    include_qualities: false,
+                    protocol,
+                };
+                let result = resolver.resolve(&url, &options).await;
+                (url, result)
+            }
+        });
+        for (url, result) in futures_util::future::join_all(fetches).await {
+            match result {
+                Ok(title) => {
+                    if let Some(cache) = &self.rating_cache {
+                        let _ = cache.lock().map(|cache| {
+                            cache.put(
+                                &url,
+                                title.rating,
+                                title.imdb_rating,
+                                title.country.as_deref(),
+                                &title.genres,
+                            )
+                        });
+                    }
+                    ratings.insert(
+                        url,
+                        rating_value(
+                            title.rating,
+                            title.imdb_rating,
+                            title.country.as_deref(),
+                            &title.genres,
+                            false,
+                        ),
+                    );
+                }
+                Err(err) => {
+                    failed.insert(url, Value::String(err.to_string()));
+                }
+            }
+        }
+
+        Response::ok(
+            request.id,
+            json!({
+                "ratings": Value::Object(ratings),
+                "failed": Value::Object(failed),
+            }),
+        )
     }
 
     async fn resolve(&self, request: Request) -> Response {
@@ -1066,6 +1180,7 @@ impl Handler for DaemonHandler {
             "search" => self.search(request).await,
             "browse" => self.browse(request).await,
             "rating" => self.rating(request).await,
+            "rating_batch" => self.rating_batch(request).await,
             "resolve" => self.resolve(request).await,
             "pause" => self.control(request, JobAction::Pause),
             "resume" => self.control(request, JobAction::Resume),
@@ -1388,6 +1503,23 @@ fn resolve_error(id: String, err: ResolveError) -> Response {
         ResolveError::Internal => (ErrorCode::Internal, true),
     };
     Response::err(id, ErrorBody::new(code, err.to_string(), retryable))
+}
+
+/// JSON-объект рейтинга для ответов `rating` и `rating_batch` (FR-173).
+fn rating_value(
+    rating: Option<f32>,
+    imdb_rating: Option<f32>,
+    country: Option<&str>,
+    genres: &[String],
+    cached: bool,
+) -> Value {
+    json!({
+        "rating": rating,
+        "imdb_rating": imdb_rating,
+        "country": country,
+        "genres": genres,
+        "cached": cached,
+    })
 }
 
 fn bad_request(id: String, message: String) -> Response {
@@ -2621,6 +2753,116 @@ mod tests {
         let response = call(&handler, "rating", json!({ "url": " " })).await;
         assert!(!response.ok);
         assert_eq!(response.error.unwrap().code, "bad_request");
+    }
+
+    #[tokio::test]
+    async fn rating_batch_returns_map_and_dedupes() {
+        let mut title = movie_title();
+        title.rating = Some(8.7);
+        title.country = Some("США".into());
+        title.genres = vec!["боевик".into()];
+        let (handler, resolver) = handler_with(title);
+
+        let result = ok_result(
+            call(
+                &handler,
+                "rating_batch",
+                json!({ "urls": ["u1", " u1 ", "u2", "", "  "] }),
+            )
+            .await,
+        );
+        let ratings = result["ratings"].as_object().unwrap();
+        assert_eq!(ratings.len(), 2, "дубликаты схлопнуты: {ratings:?}");
+        assert!((ratings["u1"]["rating"].as_f64().unwrap() - 8.7).abs() < 1e-4);
+        assert_eq!(ratings["u1"]["cached"], false);
+        assert_eq!(ratings["u2"]["country"].as_str(), Some("США"));
+        assert!(result["failed"].as_object().unwrap().is_empty());
+        assert_eq!(resolver.calls(), 2, "каждый уникальный URL — один resolve");
+    }
+
+    #[tokio::test]
+    async fn rating_batch_serves_hits_from_cache() {
+        let mut title = movie_title();
+        title.rating = Some(8.7);
+        let (handler, resolver) = handler_with(title);
+        let cache = Arc::new(Mutex::new(
+            RatingCache::open_in_memory(Duration::from_secs(3600), 100).unwrap(),
+        ));
+        cache
+            .lock()
+            .unwrap()
+            .put("u1", Some(5.0), None, Some("Франция"), &[])
+            .unwrap();
+        let handler = handler.with_rating_cache(cache);
+
+        let result =
+            ok_result(call(&handler, "rating_batch", json!({ "urls": ["u1", "u2"] })).await);
+        let ratings = result["ratings"].as_object().unwrap();
+        assert_eq!(ratings["u1"]["cached"], true);
+        assert!((ratings["u1"]["rating"].as_f64().unwrap() - 5.0).abs() < 1e-4);
+        assert_eq!(ratings["u1"]["country"].as_str(), Some("Франция"));
+        assert_eq!(ratings["u2"]["cached"], false);
+        assert_eq!(resolver.calls(), 1, "только промах уходит в резолвер");
+    }
+
+    #[tokio::test]
+    async fn rating_batch_isolates_single_failure() {
+        struct FailOne {
+            title: ResolvedTitle,
+            fail_url: String,
+        }
+        #[async_trait]
+        impl Resolver for FailOne {
+            async fn resolve(
+                &self,
+                url: &str,
+                _opts: &ResolveOpts,
+            ) -> Result<ResolvedTitle, ResolveError> {
+                if url == self.fail_url {
+                    return Err(ResolveError::Permanent("битая страница".into()));
+                }
+                Ok(self.title.clone())
+            }
+            async fn resolve_files(
+                &self,
+                _title: &ResolvedTitle,
+                _selection: &Selection,
+                _opts: &ResolveOpts,
+            ) -> Result<Vec<ResolvedFile>, ResolveError> {
+                Ok(Vec::new())
+            }
+        }
+
+        let resolver = Arc::new(FailOne {
+            title: movie_title(),
+            fail_url: "bad".into(),
+        });
+        let store = Store::open_in_memory().unwrap();
+        let handler = DaemonHandler::new(store, resolver);
+
+        let result =
+            ok_result(call(&handler, "rating_batch", json!({ "urls": ["ok", "bad"] })).await);
+        assert!(result["ratings"].as_object().unwrap().contains_key("ok"));
+        assert!(!result["ratings"].as_object().unwrap().contains_key("bad"));
+        let failed = result["failed"].as_object().unwrap();
+        assert!(failed.contains_key("bad"), "ошибка изолирована: {failed:?}");
+    }
+
+    #[tokio::test]
+    async fn rating_batch_rejects_empty_and_oversized() {
+        let (handler, _resolver) = handler_with(movie_title());
+
+        let empty = call(&handler, "rating_batch", json!({ "urls": ["", "  "] })).await;
+        assert!(!empty.ok);
+        assert_eq!(empty.error.unwrap().code, "bad_request");
+
+        let missing = call(&handler, "rating_batch", json!({})).await;
+        assert!(!missing.ok);
+
+        let urls: Vec<String> = (0..=MAX_RATING_BATCH).map(|i| format!("u{i}")).collect();
+        let oversized = call(&handler, "rating_batch", json!({ "urls": urls })).await;
+        assert!(!oversized.ok);
+        assert_eq!(oversized.error.unwrap().code, "bad_request");
     }
 
     #[tokio::test]
