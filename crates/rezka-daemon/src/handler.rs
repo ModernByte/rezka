@@ -70,6 +70,8 @@ pub struct DaemonHandler {
     activity: Option<Arc<Activity>>,
     /// Локальный каталог для локального поиска (FR-205).
     catalog: Option<Arc<Mutex<Catalog>>>,
+    /// Сколько промахов скрывает тайтл из локального поиска (FR-207).
+    catalog_hide_after_misses: u32,
     notify: Arc<Notify>,
     failure_policy: FailurePolicy,
     control: JobControl,
@@ -130,6 +132,7 @@ impl DaemonHandler {
             rating_cache: None,
             activity: None,
             catalog: None,
+            catalog_hide_after_misses: 3,
             resolver,
             notify,
             failure_policy,
@@ -163,6 +166,12 @@ impl DaemonHandler {
     /// Подключает локальный каталог для локального поиска (FR-205).
     pub fn with_catalog(mut self, catalog: Arc<Mutex<Catalog>>) -> Self {
         self.catalog = Some(catalog);
+        self
+    }
+
+    /// Задаёт порог скрытия давно не встречавшихся тайтлов (FR-207).
+    pub fn with_catalog_hide_after_misses(mut self, misses: u32) -> Self {
+        self.catalog_hide_after_misses = misses.max(1);
         self
     }
 
@@ -693,6 +702,7 @@ impl DaemonHandler {
                         category.and_then(|value| crate::catalog::category_str(Some(value))),
                         params.year,
                         LOCAL_SEARCH_LIMIT,
+                        self.catalog_hide_after_misses,
                     )
                     .ok()
             });

@@ -418,6 +418,10 @@ pub struct CatalogConfig {
     pub warm_ratings: bool,
     /// Бюджет прогрева рейтингов, запросов/час.
     pub rating_budget_per_hour: u32,
+    /// Через сколько часов переобходить страницу раздела.
+    pub page_ttl_hours: u64,
+    /// Скрывать тайтл после стольких полных проходов без него.
+    pub hide_after_misses: u32,
     /// Простой без IPC-активности перед обходом, секунды.
     pub idle_secs: u64,
     /// Разделы (пусто — все).
@@ -432,6 +436,8 @@ impl Default for CatalogConfig {
             budget_per_hour: 120,
             warm_ratings: true,
             rating_budget_per_hour: 120,
+            page_ttl_hours: 168,
+            hide_after_misses: 3,
             idle_secs: 120,
             sections: Vec::new(),
         }
@@ -591,6 +597,12 @@ impl Config {
             }
             if self.catalog.warm_ratings && self.catalog.rating_budget_per_hour == 0 {
                 errors.push("catalog.rating_budget_per_hour должен быть ≥ 1".into());
+            }
+            if self.catalog.page_ttl_hours == 0 {
+                errors.push("catalog.page_ttl_hours должен быть ≥ 1".into());
+            }
+            if self.catalog.hide_after_misses == 0 {
+                errors.push("catalog.hide_after_misses должен быть ≥ 1".into());
             }
             if self.catalog.idle_secs == 0 {
                 errors.push("catalog.idle_secs должен быть ≥ 1".into());
@@ -843,6 +855,8 @@ mod tests {
         assert_eq!(config.budget_per_hour, 120);
         assert!(config.warm_ratings);
         assert_eq!(config.rating_budget_per_hour, 120);
+        assert_eq!(config.page_ttl_hours, 168);
+        assert_eq!(config.hide_after_misses, 3);
         assert_eq!(config.idle_secs, 120);
         assert!(config.sections.is_empty());
     }

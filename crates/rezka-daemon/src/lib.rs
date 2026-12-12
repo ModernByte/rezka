@@ -211,7 +211,9 @@ pub async fn run(options: DaemonOptions) -> Result<(), DaemonError> {
             handler = handler.with_rating_cache(cache);
         }
         if let Some(catalog) = catalog.clone() {
-            handler = handler.with_catalog(catalog);
+            handler = handler
+                .with_catalog(catalog)
+                .with_catalog_hide_after_misses(config.catalog.hide_after_misses);
         }
         handler
     });
