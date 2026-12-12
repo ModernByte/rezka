@@ -1,6 +1,6 @@
 # SPEC 003: IPC-протокол
 
-- **Статус:** accepted (v0.61.0, protocol v15)
+- **Статус:** accepted (v0.62.0, protocol v16)
 - **Дата:** 2026-12-03
 - **Требования:** FR-070, FR-071, FR-072
 - **Связанные:** ADR-0002, ADR-0014, [`../architecture/ipc-protocol.md`](../architecture/ipc-protocol.md)
@@ -72,14 +72,17 @@
 | `retry` | повторить failed |
 | `remove` | удалить задачу(и) из очереди, опционально с файлами |
 | `set_priority` | изменить приоритет |
-| `config.get` / `config.set` | конфигурация |
+| `config_get` | значение ключа конфига |
+| `config_set` | записать значение ключа конфига |
+| `config_reset` | сбросить конфиг к значениям по умолчанию |
 | `subscribe` | подписка на поток событий |
 | `doctor` | диагностика |
 
-> **Реализация v0.61:** работают `hello`, `ping`, `add`, `search`, `resolve`,
+> **Реализация v0.62:** работают `hello`, `ping`, `add`, `search`, `resolve`,
 > `poster`, `probe`, `browse`, `rating`, `rating_batch`, `list`, `get`,
-> `history`, `history_clear`, `stats`, `pause`, `resume`, `cancel`, `retry`,
-> `remove`, `set_priority`, `subscribe`, `doctor`;
+> `history`, `history_clear`, `stats`, `config_get`, `config_set`,
+> `config_reset`, `pause`, `resume`, `cancel`, `retry`, `remove`,
+> `set_priority`, `subscribe`, `doctor`;
 > загрузчик в демоне обновляет статусы и прогресс, `get` отдаёт `files`.
 > Остальные команды — контракт на будущее.
 
@@ -176,6 +179,29 @@
 - `queued` — `pending` + `ready`; `active` — `resolving` + `downloading`;
   `completed`/`failed`/`cancelled` — из истории (FR-100); `bytes_downloaded` —
   сумма по истории; `events` — размер лога событий.
+
+### Конфиг (`config_get` / `config_set` / `config_reset`)
+
+```json
+{ "id": "c1", "cmd": "config_get", "params": { "key": "download.max_attempts" } }
+{ "id": "c2", "cmd": "config_set", "params": { "key": "download.max_attempts", "value": "7" } }
+{ "id": "c3", "cmd": "config_reset" }
+```
+
+Ответы:
+
+```json
+{ "key": "download.max_attempts", "value": 7 }
+{ "key": "download.max_attempts", "value": "7" }
+{ "reset": true }
+```
+
+- `config_get` для отсутствующего в файле ключа отдаёт действующий дефолт;
+  неизвестный ключ → `not_found`.
+- `config_set` принимает TOML-литерал или строку (как CLI `config set`);
+  некорректный ключ/значение → `bad_request`.
+- Изменения пишутся в `config.toml` и применяются при следующем старте демона
+  (как CLI); демон не перечитывает конфиг на лету.
 
 ### Карточка тайтла (`resolve`)
 
@@ -424,7 +450,7 @@
 Первое сообщение соединения:
 
 ```json
-{ "cmd": "hello", "params": { "protocol_version": 15, "client": "noctalia-plugin/0.1" } }
+{ "cmd": "hello", "params": { "protocol_version": 16, "client": "noctalia-plugin/0.1" } }
 ```
 
 Сервер отвечает поддерживаемой версией и списком capabilities. Несовместимость
@@ -443,7 +469,7 @@ v10 — команда `browse` (разделы каталога); v11 — ко�
 (рейтинг для сетки); v12 — `add.subtitle_langs` и языки субтитров в
 ответе (`files[].language`, FR-031/044); v13 — команда `rating_batch`
 (FR-173); v14 — команды `history`/`history_clear` (FR-100/095); v15 — команда
-`stats` (FR-104).
+`stats` (FR-104); v16 — `config_get`/`config_set`/`config_reset`.
 
 ## Ошибки
 

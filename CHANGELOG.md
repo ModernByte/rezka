@@ -3,6 +3,18 @@
 Формат основан на [Keep a Changelog](https://keepachangelog.com/ru/1.1.0/).
 Версионирование — [SemVer](https://semver.org/lang/ru/).
 
+## [0.62.0] - 2026-12-13
+
+### Added
+
+- **Конфиг через демон**: IPC v16 — команды `config_get`, `config_set` и
+  `config_reset` (тот же контракт, что CLI `config`); изменения пишутся в
+  `config.toml` и применяются при следующем старте демона.
+
+### Notes
+
+- Тесты — **533**.
+
 ## [0.61.1] - 2026-12-13
 
 ### Added

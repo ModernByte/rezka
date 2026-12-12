@@ -6,14 +6,15 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use rezka_core::{
-    ArtifactKind, ArtifactStatus as RezkaArtifactStatus, Category, DomainEvent, DownloadJob,
-    EpisodeRange, FailurePolicy, FileArtifact as RezkaFileArtifact, JobId, JobStatus, Quality,
-    RangeEnd, SearchQuery, Source, Store, StreamProtocol, TitleKind, VoiceId,
+    ArtifactKind, ArtifactStatus as RezkaArtifactStatus, Category, Config, DomainEvent,
+    DownloadJob, EpisodeRange, FailurePolicy, FileArtifact as RezkaFileArtifact, JobId, JobStatus,
+    Quality, RangeEnd, SearchQuery, Source, Store, StreamProtocol, TitleKind, VoiceId,
 };
 use rezka_ipc::{
-    AddParams, BrowseParams, ErrorBody, ErrorCode, GetParams, Handler, HistoryParams, JobCmdParams,
-    MAX_RATING_BATCH, PosterParams, ProbeParams, RatingBatchParams, RatingParams, RemoveParams,
-    Request, ResolveParams, Response, SearchParams, SetPriorityParams,
+    AddParams, BrowseParams, ConfigGetParams, ConfigSetParams, ErrorBody, ErrorCode, GetParams,
+    Handler, HistoryParams, JobCmdParams, MAX_RATING_BATCH, PosterParams, ProbeParams,
+    RatingBatchParams, RatingParams, RemoveParams, Request, ResolveParams, Response, SearchParams,
+    SetPriorityParams,
 };
 use rezka_resolver::{
     QualityProbe, RealQuality, ResolveError, ResolveOpts, ResolvedTitle, ResolvedVoice, Resolver,
@@ -91,6 +92,8 @@ pub struct DaemonHandler {
     preferred_voices: Vec<String>,
     /// Потолок автоматического выбора качества (FR-048).
     preferred_quality: Option<Quality>,
+    /// Путь к `config.toml` (для IPC `config_*`).
+    config_path: PathBuf,
 }
 
 impl DaemonHandler {
@@ -154,6 +157,7 @@ impl DaemonHandler {
             protocol: StreamProtocol::Auto,
             preferred_voices: Vec::new(),
             preferred_quality: None,
+            config_path: Config::config_path(),
         }
     }
 
@@ -166,6 +170,12 @@ impl DaemonHandler {
     /// Подключает персистентный кеш рейтингов (FR-172).
     pub fn with_rating_cache(mut self, cache: Arc<Mutex<RatingCache>>) -> Self {
         self.rating_cache = Some(cache);
+        self
+    }
+
+    /// Задаёт путь к `config.toml` для IPC `config_*`.
+    pub fn with_config_path(mut self, path: PathBuf) -> Self {
+        self.config_path = path;
         self
     }
 
@@ -667,6 +677,50 @@ impl DaemonHandler {
                 tracing::warn!(error = %err, "не удалось собрать статистику");
                 internal_error(request.id)
             }
+        }
+    }
+
+    /// `config_get`: значение ключа конфига (SPEC 012).
+    fn config_get(&self, request: Request) -> Response {
+        let params: ConfigGetParams = match serde_json::from_value(request.params.clone()) {
+            Ok(params) => params,
+            Err(err) => {
+                return bad_request(request.id, format!("некорректные параметры: {err}"));
+            }
+        };
+        match Config::get_value(&self.config_path, params.key.trim()) {
+            Ok(Some(value)) => match serde_json::to_value(&value) {
+                Ok(value) => Response::ok(request.id, json!({ "key": params.key, "value": value })),
+                Err(_) => internal_error(request.id),
+            },
+            Ok(None) => not_found(request.id, format!("ключ не найден: {}", params.key)),
+            Err(err) => bad_request(request.id, err.to_string()),
+        }
+    }
+
+    /// `config_set`: записывает значение ключа конфига.
+    fn config_set(&self, request: Request) -> Response {
+        let params: ConfigSetParams = match serde_json::from_value(request.params.clone()) {
+            Ok(params) => params,
+            Err(err) => {
+                return bad_request(request.id, format!("некорректные параметры: {err}"));
+            }
+        };
+        let parsed = Config::parse_cli_value(&params.value);
+        match Config::set_value(&self.config_path, params.key.trim(), parsed) {
+            Ok(_) => Response::ok(
+                request.id,
+                json!({ "key": params.key, "value": params.value }),
+            ),
+            Err(err) => bad_request(request.id, err.to_string()),
+        }
+    }
+
+    /// `config_reset`: сбрасывает конфиг к значениям по умолчанию.
+    fn config_reset(&self, request: Request) -> Response {
+        match Config::reset_file(&self.config_path) {
+            Ok(_) => Response::ok(request.id, json!({ "reset": true })),
+            Err(err) => bad_request(request.id, err.to_string()),
         }
     }
 
@@ -1244,6 +1298,9 @@ impl Handler for DaemonHandler {
             "history" => self.history(request),
             "history_clear" => self.history_clear(request),
             "stats" => self.stats(request),
+            "config_get" => self.config_get(request),
+            "config_set" => self.config_set(request),
+            "config_reset" => self.config_reset(request),
             "add" => self.add(request).await,
             "search" => self.search(request).await,
             "browse" => self.browse(request).await,
@@ -2982,6 +3039,50 @@ mod tests {
         assert_eq!(result["completed"], 1);
         assert_eq!(result["active"], 0);
         assert_eq!(result["bytes_downloaded"], 2048);
+    }
+
+    #[tokio::test]
+    async fn config_get_set_reset_over_ipc() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        let (handler, _resolver) = handler_with(movie_title());
+        let handler = handler.with_config_path(path);
+
+        let got = ok_result(
+            call(
+                &handler,
+                "config_get",
+                json!({ "key": "download.max_attempts" }),
+            )
+            .await,
+        );
+        assert!(got["value"].is_number(), "дефолт доступен: {got:?}");
+
+        let set = ok_result(
+            call(
+                &handler,
+                "config_set",
+                json!({ "key": "download.max_attempts", "value": "7" }),
+            )
+            .await,
+        );
+        assert_eq!(set["value"], "7");
+        let got = ok_result(
+            call(
+                &handler,
+                "config_get",
+                json!({ "key": "download.max_attempts" }),
+            )
+            .await,
+        );
+        assert_eq!(got["value"], 7);
+
+        let missing = call(&handler, "config_get", json!({ "key": "nope.nope" })).await;
+        assert!(!missing.ok);
+        assert_eq!(missing.error.unwrap().code, "not_found");
+
+        let reset = ok_result(call(&handler, "config_reset", Value::Null).await);
+        assert!(reset["reset"].as_bool().unwrap());
     }
 
     #[tokio::test]
