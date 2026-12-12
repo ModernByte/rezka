@@ -14,6 +14,7 @@
 #![forbid(unsafe_code)]
 
 mod error;
+pub mod guard;
 pub mod http;
 
 pub use error::HttpError;

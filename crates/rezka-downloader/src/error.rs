@@ -27,6 +27,10 @@ impl From<rezka_net::HttpError> for DownloadError {
     fn from(err: rezka_net::HttpError) -> Self {
         match err {
             rezka_net::HttpError::Transient(message) => DownloadError::Transient(message),
+            rezka_net::HttpError::RateLimited(remaining) => DownloadError::Transient(format!(
+                "сайт ограничил запросы, повтор через {} с",
+                remaining.as_secs().max(1)
+            )),
             rezka_net::HttpError::Challenge(message) => DownloadError::Challenge(message),
             // 404/410, HTML вместо файла, 416 и прочие статусы: ссылка
             // нерабочая, повторять её бессмысленно — нужен новый resolve.

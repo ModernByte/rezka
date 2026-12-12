@@ -32,6 +32,10 @@ impl From<HttpError> for ResolveError {
     fn from(err: HttpError) -> Self {
         match err {
             HttpError::Transient(message) => ResolveError::Transient(message),
+            HttpError::RateLimited(remaining) => ResolveError::Transient(format!(
+                "сайт ограничил запросы, повтор через {} с",
+                remaining.as_secs().max(1)
+            )),
             HttpError::Challenge(message) => ResolveError::Challenge(message),
             HttpError::NotFound(message) | HttpError::RangeNotSatisfiable(message) => {
                 ResolveError::Permanent(message)

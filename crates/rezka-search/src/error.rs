@@ -29,6 +29,10 @@ impl From<rezka_net::HttpError> for SearchError {
     fn from(err: rezka_net::HttpError) -> Self {
         match err {
             rezka_net::HttpError::Transient(message) => SearchError::Transient(message),
+            rezka_net::HttpError::RateLimited(remaining) => SearchError::Transient(format!(
+                "сайт ограничил запросы, повтор через {} с",
+                remaining.as_secs().max(1)
+            )),
             rezka_net::HttpError::Challenge(message) => SearchError::Challenge(message),
             rezka_net::HttpError::NotFound(message)
             | rezka_net::HttpError::RangeNotSatisfiable(message) => SearchError::Backend(message),

@@ -59,3 +59,4 @@
 | [0030](0030-daemon-autostart-and-notifications.md) | Автозапуск демона и уведомления о завершении | accepted |
 | [0031](0031-rating-pool-and-cache.md) | Отдельный пул и персистентный кеш рейтингов | accepted |
 | [0032](0032-browse-views.md) | Виды каталога, возврат из карточки, старт на «Популярном» | accepted |
+| [0033](0033-anti-ban-guard.md) | Анти-бан: пейсинг и circuit breaker на хост | accepted |

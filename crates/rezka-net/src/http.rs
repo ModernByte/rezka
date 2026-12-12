@@ -187,6 +187,8 @@ impl HttpClient {
     /// Загружает URL и возвращает тело как байты.
     pub async fn get_bytes(&self, url: &Url) -> Result<Vec<u8>, HttpError> {
         ensure_safe_url(url)?;
+        let host = url.host_str().unwrap_or_default().to_string();
+        crate::guard::before_request(&host).await?;
         let _permit = self.acquire_host(url).await?;
 
         let response = self
@@ -199,11 +201,26 @@ impl HttpClient {
             .send()
             .await
             .map_err(map_request_error)?;
+        let status = response.status();
+        let retry_after = retry_after(response.headers());
 
-        let body = self.read_success(response).await?;
+        let body = match self.read_success(response).await {
+            Ok(body) => body,
+            Err(err) => {
+                crate::guard::note_result(&host, status.as_u16(), retry_after, Some(&err));
+                return Err(err);
+            }
+        };
         if looks_like_challenge(&String::from_utf8_lossy(&body)) {
+            crate::guard::note_result(
+                &host,
+                status.as_u16(),
+                retry_after,
+                Some(&HttpError::Challenge("проверка браузера".into())),
+            );
             return Err(HttpError::Challenge("страница проверки браузера".into()));
         }
+        crate::guard::note_result(&host, status.as_u16(), retry_after, None);
         Ok(body)
     }
 
@@ -217,6 +234,8 @@ impl HttpClient {
         form: &[(&str, &str)],
     ) -> Result<serde_json::Value, HttpError> {
         ensure_safe_url(url)?;
+        let host = url.host_str().unwrap_or_default().to_string();
+        crate::guard::before_request(&host).await?;
         let _permit = self.acquire_host(url).await?;
 
         let response = self
@@ -235,14 +254,28 @@ impl HttpClient {
             .send()
             .await
             .map_err(map_request_error)?;
+        let status = response.status();
+        let retry_after = retry_after(response.headers());
 
-        let body = self.read_success(response).await?;
+        let body = match self.read_success(response).await {
+            Ok(body) => body,
+            Err(err) => {
+                crate::guard::note_result(&host, status.as_u16(), retry_after, Some(&err));
+                return Err(err);
+            }
+        };
         let text = String::from_utf8_lossy(&body);
 
         if looks_like_challenge(&text) {
+            crate::guard::note_result(
+                &host,
+                status.as_u16(),
+                retry_after,
+                Some(&HttpError::Challenge("проверка браузера".into())),
+            );
             return Err(HttpError::Challenge("страница проверки браузера".into()));
         }
-
+        crate::guard::note_result(&host, status.as_u16(), retry_after, None);
         serde_json::from_str(&text).map_err(|err| HttpError::Parse(format!("ожидался JSON: {err}")))
     }
 
@@ -259,6 +292,8 @@ impl HttpClient {
         if_range: Option<&str>,
     ) -> Result<HttpStream, HttpError> {
         ensure_safe_url(url)?;
+        let host = url.host_str().unwrap_or_default().to_string();
+        crate::guard::before_request(&host).await?;
         let permit = self.acquire_host(url).await?;
 
         let mut request = self.inner.get(url.as_str()).header(
@@ -274,27 +309,34 @@ impl HttpClient {
 
         let response = request.send().await.map_err(map_request_error)?;
         let status = response.status();
+        let retry_after = retry_after(response.headers());
 
         if status == reqwest::StatusCode::RANGE_NOT_SATISFIABLE {
+            crate::guard::note_result(&host, status.as_u16(), retry_after, None);
             return Err(HttpError::RangeNotSatisfiable(format!("HTTP {status}")));
         }
         if !status.is_success() {
             let body = read_body_limited(response, self.max_body_bytes)
                 .await
                 .unwrap_or_default();
-            return Err(classify_status(status, &String::from_utf8_lossy(&body)));
+            let err = classify_status(status, &String::from_utf8_lossy(&body));
+            crate::guard::note_result(&host, status.as_u16(), retry_after, Some(&err));
+            return Err(err);
         }
 
         if is_html_response(&response) {
             let body = read_body_limited(response, self.max_body_bytes).await?;
             let text = String::from_utf8_lossy(&body);
-            return Err(if looks_like_challenge(&text) {
+            let err = if looks_like_challenge(&text) {
                 HttpError::Challenge("страница проверки браузера".into())
             } else {
                 HttpError::Parse("вместо файла получена HTML-страница".into())
-            });
+            };
+            crate::guard::note_result(&host, status.as_u16(), retry_after, Some(&err));
+            return Err(err);
         }
 
+        crate::guard::note_result(&host, status.as_u16(), retry_after, None);
         Ok(HttpStream {
             response,
             _permit: permit,
@@ -314,6 +356,8 @@ impl HttpClient {
         max_bytes: usize,
     ) -> Result<RangedBody, HttpError> {
         ensure_safe_url(url)?;
+        let host = url.host_str().unwrap_or_default().to_string();
+        crate::guard::before_request(&host).await?;
         let permit = self.acquire_host(url).await?;
 
         let response = self
@@ -329,24 +373,31 @@ impl HttpClient {
             .map_err(map_request_error)?;
 
         let status = response.status();
+        let retry_after = retry_after(response.headers());
         if status == reqwest::StatusCode::RANGE_NOT_SATISFIABLE {
+            crate::guard::note_result(&host, status.as_u16(), retry_after, None);
             return Err(HttpError::RangeNotSatisfiable(format!("HTTP {status}")));
         }
         if !status.is_success() {
             let body = read_body_limited(response, self.max_body_bytes)
                 .await
                 .unwrap_or_default();
-            return Err(classify_status(status, &String::from_utf8_lossy(&body)));
+            let err = classify_status(status, &String::from_utf8_lossy(&body));
+            crate::guard::note_result(&host, status.as_u16(), retry_after, Some(&err));
+            return Err(err);
         }
         if is_html_response(&response) {
             let body = read_body_limited(response, self.max_body_bytes).await?;
             let text = String::from_utf8_lossy(&body);
-            return Err(if looks_like_challenge(&text) {
+            let err = if looks_like_challenge(&text) {
                 HttpError::Challenge("страница проверки браузера".into())
             } else {
                 HttpError::Parse("вместо файла получена HTML-страница".into())
-            });
+            };
+            crate::guard::note_result(&host, status.as_u16(), retry_after, Some(&err));
+            return Err(err);
         }
+        crate::guard::note_result(&host, status.as_u16(), retry_after, None);
 
         let partial = status == reqwest::StatusCode::PARTIAL_CONTENT;
         let total = response
@@ -487,11 +538,22 @@ fn is_html_response(response: &reqwest::Response) -> bool {
         .unwrap_or(false)
 }
 
+/// `Retry-After` (секунды) из заголовков, если он есть.
+fn retry_after(headers: &reqwest::header::HeaderMap) -> Option<std::time::Duration> {
+    let value = headers.get(reqwest::header::RETRY_AFTER)?.to_str().ok()?;
+    value
+        .trim()
+        .parse::<u64>()
+        .ok()
+        .map(std::time::Duration::from_secs)
+}
+
 fn classify_status(status: reqwest::StatusCode, body: &str) -> HttpError {
     if looks_like_challenge(body) {
         return HttpError::Challenge(format!("HTTP {status}: проверка браузера"));
     }
     match status.as_u16() {
+        403 => HttpError::Challenge(format!("HTTP {status}: доступ ограничен")),
         408 | 425 | 429 => HttpError::Transient(format!("HTTP {status}")),
         404 | 410 => HttpError::NotFound(format!("HTTP {status}")),
         code if (500..=599).contains(&code) => HttpError::Transient(format!("HTTP {status}")),
