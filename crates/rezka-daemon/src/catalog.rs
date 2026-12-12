@@ -114,6 +114,32 @@ impl Catalog {
         tx.commit()
     }
 
+    /// Сколько ссылок из набора ещё нет в каталоге.
+    pub fn count_new(&self, items: &[SearchResult]) -> rusqlite::Result<usize> {
+        let mut stmt = self
+            .conn
+            .prepare_cached("SELECT EXISTS(SELECT 1 FROM catalog WHERE url = ?1)")?;
+        let mut new = 0;
+        for item in items {
+            let exists: bool = stmt.query_row([&item.url], |row| row.get(0))?;
+            if !exists {
+                new += 1;
+            }
+        }
+        Ok(new)
+    }
+
+    /// Помечает раздел законченным (страница без «ещё» или одни дубли).
+    pub fn mark_complete(&self, section: BrowseSection, page: u32) -> rusqlite::Result<()> {
+        self.conn.execute(
+            "INSERT INTO crawl_state(section, page, fetched_at, has_more, results)
+             VALUES(?1, ?2, ?3, 0, 0)
+             ON CONFLICT(section, page) DO UPDATE SET has_more = 0",
+            params![section.as_str(), page as i64, now_unix()],
+        )?;
+        Ok(())
+    }
+
     /// Дополняет каталог результатами поиска (без отметки обхода страницы).
     pub fn upsert_results(&self, items: &[SearchResult]) -> rusqlite::Result<()> {
         let now = now_unix();
@@ -498,12 +524,29 @@ pub async fn run_crawler(
         };
         match search.browse(section, page).await {
             Ok(page_data) => {
-                if let Ok(catalog) = catalog.lock()
-                    && let Err(err) = catalog.upsert_page(section, page, &page_data)
-                {
-                    tracing::warn!(error = %err, "каталог: не удалось сохранить страницу");
-                }
-                if config.warm_ratings {
+                let new = {
+                    let Ok(catalog) = catalog.lock() else {
+                        continue;
+                    };
+                    let new = catalog
+                        .count_new(&page_data.results)
+                        .unwrap_or(page_data.results.len());
+                    if let Err(err) = catalog.upsert_page(section, page, &page_data) {
+                        tracing::warn!(error = %err, "каталог: не удалось сохранить страницу");
+                    }
+                    new
+                };
+                // Пагинация может отдавать ту же страницу — если новых ссылок
+                // нет, раздел закончен (иначе обходчик молотит дубли).
+                if page_data.results.is_empty() || (page > 0 && new == 0) {
+                    if let Ok(catalog) = catalog.lock() {
+                        let _ = catalog.mark_complete(section, page);
+                    }
+                    tracing::info!(
+                        section = section.as_str(),
+                        "каталог: раздел закончен (нет новых)"
+                    );
+                } else if config.warm_ratings {
                     for item in &page_data.results {
                         if queue.len() >= MAX_RATING_QUEUE {
                             break;
@@ -590,6 +633,26 @@ mod tests {
             })
             .unwrap();
         assert_eq!(title, "Новое");
+    }
+
+    #[test]
+    fn detects_new_urls_and_completes_section() {
+        let catalog = Catalog::open_in_memory().unwrap();
+        let page0 = page(vec![item("u1", "A"), item("u2", "B")], true);
+        assert_eq!(catalog.count_new(&page0.results).unwrap(), 2);
+        catalog
+            .upsert_page(BrowseSection::Films, 0, &page0)
+            .unwrap();
+        assert_eq!(catalog.count_new(&page0.results).unwrap(), 0);
+        // Страница 1 — те же ссылки: раздел помечаем законченным.
+        catalog
+            .upsert_page(BrowseSection::Films, 1, &page0)
+            .unwrap();
+        catalog.mark_complete(BrowseSection::Films, 1).unwrap();
+        assert_eq!(
+            catalog.next_target(&[BrowseSection::Films], 10).unwrap(),
+            None
+        );
     }
 
     #[test]
