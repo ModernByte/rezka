@@ -217,6 +217,21 @@
 
 ---
 
+## Phase 3.5 — локальный каталог метаданных · P2
+
+Постепенно сформировать локальную базу метаданных и искать сначала в ней —
+[ADR-0034](../adr/0034-local-catalog.md),
+[research/catalog-database.md](../research/catalog-database.md).
+
+- [ ] Каталог в SQLite (`catalog.db`) + обход списков с бюджетом/простоем —
+  FR-203/204
+- [ ] Локальный поиск (FTS5) + fallback на сайт, merge по URL — FR-205
+- [ ] Прогрев рейтингов из очереди (бюджет/TTL) — FR-206
+- [ ] Актуализация (TTL, `missed_passes`, скрытие) — FR-207
+- [ ] Прогресс в `doctor`, конфиг `[catalog]` — FR-208/209
+
+---
+
 ## Phase 4 — Улучшения сверх оригинала · P3
 
 - [ ] Умные defaults (preferred quality/voices, last-used) — FR-047/048

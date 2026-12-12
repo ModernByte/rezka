@@ -3,6 +3,21 @@
 Формат основан на [Keep a Changelog](https://keepachangelog.com/ru/1.1.0/).
 Версионирование — [SemVer](https://semver.org/lang/ru/).
 
+## [0.52.1] - 2026-12-12
+
+### Docs
+
+- Зафиксирован план **локального каталога метаданных** (FR-203…209,
+  [ADR-0034](docs/adr/0034-local-catalog.md),
+  [research/catalog-database.md](docs/research/catalog-database.md)):
+  постепенный фоновый обход разделов с бюджетом/простоем, локальный поиск
+  (FTS5) с fallback на сайт, прогрев рейтингов, актуализация (TTL,
+  `missed_passes`). Реализация — фазами.
+
+### Notes
+
+- Код не менялся; тесты — **473**.
+
 ## [0.52.0] - 2026-12-12
 
 ### Fixed
