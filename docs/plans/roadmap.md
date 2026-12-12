@@ -204,7 +204,7 @@
 - [x] `rezka config reset` / `cache clear` / `factory-reset` — FR-092/093/096
 - [ ] `rezka doctor` — полная диагностика (`--watch`) — FR-097;
   `history clear` — вместе с историей (FR-095)
-- [ ] Compaction event log — FR-081
+- [x] Compaction event log — FR-081
 - [ ] Хорошие человекочитаемые ошибки + действия
 - [ ] Экран деталей job и настройки в TUI — FR-133/135
 - [x] Prefetch следующей страницы поиска/каталога — FR-154,
@@ -242,7 +242,7 @@
 - [ ] Batch-добавление URL — FR-009
 - [ ] Priority queue в runtime — FR-058/111
 - [ ] Disk space guard — FR-112
-- [ ] Статистика — FR-104
+- [x] Статистика (FR-104: IPC `stats` + `rezka stats`)
 - [ ] Экспорт/импорт очереди и истории — FR-114
 - [ ] Пресеты настроек — FR-113
 - [ ] Поток логов в TUI — FR-136

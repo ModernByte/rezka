@@ -48,7 +48,7 @@ pub use search::{
 pub use status::{ArtifactStatus, ArtifactTransitionError, JobStatus, JobTransitionError};
 pub use store::{
     CURRENT_SCHEMA_VERSION, HistoryEntry, RecoveryPolicy, RecoveryReport, Store, StoreError,
-    StoredEvent,
+    StoreStats, StoredEvent,
 };
 pub use title::{
     Episode, EpisodeParseError, EpisodeRange, EpisodeRef, RangeEnd, RangeError, RangeParseError,

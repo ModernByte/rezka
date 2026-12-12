@@ -144,6 +144,7 @@ async fn main() -> ExitCode {
             Some(HistoryCmd::Clear) => client_history_clear(&socket, json).await,
             None => client_history(&socket, limit, json).await,
         },
+        Command::Stats { json } => client_stats(&socket, json).await,
         Command::Priority { id, priority, json } => {
             client_set_priority(&socket, id, priority, json).await
         }
@@ -473,6 +474,36 @@ async fn client_history(socket: &Path, limit: u32, json: bool) -> ExitCode {
             item["title"].as_str().unwrap_or("")
         );
     }
+    ExitCode::from(exit_code::OK)
+}
+
+async fn client_stats(socket: &Path, json: bool) -> ExitCode {
+    let mut client = match connect_client(socket).await {
+        Ok(client) => client,
+        Err(code) => return code,
+    };
+    let result = match call_json(&mut client, "stats", Value::Null).await {
+        Ok(result) => result,
+        Err(code) => return code,
+    };
+    if json {
+        return print_json(&result);
+    }
+    let field = |name: &str| result[name].as_u64().unwrap_or(0);
+    println!(
+        "очередь:   {}  (активных: {}, на паузе: {})",
+        field("queued"),
+        field("active"),
+        field("paused")
+    );
+    println!(
+        "завершено: {}  ошибок: {}  отменено: {}",
+        field("completed"),
+        field("failed"),
+        field("cancelled")
+    );
+    println!("скачано:   {}", format_bytes(field("bytes_downloaded")));
+    println!("событий:   {}", field("events"));
     ExitCode::from(exit_code::OK)
 }
 

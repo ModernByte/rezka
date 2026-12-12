@@ -1,6 +1,6 @@
 # SPEC 003: IPC-протокол
 
-- **Статус:** accepted (v0.60.0, protocol v14)
+- **Статус:** accepted (v0.61.0, protocol v15)
 - **Дата:** 2026-12-03
 - **Требования:** FR-070, FR-071, FR-072
 - **Связанные:** ADR-0002, ADR-0014, [`../architecture/ipc-protocol.md`](../architecture/ipc-protocol.md)
@@ -66,6 +66,7 @@
 | `get` | детали job |
 | `history` | история завершённых задач (FR-100) |
 | `history_clear` | очистить историю (FR-095) |
+| `stats` | агрегированная статистика (FR-104) |
 | `pause` / `resume` | приостановить / возобновить |
 | `cancel` | отменить |
 | `retry` | повторить failed |
@@ -75,10 +76,10 @@
 | `subscribe` | подписка на поток событий |
 | `doctor` | диагностика |
 
-> **Реализация v0.60:** работают `hello`, `ping`, `add`, `search`, `resolve`,
+> **Реализация v0.61:** работают `hello`, `ping`, `add`, `search`, `resolve`,
 > `poster`, `probe`, `browse`, `rating`, `rating_batch`, `list`, `get`,
-> `history`, `history_clear`, `pause`, `resume`, `cancel`, `retry`, `remove`,
-> `set_priority`, `subscribe`, `doctor`;
+> `history`, `history_clear`, `stats`, `pause`, `resume`, `cancel`, `retry`,
+> `remove`, `set_priority`, `subscribe`, `doctor`;
 > загрузчик в демоне обновляет статусы и прогресс, `get` отдаёт `files`.
 > Остальные команды — контракт на будущее.
 
@@ -158,6 +159,23 @@
 - В историю попадают завершённые задачи (`completed`/`failed`/`cancelled`); она
   переживает удаление из очереди и очищается `history_clear`
   (`{ "removed": 42 }`).
+
+### Статистика (`stats`)
+
+```json
+{ "id": "s1", "cmd": "stats", "params": {} }
+```
+
+Ответ — агрегаты по очереди и истории:
+
+```json
+{ "queued": 2, "active": 1, "paused": 0, "completed": 40, "failed": 3,
+  "cancelled": 1, "bytes_downloaded": 1234567890, "events": 512 }
+```
+
+- `queued` — `pending` + `ready`; `active` — `resolving` + `downloading`;
+  `completed`/`failed`/`cancelled` — из истории (FR-100); `bytes_downloaded` —
+  сумма по истории; `events` — размер лога событий.
 
 ### Карточка тайтла (`resolve`)
 
@@ -406,7 +424,7 @@
 Первое сообщение соединения:
 
 ```json
-{ "cmd": "hello", "params": { "protocol_version": 14, "client": "noctalia-plugin/0.1" } }
+{ "cmd": "hello", "params": { "protocol_version": 15, "client": "noctalia-plugin/0.1" } }
 ```
 
 Сервер отвечает поддерживаемой версией и списком capabilities. Несовместимость
@@ -424,7 +442,8 @@ v9 — команда `remove` (удаление задач вместе с фа
 v10 — команда `browse` (разделы каталога); v11 — команда `rating`
 (рейтинг для сетки); v12 — `add.subtitle_langs` и языки субтитров в
 ответе (`files[].language`, FR-031/044); v13 — команда `rating_batch`
-(FR-173); v14 — команды `history`/`history_clear` (FR-100/095).
+(FR-173); v14 — команды `history`/`history_clear` (FR-100/095); v15 — команда
+`stats` (FR-104).
 
 ## Ошибки
 

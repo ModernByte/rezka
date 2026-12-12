@@ -20,7 +20,8 @@ use rezka_core::{BrowseSection, Priority};
 /// v11: команда `rating` — лёгкий рейтинг тайтла для сетки.
 /// v13: команда `rating_batch` — пачка лёгких рейтингов одним запросом.
 /// v14: команды `history`/`history_clear` — история загрузок (FR-100/095).
-pub const PROTOCOL_VERSION: u32 = 14;
+/// v15: команда `stats` — агрегированная статистика (FR-104).
+pub const PROTOCOL_VERSION: u32 = 15;
 
 /// Входящий запрос от клиента.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

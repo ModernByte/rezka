@@ -49,6 +49,29 @@ pub struct RecoveryReport {
     pub paused: usize,
 }
 
+/// Агрегированная статистика хранилища (FR-104).
+///
+/// Считается по таблицам `jobs` (очередь) и `history` (архив).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StoreStats {
+    /// В очереди: `pending` + `ready`.
+    pub queued: u64,
+    /// Активные: `resolving` + `downloading`.
+    pub active: u64,
+    /// На паузе.
+    pub paused: u64,
+    /// Завершено успешно (история).
+    pub completed: u64,
+    /// Завершено с ошибкой (история).
+    pub failed: u64,
+    /// Отменено (история).
+    pub cancelled: u64,
+    /// Всего скачано байт (по истории).
+    pub bytes_downloaded: u64,
+    /// Событий в логе.
+    pub events: u64,
+}
+
 /// Запись истории завершённой задачи (FR-100).
 ///
 /// Хранится отдельно от `jobs`: `clear`/`remove` очереди историю не трогают.
@@ -377,6 +400,55 @@ impl Store {
     /// Очищает историю. Возвращает число удалённых записей.
     pub fn clear_history(&self) -> Result<usize, StoreError> {
         Ok(self.conn.execute("DELETE FROM history", [])?)
+    }
+
+    // ---- Статистика (FR-104) ----
+
+    /// Агрегированная статистика очереди и истории.
+    pub fn stats(&self) -> Result<StoreStats, StoreError> {
+        let mut stats = StoreStats::default();
+
+        let mut stmt = self
+            .conn
+            .prepare("SELECT status, COUNT(*) FROM jobs GROUP BY status")?;
+        let rows = stmt.query_map([], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?))
+        })?;
+        for row in rows {
+            let (status, count) = row?;
+            let count = count.max(0) as u64;
+            match status.as_str() {
+                "pending" | "ready" => stats.queued += count,
+                "resolving" | "downloading" => stats.active += count,
+                "paused" => stats.paused += count,
+                _ => {}
+            }
+        }
+
+        let mut stmt = self.conn.prepare(
+            "SELECT status, COUNT(*), COALESCE(SUM(bytes), 0) FROM history GROUP BY status",
+        )?;
+        let rows = stmt.query_map([], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, i64>(1)?,
+                row.get::<_, i64>(2)?,
+            ))
+        })?;
+        for row in rows {
+            let (status, count, bytes) = row?;
+            let count = count.max(0) as u64;
+            stats.bytes_downloaded += bytes.max(0) as u64;
+            match status.as_str() {
+                "completed" => stats.completed += count,
+                "failed" => stats.failed += count,
+                "cancelled" => stats.cancelled += count,
+                _ => {}
+            }
+        }
+
+        stats.events = self.event_count()?.max(0) as u64;
+        Ok(stats)
     }
 
     // ---- Recovery ----
@@ -786,6 +858,41 @@ mod tests {
         assert_eq!(items.len(), 2, "limit ограничивает выборку");
         assert_eq!(items[0].job_id, "j1", "свежие сверху");
         assert_eq!(items[1].job_id, "j2");
+    }
+
+    #[test]
+    fn stats_counts_queue_and_history() {
+        let store = Store::open_in_memory().unwrap();
+
+        let mut active = DownloadJob::new(
+            JobId::new("j1"),
+            title(),
+            VoiceId::new("v1"),
+            Quality::Q1080,
+        );
+        active.transition(JobStatus::Resolving).unwrap();
+        active.transition(JobStatus::Ready).unwrap();
+        active.transition(JobStatus::Downloading).unwrap();
+        store.save_job(&active).unwrap();
+
+        let mut done = DownloadJob::new(
+            JobId::new("j2"),
+            title(),
+            VoiceId::new("v1"),
+            Quality::Q1080,
+        );
+        done.transition(JobStatus::Resolving).unwrap();
+        done.transition(JobStatus::Ready).unwrap();
+        done.transition(JobStatus::Downloading).unwrap();
+        done.transition(JobStatus::Completed).unwrap();
+        done.progress.downloaded_bytes = 1000;
+        store.save_job(&done).unwrap();
+
+        let stats = store.stats().unwrap();
+        assert_eq!(stats.active, 1);
+        assert_eq!(stats.queued, 0);
+        assert_eq!(stats.completed, 1);
+        assert_eq!(stats.bytes_downloaded, 1000);
     }
 
     #[test]
