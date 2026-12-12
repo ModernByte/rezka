@@ -193,7 +193,7 @@ pub async fn run(options: DaemonOptions) -> Result<(), DaemonError> {
     }
     let search = build_search(&config);
     let handler = Arc::new({
-        let handler = DaemonHandler::with_control(
+        let mut handler = DaemonHandler::with_control(
             store.clone(),
             resolver.clone(),
             notify.clone(),
@@ -207,10 +207,13 @@ pub async fn run(options: DaemonOptions) -> Result<(), DaemonError> {
         .with_prober(prober)
         .with_protocol(config.download.protocol)
         .with_events(events.clone());
-        match rating_cache {
-            Some(cache) => handler.with_rating_cache(cache),
-            None => handler,
+        if let Some(cache) = rating_cache {
+            handler = handler.with_rating_cache(cache);
         }
+        if let Some(catalog) = catalog.clone() {
+            handler = handler.with_catalog(catalog);
+        }
+        handler
     });
     if let Some(catalog) = catalog {
         tokio::spawn(catalog::run_crawler(

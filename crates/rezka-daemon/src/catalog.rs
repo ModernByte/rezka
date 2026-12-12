@@ -11,7 +11,9 @@ use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use rezka_core::{BrowseSection, CatalogConfig, Category, JobStatus, SearchPage, Store};
+use rezka_core::{
+    BrowseSection, CatalogConfig, Category, JobStatus, SearchPage, SearchResult, Store,
+};
 use rezka_search::SearchProvider;
 use rusqlite::params;
 
@@ -41,11 +43,20 @@ impl Catalog {
     }
 
     fn init(conn: rusqlite::Connection) -> rusqlite::Result<Self> {
+        let version: i64 = conn.query_row("PRAGMA user_version", [], |row| row.get(0))?;
+        if version < 2 {
+            // Каталог одноразовый: при смене схемы пересоздаём.
+            conn.execute_batch(
+                "DROP TABLE IF EXISTS catalog; DROP TABLE IF EXISTS crawl_state; PRAGMA user_version = 2;",
+            )?;
+        }
         conn.execute_batch(
             "CREATE TABLE IF NOT EXISTS catalog (
                  url TEXT PRIMARY KEY,
                  title TEXT NOT NULL,
+                 title_lower TEXT NOT NULL,
                  original_title TEXT,
+                 original_lower TEXT,
                  year INTEGER,
                  category TEXT,
                  country TEXT,
@@ -79,35 +90,7 @@ impl Catalog {
         let now = now_unix();
         let tx = self.conn.unchecked_transaction()?;
         for item in &data.results {
-            tx.execute(
-                "INSERT INTO catalog(url, title, original_title, year, category,
-                     country, genres, poster_url, section, page, first_seen_at, last_seen_at)
-                 VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?11)
-                 ON CONFLICT(url) DO UPDATE SET
-                     title = excluded.title,
-                     original_title = excluded.original_title,
-                     year = excluded.year,
-                     category = excluded.category,
-                     country = excluded.country,
-                     genres = excluded.genres,
-                     poster_url = excluded.poster_url,
-                     section = excluded.section,
-                     page = excluded.page,
-                     last_seen_at = excluded.last_seen_at",
-                params![
-                    item.url,
-                    item.title,
-                    item.original_title,
-                    item.year.map(i64::from),
-                    category_str(item.category),
-                    item.country,
-                    serde_json::to_string(&item.genres).unwrap_or_else(|_| "[]".to_string()),
-                    item.poster_url,
-                    section.as_str(),
-                    page as i64,
-                    now,
-                ],
-            )?;
+            upsert_item(&tx, item, section.as_str(), page, now)?;
         }
         tx.execute(
             "INSERT INTO crawl_state(section, page, fetched_at, has_more, results)
@@ -125,6 +108,85 @@ impl Catalog {
             ],
         )?;
         tx.commit()
+    }
+
+    /// Дополняет каталог результатами поиска (без отметки обхода страницы).
+    pub fn upsert_results(&self, items: &[SearchResult]) -> rusqlite::Result<()> {
+        let now = now_unix();
+        let tx = self.conn.unchecked_transaction()?;
+        for item in items {
+            upsert_item(&tx, item, "search", 0, now)?;
+        }
+        tx.commit()
+    }
+
+    /// Ищет в локальном каталоге: все слова запроса — подстрокой в названии.
+    pub fn search(
+        &self,
+        text: &str,
+        category: Option<&str>,
+        year: Option<u16>,
+        limit: usize,
+    ) -> rusqlite::Result<Vec<SearchResult>> {
+        let tokens: Vec<String> = text
+            .split_whitespace()
+            .map(str::to_lowercase)
+            .filter(|token| !token.is_empty())
+            .collect();
+        if tokens.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut sql = String::from(
+            "SELECT url, title, original_title, year, category, country, genres, poster_url
+             FROM catalog WHERE 1 = 1",
+        );
+        for _ in &tokens {
+            sql.push_str(" AND (title_lower LIKE ? OR original_lower LIKE ?)");
+        }
+        if category.is_some() {
+            sql.push_str(" AND category = ?");
+        }
+        if year.is_some() {
+            sql.push_str(" AND year = ?");
+        }
+        sql.push_str(" ORDER BY year DESC, title LIMIT ?");
+
+        let mut values: Vec<rusqlite::types::Value> = Vec::new();
+        for token in &tokens {
+            let pattern = format!("%{token}%");
+            values.push(rusqlite::types::Value::Text(pattern.clone()));
+            values.push(rusqlite::types::Value::Text(pattern));
+        }
+        if let Some(category) = category {
+            values.push(rusqlite::types::Value::Text(category.to_string()));
+        }
+        if let Some(year) = year {
+            values.push(rusqlite::types::Value::Integer(year as i64));
+        }
+        values.push(rusqlite::types::Value::Integer(limit.max(1) as i64));
+
+        let mut stmt = self.conn.prepare(&sql)?;
+        let rows = stmt.query_map(rusqlite::params_from_iter(values), |row| {
+            let category: Option<String> = row.get(4)?;
+            let genres: Option<String> = row.get(6)?;
+            let genres = genres
+                .as_deref()
+                .and_then(|json| serde_json::from_str::<Vec<String>>(json).ok())
+                .unwrap_or_default();
+            Ok(SearchResult {
+                url: row.get(0)?,
+                title: row.get(1)?,
+                original_title: row.get(2)?,
+                year: row.get::<_, Option<i64>>(3)?.map(|year| year as u16),
+                category: category.as_deref().and_then(parse_category_str),
+                rating: None,
+                country: row.get(5)?,
+                genres,
+                poster_url: row.get(7)?,
+                description: None,
+            })
+        })?;
+        rows.collect()
     }
 
     /// Следующая страница для обхода: первая необойдённая в пределах `max_pages`.
@@ -174,7 +236,7 @@ impl Catalog {
     }
 }
 
-fn category_str(category: Option<Category>) -> Option<&'static str> {
+pub(crate) fn category_str(category: Option<Category>) -> Option<&'static str> {
     match category {
         Some(Category::Film) => Some("film"),
         Some(Category::Series) => Some("series"),
@@ -182,6 +244,62 @@ fn category_str(category: Option<Category>) -> Option<&'static str> {
         Some(Category::Anime) => Some("anime"),
         None => None,
     }
+}
+
+fn parse_category_str(name: &str) -> Option<Category> {
+    match name {
+        "film" => Some(Category::Film),
+        "series" => Some(Category::Series),
+        "cartoon" => Some(Category::Cartoon),
+        "anime" => Some(Category::Anime),
+        _ => None,
+    }
+}
+
+fn upsert_item(
+    tx: &rusqlite::Transaction<'_>,
+    item: &SearchResult,
+    section: &str,
+    page: u32,
+    now: i64,
+) -> rusqlite::Result<()> {
+    tx.execute(
+        "INSERT INTO catalog(url, title, title_lower, original_title, original_lower,
+             year, category, country, genres, poster_url, section, page,
+             first_seen_at, last_seen_at)
+         VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?13)
+         ON CONFLICT(url) DO UPDATE SET
+             title = excluded.title,
+             title_lower = excluded.title_lower,
+             original_title = excluded.original_title,
+             original_lower = excluded.original_lower,
+             year = excluded.year,
+             category = excluded.category,
+             country = excluded.country,
+             genres = excluded.genres,
+             poster_url = excluded.poster_url,
+             section = excluded.section,
+             page = excluded.page,
+             last_seen_at = excluded.last_seen_at",
+        params![
+            item.url,
+            item.title,
+            item.title.to_lowercase(),
+            item.original_title,
+            item.original_title
+                .as_ref()
+                .map(|title| title.to_lowercase()),
+            item.year.map(i64::from),
+            category_str(item.category),
+            item.country,
+            serde_json::to_string(&item.genres).unwrap_or_else(|_| "[]".to_string()),
+            item.poster_url,
+            section,
+            page as i64,
+            now,
+        ],
+    )?;
+    Ok(())
 }
 
 fn now_unix() -> i64 {
@@ -404,6 +522,41 @@ mod tests {
             })
             .unwrap();
         assert_eq!(title, "Новое");
+    }
+
+    #[test]
+    fn search_finds_by_title_and_filters() {
+        let catalog = Catalog::open_in_memory().unwrap();
+        catalog
+            .upsert_results(&[
+                item("u1", "Матрица"),
+                item("u2", "Матрица: Перезагрузка"),
+                item("u3", "Дюна"),
+            ])
+            .unwrap();
+
+        assert_eq!(catalog.search("матрица", None, None, 10).unwrap().len(), 2);
+        assert_eq!(
+            catalog
+                .search("матрица перезагрузка", None, None, 10)
+                .unwrap()
+                .len(),
+            1
+        );
+        assert_eq!(
+            catalog
+                .search("дюна", Some("film"), Some(2026), 10)
+                .unwrap()
+                .len(),
+            1
+        );
+        assert!(
+            catalog
+                .search("дюна", Some("series"), None, 10)
+                .unwrap()
+                .is_empty(),
+            "фильтр категории применён"
+        );
     }
 
     #[test]

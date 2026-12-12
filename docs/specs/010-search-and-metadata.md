@@ -113,6 +113,9 @@ fetch_posters = true
   - В v0.16 транспорт вынесен в `rezka-net` (ADR-0012); `rezka-search`
     реэкспортирует `HttpClient`/`HttpOptions` и переводит `HttpError` в
     `SearchError`.
+  - Локальный поиск (0.54.0, ADR-0034): при `page = 0` сначала ищем в
+    `catalog.db` (подстрочно по названию + фильтры год/категория), при промахе —
+    сайт; результаты сайта дополняют каталог (merge по URL).
 - `rezka-search::parser` — `parse_search_page`:
   - карточки `.b-content__inline_item`: `url`, `title`, постер, год, категория
     (`films`/`series`/`cartoons`/`animation`);
