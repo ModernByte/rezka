@@ -206,6 +206,18 @@ pub enum Command {
         #[arg(long)]
         files: bool,
     },
+    /// Очистить кэш (постеры, рейтинги, локальный каталог).
+    Cache {
+        /// Действие с кэшем.
+        #[command(subcommand)]
+        cmd: CacheCmd,
+    },
+    /// Удалить все данные Rezka: очередь, конфиг и кэш.
+    FactoryReset {
+        /// Не спрашивать подтверждение.
+        #[arg(long)]
+        yes: bool,
+    },
     /// Изменить приоритет задачи в очереди.
     Priority {
         /// Идентификатор задачи.
@@ -263,6 +275,13 @@ impl From<PriorityArg> for Priority {
             PriorityArg::High => Priority::High,
         }
     }
+}
+
+/// Подкоманды `rezka cache`.
+#[derive(Debug, Subcommand)]
+pub enum CacheCmd {
+    /// Удалить кэш (постеры, рейтинги, локальный каталог).
+    Clear,
 }
 
 /// Подкоманды `rezka config`.
