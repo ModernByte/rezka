@@ -11,6 +11,7 @@ mod events;
 mod handler;
 mod notify;
 mod posters;
+mod rating_cache;
 
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -82,28 +83,61 @@ pub struct DaemonOptions {
 
 /// Создаёт resolver с failover по зеркалам из конфига (или встроенным).
 pub fn build_resolver(config: &Config) -> Result<Arc<dyn Resolver>, ResolveError> {
-    let mirrors: Vec<&str> = if config.resolver.mirrors.is_empty() {
-        DEFAULT_MIRRORS.to_vec()
-    } else {
-        config.resolver.mirrors.iter().map(String::as_str).collect()
-    };
-    let resolver = MirrorResolver::with_options(
-        &mirrors,
-        HttpOptions {
-            per_host_limit: config.resolver.per_host_limit.max(1) as usize,
-            ..HttpOptions::default()
-        },
-    )?;
+    let resolver = build_mirror_resolver(config, config.resolver.per_host_limit as usize)?;
     Ok(Arc::new(LimitedResolver::new(
         resolver,
         config.resolver.max_concurrent_resolves.max(1) as usize,
     )?))
 }
 
+/// Резолвер к зеркалам с заданным per-host лимитом.
+fn build_mirror_resolver(config: &Config, per_host: usize) -> Result<MirrorResolver, ResolveError> {
+    let mirrors: Vec<&str> = if config.resolver.mirrors.is_empty() {
+        DEFAULT_MIRRORS.to_vec()
+    } else {
+        config.resolver.mirrors.iter().map(String::as_str).collect()
+    };
+    MirrorResolver::with_options(
+        &mirrors,
+        HttpOptions {
+            per_host_limit: per_host.max(1),
+            ..HttpOptions::default()
+        },
+    )
+}
+
+/// Отдельный пул для рейтингов (FR-194): свой per-host лимит и декоратор,
+/// чтобы пачка рейтингов не упиралась в строгий `per_host_limit` резолвера и
+/// не вытесняла `resolve` карточки.
+fn build_rating_resolver(config: &Config) -> Result<Arc<dyn Resolver>, ResolveError> {
+    let limit = config.resolver.rating_concurrency.max(1) as usize;
+    let resolver = build_mirror_resolver(config, limit)?;
+    Ok(Arc::new(LimitedResolver::new(resolver, limit)?))
+}
+
+/// Открывает персистентный кеш рейтингов (FR-172). При ошибке демон
+/// продолжает работать без кеша.
+fn open_rating_cache(
+    cache_dir: &Path,
+    config: &Config,
+) -> Option<Arc<Mutex<rating_cache::RatingCache>>> {
+    let path = cache_dir.join("ratings.db");
+    let ttl = Duration::from_secs(config.resolver.rating_cache_ttl_hours.max(1) * 3600);
+    let capacity = config.resolver.rating_cache_capacity.max(1) as usize;
+    match rating_cache::RatingCache::open(&path, ttl, capacity) {
+        Ok(cache) => Some(Arc::new(Mutex::new(cache))),
+        Err(err) => {
+            tracing::warn!(path = %path.display(), error = %err, "кеш рейтингов недоступен");
+            None
+        }
+    }
+}
+
 /// Запускает демон до получения сигнала остановки.
 pub async fn run(options: DaemonOptions) -> Result<(), DaemonError> {
     let config = Config::load_or_default(&options.config_path)?;
     ensure_private_dir(&options.data_dir)?;
+    ensure_private_dir(&options.cache_dir)?;
     let db_path = options.data_dir.join("rezka.db");
     let policy = config.recovery.on_interrupt;
 
@@ -117,6 +151,8 @@ pub async fn run(options: DaemonOptions) -> Result<(), DaemonError> {
 
     let store = Arc::new(Mutex::new(store));
     let resolver = build_resolver(&config)?;
+    let rating_resolver = build_rating_resolver(&config)?;
+    let rating_cache = open_rating_cache(&options.cache_dir, &config);
     let downloader: Arc<dyn Downloader> = Arc::new(LimitedDownloader::new(
         PureRustDownloader::with_options(pure_rust_options(&config))?,
         config.download.max_concurrent_downloads.max(1) as usize,
@@ -136,20 +172,25 @@ pub async fn run(options: DaemonOptions) -> Result<(), DaemonError> {
     if config.notify.enabled {
         spawn_notifications(&events, store.clone());
     }
-    let handler = Arc::new(
-        DaemonHandler::with_control(
+    let handler = Arc::new({
+        let handler = DaemonHandler::with_control(
             store.clone(),
             resolver.clone(),
             notify.clone(),
             config.failure,
             control.clone(),
         )
+        .with_rating_resolver(rating_resolver)
         .with_search(build_search(&config))
         .with_posters(posters)
         .with_prober(prober)
         .with_protocol(config.download.protocol)
-        .with_events(events.clone()),
-    );
+        .with_events(events.clone());
+        match rating_cache {
+            Some(cache) => handler.with_rating_cache(cache),
+            None => handler,
+        }
+    });
     let runner = DownloadRunner::new(
         store,
         resolver,

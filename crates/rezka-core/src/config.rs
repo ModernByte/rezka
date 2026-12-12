@@ -142,6 +142,16 @@ pub struct ResolverConfig {
     pub max_concurrent_resolves: u32,
     /// Лимит соединений к одному хосту.
     pub per_host_limit: u32,
+    /// Одновременных запросов рейтингов (отдельный пул, FR-194).
+    ///
+    /// Рейтинги грузятся пачкой для видимых ячеек и идут своим пулом, чтобы
+    /// не упираться в строгий `per_host_limit` и не вытеснять `resolve`
+    /// карточки.
+    pub rating_concurrency: u32,
+    /// TTL персистентного кеша рейтингов, часы (FR-172).
+    pub rating_cache_ttl_hours: u64,
+    /// Ёмкость персистентного кеша рейтингов (число URL, FR-172).
+    pub rating_cache_capacity: u32,
     /// TTL кэша resolve, секунды.
     pub cache_ttl_secs: u64,
     /// Разрешить headless-fallback.
@@ -154,6 +164,9 @@ impl Default for ResolverConfig {
             mirrors: Vec::new(),
             max_concurrent_resolves: 2,
             per_host_limit: 1,
+            rating_concurrency: 6,
+            rating_cache_ttl_hours: 168,
+            rating_cache_capacity: 5000,
             cache_ttl_secs: 300,
             headless_fallback: false,
         }
@@ -508,6 +521,15 @@ impl Config {
         if self.resolver.per_host_limit == 0 {
             errors.push("resolver.per_host_limit должен быть ≥ 1".into());
         }
+        if self.resolver.rating_concurrency == 0 {
+            errors.push("resolver.rating_concurrency должен быть ≥ 1".into());
+        }
+        if self.resolver.rating_cache_ttl_hours == 0 {
+            errors.push("resolver.rating_cache_ttl_hours должен быть ≥ 1".into());
+        }
+        if self.resolver.rating_cache_capacity == 0 {
+            errors.push("resolver.rating_cache_capacity должен быть ≥ 1".into());
+        }
         if self.tui.rating_concurrency == 0 {
             errors.push("tui.rating_concurrency должен быть ≥ 1".into());
         }
@@ -731,6 +753,14 @@ mod tests {
         assert_eq!(config.daemon.autostart, Autostart::Disabled);
         assert!(!config.daemon.auto_start);
         assert!(!config.notify.enabled);
+    }
+
+    #[test]
+    fn resolver_rating_pool_and_cache_defaults() {
+        let resolver = ResolverConfig::default();
+        assert_eq!(resolver.rating_concurrency, 6);
+        assert_eq!(resolver.rating_cache_ttl_hours, 168);
+        assert_eq!(resolver.rating_cache_capacity, 5000);
     }
 
     #[test]

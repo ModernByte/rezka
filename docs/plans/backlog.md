@@ -94,6 +94,8 @@
 | FR-131 | Экран поиска с результатами | [011](../specs/011-tui.md) | Done |
 | FR-132 | Экран очереди с прогрессом | [011](../specs/011-tui.md) | Done |
 | FR-015 | Предпросмотр постера в форме | [011](../specs/011-tui.md) | Todo |
+| FR-172 | Персистентный кэш рейтингов (`cache_dir/ratings.db`, TTL/LRU) | [004](../specs/004-resolver.md) | Done |
+| FR-194 | Отдельный пул рейтингов (`[resolver].rating_concurrency`) | [004](../specs/004-resolver.md) | Done |
 
 ### Phase 2.7 — запуск и уведомления
 
