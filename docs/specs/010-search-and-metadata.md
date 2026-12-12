@@ -106,6 +106,9 @@ fetch_posters = true
   - таймауты (20 с запрос, 5 с соединение), ≤5 редиректов, тело ≤2 МиБ;
   - классификация ошибок: `Transient` (сеть/429/5xx), `Challenge`
     (Cloudflare/DDoS-Guard/Anubis), `NotFound` (404/410), `Backend`;
+  - `403` трактуется как `Challenge` (анти-бот), а не «backend»;
+  - глобальный предохранитель (ADR-0033): пейсинг 300 мс на хост, circuit
+    breaker на 403/429/5xx/challenge с backoff 30с→10мин, `Retry-After`;
   - `HttpOptions` позволяет переопределить таймауты, User-Agent и лимиты.
   - В v0.16 транспорт вынесен в `rezka-net` (ADR-0012); `rezka-search`
     реэкспортирует `HttpClient`/`HttpOptions` и переводит `HttpError` в

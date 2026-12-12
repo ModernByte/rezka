@@ -20,6 +20,12 @@ use crate::{
 pub fn draw(frame: &mut Frame<'_>, app: &mut App) {
     let area = frame.area();
     app.set_terminal_size(area.width, area.height);
+    // Статусные сообщения — как всплывающие; футер всегда с подсказками.
+    if !app.status.is_empty() {
+        let text = std::mem::take(&mut app.status);
+        app.notify(text);
+    }
+    app.clear_expired_toast();
     let mode = app.layout_mode();
     app.hits = crate::HitAreas::default();
 
@@ -41,6 +47,7 @@ pub fn draw(frame: &mut Frame<'_>, app: &mut App) {
     if app.pending_remove.is_some() {
         draw_remove_confirm(frame, area, app);
     }
+    draw_toast(frame, area, app);
 }
 
 // ---------------------------------------------------------------------------
@@ -2232,18 +2239,8 @@ fn draw_daemon_banner(frame: &mut Frame<'_>, area: Rect, app: &App) {
 }
 
 fn draw_footer(frame: &mut Frame<'_>, area: Rect, app: &App, mode: LayoutMode) {
-    let status = if app.status.is_empty() {
-        None
-    } else {
-        Some(app.status.as_str())
-    };
     let line = if app.input_mode {
         key_hints(&[("Enter", "искать"), ("Esc", "отмена"), ("^C", "выход")])
-    } else if let Some(status) = status {
-        Line::from(Span::styled(
-            format!(" {status}"),
-            Style::default().fg(theme::MUTED),
-        ))
     } else if app.screen == Screen::Browse {
         key_hints(&[
             ("↑↓←→", "Навигация"),
@@ -2279,6 +2276,38 @@ fn draw_footer(frame: &mut Frame<'_>, area: Rect, app: &App, mode: LayoutMode) {
         key_hints(&[("↑↓", "Навигация"), ("Enter", "Выбор"), ("Esc", "Выход")])
     };
     frame.render_widget(Paragraph::new(line), area);
+}
+
+/// Всплывающее сообщение внизу справа (исчезает по таймеру).
+fn draw_toast(frame: &mut Frame<'_>, area: Rect, app: &App) {
+    let Some(toast) = &app.toast else {
+        return;
+    };
+    if area.width < 20 || area.height < 6 {
+        return;
+    }
+    let text_width = toast.text.chars().count() as u16;
+    let width = (text_width + 4).clamp(12, area.width.saturating_sub(4));
+    let rect = Rect {
+        x: area.x + area.width.saturating_sub(width + 2),
+        y: area.y + area.height.saturating_sub(4),
+        width,
+        height: 3,
+    };
+    frame.render_widget(Clear, rect);
+    let block = Block::bordered()
+        .border_style(Style::default().fg(theme::ACCENT))
+        .style(Style::default().bg(theme::PANEL_BG));
+    let inner = block.inner(rect);
+    frame.render_widget(block, rect);
+    frame.render_widget(
+        Paragraph::new(Line::from(Span::styled(
+            toast.text.clone(),
+            Style::default().fg(theme::TEXT),
+        )))
+        .style(Style::default().bg(theme::PANEL_BG)),
+        inner,
+    );
 }
 
 fn key_hints(hints: &[(&str, &str)]) -> Line<'static> {

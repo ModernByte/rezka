@@ -392,6 +392,21 @@ pub(crate) struct GridMeta {
     pub genres: Vec<String>,
 }
 
+/// Сколько показывать всплывающее сообщение.
+const TOAST_TTL: Duration = Duration::from_secs(4);
+
+/// Сколько ждать после неудачной фоновой предзагрузки (анти-спам).
+const PREFETCH_BACKOFF: Duration = Duration::from_secs(30);
+
+/// Всплывающее сообщение, исчезающее по таймеру.
+#[derive(Debug, Clone)]
+pub(crate) struct Toast {
+    /// Текст сообщения.
+    pub text: String,
+    /// До какого момента показывать.
+    pub until: Instant,
+}
+
 /// Заблаговременно загруженная страница поиска или раздела (FR-154).
 struct PrefetchedPage {
     /// Ключ: запрос поиска или раздел каталога.
@@ -553,6 +568,10 @@ pub(crate) struct App {
     /// Идентификатор фоновой загрузки, которую пользователь «повысил» до
     /// обычного запроса нажатием «дальше», пока она летела.
     pub(crate) prefetch_promoted: Option<String>,
+    /// До какого момента не запускать фоновую предзагрузку (после ошибки).
+    pub(crate) prefetch_retry_at: Option<Instant>,
+    /// Всплывающее сообщение (тост).
+    pub(crate) toast: Option<Toast>,
     /// Индекс выбранного результата.
     pub(crate) selected: usize,
     /// Карточка выбранного тайтла.
@@ -666,6 +685,8 @@ impl App {
             prefetch_task: None,
             prefetch_key: None,
             prefetch_promoted: None,
+            prefetch_retry_at: None,
+            toast: None,
             selected: 0,
             title: None,
             voice_selected: 0,
@@ -701,6 +722,25 @@ impl App {
     pub(crate) fn set_terminal_size(&mut self, width: u16, height: u16) {
         self.terminal_width = width;
         self.terminal_height = height;
+    }
+
+    /// Показывает всплывающее сообщение на несколько секунд.
+    pub(crate) fn notify(&mut self, text: impl Into<String>) {
+        self.toast = Some(Toast {
+            text: text.into(),
+            until: Instant::now() + TOAST_TTL,
+        });
+    }
+
+    /// Убирает истёкшее сообщение.
+    pub(crate) fn clear_expired_toast(&mut self) {
+        if self
+            .toast
+            .as_ref()
+            .is_some_and(|toast| Instant::now() >= toast.until)
+        {
+            self.toast = None;
+        }
     }
 
     /// Текущий адаптивный режим отрисовки.
@@ -1246,6 +1286,7 @@ impl App {
     /// Сбрасывает фоновую загрузку вместе с кэшем (сменился запрос/раздел).
     fn reset_prefetch(&mut self) {
         self.cancel_prefetch();
+        self.prefetch_retry_at = None;
         self.search_prefetch = None;
         self.browse_prefetch = None;
     }
@@ -1318,7 +1359,12 @@ impl App {
         let promoted = self.prefetch_promoted.take().as_deref() == Some(id.as_str());
         if !promoted {
             if let Ok(value) = result {
+                self.prefetch_retry_at = None;
                 self.store_prefetched(target, value);
+            } else {
+                // Неудачная фоновая загрузка: пауза, чтобы не долбить сайт
+                // (иначе каждые ~100 мс уходит новый запрос — шторм).
+                self.prefetch_retry_at = Some(Instant::now() + PREFETCH_BACKOFF);
             }
             return;
         }
@@ -2468,7 +2514,7 @@ fn cycle_browse_view(app: &mut App) {
             rezka_core::Config::parse_cli_value(&value),
         );
     }
-    app.status = format!("вид: {}", app.browse_view.label());
+    app.notify(format!("Вид: {}", app.browse_view.label()));
 }
 
 fn open_title(app: &mut App, tx: &mpsc::UnboundedSender<Msg>, socket: &Path) {
@@ -3102,6 +3148,13 @@ fn request_browse_next(app: &mut App, tx: &mpsc::UnboundedSender<Msg>, socket: &
 
 /// Запускает фоновую загрузку следующей страницы, если она нужна (FR-154).
 fn request_prefetch(app: &mut App, tx: &mpsc::UnboundedSender<Msg>, socket: &Path) {
+    // После неудачной предзагрузки — пауза, чтобы не долбить сайт.
+    if let Some(until) = app.prefetch_retry_at {
+        if Instant::now() < until {
+            return;
+        }
+        app.prefetch_retry_at = None;
+    }
     let Some(target) = app.next_prefetch_target() else {
         // Нечего предзагружать — снимаем лишнюю задачу. «Повышенную»
         // загрузку не трогаем: её ответ станет следующей страницей.
@@ -3429,6 +3482,36 @@ mod tests {
         assert_eq!(cyrillic_to_latin('/'), '/');
         let esc = KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE);
         assert_eq!(normalize_hotkey(esc).code, KeyCode::Esc);
+    }
+
+    #[test]
+    fn failed_prefetch_sets_backoff() {
+        let (tx, _rx) = mpsc::unbounded_channel();
+        let socket = PathBuf::from("/tmp/rezka-test.sock");
+        let mut app = App::new(None);
+        let target = PrefetchTarget::Browse {
+            section: BrowseSection::Films,
+            page: 1,
+        };
+        app.prefetch_key = Some(target.id());
+        app.apply_prefetch(target, Err("HTTP 403".into()), &tx, &socket);
+        assert!(
+            app.prefetch_retry_at.is_some(),
+            "после ошибки предзагрузки — пауза"
+        );
+    }
+
+    #[test]
+    fn expired_toast_is_cleared() {
+        let mut app = App::new(None);
+        app.toast = Some(Toast {
+            text: "старое".into(),
+            until: Instant::now() - Duration::from_secs(1),
+        });
+        app.clear_expired_toast();
+        assert!(app.toast.is_none());
+        app.notify("новое");
+        assert!(app.toast.is_some());
     }
 
     #[test]
