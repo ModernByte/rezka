@@ -6,16 +6,20 @@
 //! ([`rezka_net::guard`], ADR-0033). Данные — дешёвые метаданные из HTML
 //! списка: название, год, категория, страна, жанры, постер, ссылка.
 
-use std::collections::HashSet;
+use std::collections::{HashSet, VecDeque};
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use rezka_core::{
     BrowseSection, CatalogConfig, Category, JobStatus, SearchPage, SearchResult, Store,
+    StreamProtocol,
 };
+use rezka_resolver::{ResolveOpts, Resolver};
 use rezka_search::SearchProvider;
 use rusqlite::params;
+
+use crate::rating_cache::RatingCache;
 
 /// Локальный каталог (SQLite `cache_dir/catalog.db`).
 pub struct Catalog {
@@ -411,11 +415,16 @@ fn has_active_downloads(store: &Arc<Mutex<Store>>) -> bool {
 }
 
 /// Фоновый обход разделов: только в простое, с бюджетом и предохранителем.
+///
+/// После каждой страницы ссылки тайтлов ставятся в очередь прогрева рейтингов
+/// (отдельный бюджет, FR-206).
 pub async fn run_crawler(
     catalog: Arc<Mutex<Catalog>>,
     search: Arc<dyn SearchProvider>,
     store: Arc<Mutex<Store>>,
     activity: Arc<Activity>,
+    rating_resolver: Arc<dyn Resolver>,
+    rating_cache: Option<Arc<Mutex<RatingCache>>>,
     config: CatalogConfig,
 ) {
     if !config.enabled {
@@ -425,7 +434,9 @@ pub async fn run_crawler(
     if sections.is_empty() {
         return;
     }
-    let mut budget = Budget::new(config.budget_per_hour);
+    let mut page_budget = Budget::new(config.budget_per_hour);
+    let mut rating_budget = Budget::new(config.rating_budget_per_hour);
+    let mut queue: VecDeque<String> = VecDeque::new();
     loop {
         tokio::time::sleep(Duration::from_secs(5)).await;
         if activity.idle_for() < Duration::from_secs(config.idle_secs.max(1)) {
@@ -434,7 +445,43 @@ pub async fn run_crawler(
         if has_active_downloads(&store) {
             continue;
         }
-        if !budget.try_consume() {
+
+        // 1) Прогрев рейтингов из очереди (низкий приоритет, свой бюджет).
+        if config.warm_ratings
+            && rating_cache.is_some()
+            && !queue.is_empty()
+            && rating_budget.try_consume()
+        {
+            let url = queue.pop_front().unwrap_or_default();
+            if !rating_is_fresh(&rating_cache, &url) {
+                let opts = ResolveOpts {
+                    probe_sizes: false,
+                    include_qualities: false,
+                    protocol: StreamProtocol::Auto,
+                };
+                match rating_resolver.resolve(&url, &opts).await {
+                    Ok(title) => {
+                        if let Some(cache) = &rating_cache
+                            && let Ok(cache) = cache.lock()
+                        {
+                            let _ = cache.put(
+                                &url,
+                                title.rating,
+                                title.imdb_rating,
+                                title.country.as_deref(),
+                                &title.genres,
+                            );
+                        }
+                    }
+                    Err(err) => {
+                        tracing::debug!(url, error = %err, "каталог: рейтинг не загрузился");
+                    }
+                }
+            }
+        }
+
+        // 2) Обход следующей страницы (свой бюджет).
+        if !page_budget.try_consume() {
             continue;
         }
         let target = {
@@ -456,6 +503,14 @@ pub async fn run_crawler(
                 {
                     tracing::warn!(error = %err, "каталог: не удалось сохранить страницу");
                 }
+                if config.warm_ratings {
+                    for item in &page_data.results {
+                        if queue.len() >= MAX_RATING_QUEUE {
+                            break;
+                        }
+                        queue.push_back(item.url.clone());
+                    }
+                }
             }
             Err(err) => {
                 tracing::warn!(
@@ -468,6 +523,19 @@ pub async fn run_crawler(
             }
         }
     }
+}
+
+/// Потолок очереди прогрева рейтингов.
+const MAX_RATING_QUEUE: usize = 2000;
+
+fn rating_is_fresh(cache: &Option<Arc<Mutex<RatingCache>>>, url: &str) -> bool {
+    cache.as_ref().is_some_and(|cache| {
+        cache
+            .lock()
+            .ok()
+            .and_then(|cache| cache.get(url).ok().flatten())
+            .is_some()
+    })
 }
 
 #[cfg(test)]

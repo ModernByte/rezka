@@ -200,14 +200,14 @@ pub async fn run(options: DaemonOptions) -> Result<(), DaemonError> {
             config.failure,
             control.clone(),
         )
-        .with_rating_resolver(rating_resolver)
+        .with_rating_resolver(rating_resolver.clone())
         .with_search(search.clone())
         .with_activity(activity.clone())
         .with_posters(posters)
         .with_prober(prober)
         .with_protocol(config.download.protocol)
         .with_events(events.clone());
-        if let Some(cache) = rating_cache {
+        if let Some(cache) = rating_cache.clone() {
             handler = handler.with_rating_cache(cache);
         }
         if let Some(catalog) = catalog.clone() {
@@ -221,6 +221,8 @@ pub async fn run(options: DaemonOptions) -> Result<(), DaemonError> {
             search,
             store.clone(),
             activity.clone(),
+            rating_resolver,
+            rating_cache,
             config.catalog.clone(),
         ));
     }
