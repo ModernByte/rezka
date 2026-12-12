@@ -47,6 +47,23 @@ jobs:
         with:
           command: check
 
+  coverage:
+    name: coverage (core + downloader)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: llvm-tools-preview
+      - uses: Swatinem/rust-cache@v2
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-llvm-cov
+      - name: покрытие rezka-core и rezka-downloader
+        run: |
+          cargo llvm-cov --package rezka-core --package rezka-downloader \
+            --summary-only
+
   packaging:
     name: packaging (pkgver + Cargo.lock)
     runs-on: ubuntu-latest

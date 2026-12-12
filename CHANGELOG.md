@@ -3,6 +3,17 @@
 Формат основан на [Keep a Changelog](https://keepachangelog.com/ru/1.1.0/).
 Версионирование — [SemVer](https://semver.org/lang/ru/).
 
+## [0.61.1] - 2026-12-13
+
+### Added
+
+- **Coverage в CI** (P1-аудит): job `coverage` считает покрытие
+  (`cargo llvm-cov`) по `rezka-core` и `rezka-downloader`.
+
+### Notes
+
+- Тесты — **531**.
+
 ## [0.61.0] - 2026-12-13
 
 ### Added
