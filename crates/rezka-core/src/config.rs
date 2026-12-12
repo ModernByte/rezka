@@ -329,6 +329,52 @@ impl Default for LoggingConfig {
     }
 }
 
+/// Автозагрузка демона при входе в систему (`systemd --user`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Autostart {
+    /// Спросить при первом запуске (значение по умолчанию).
+    #[default]
+    Ask,
+    /// Включить автозагрузку (`systemctl --user enable`).
+    Enabled,
+    /// Не включать автозагрузку.
+    Disabled,
+}
+
+/// Секция `[daemon]`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct DaemonConfig {
+    /// Автозагрузка демона при входе (`systemd --user`).
+    pub autostart: Autostart,
+    /// Поднимать демон автоматически при обращении CLI/TUI (FR-189).
+    pub auto_start: bool,
+}
+
+impl Default for DaemonConfig {
+    fn default() -> Self {
+        Self {
+            autostart: Autostart::Ask,
+            auto_start: true,
+        }
+    }
+}
+
+/// Секция `[notify]`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct NotifyConfig {
+    /// Слать системные уведомления по завершении задачи (FR-192).
+    pub enabled: bool,
+}
+
+impl Default for NotifyConfig {
+    fn default() -> Self {
+        Self { enabled: true }
+    }
+}
+
 /// Корневая конфигурация.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -351,6 +397,10 @@ pub struct Config {
     pub state: StateConfig,
     /// `[logging]`.
     pub logging: LoggingConfig,
+    /// `[daemon]`.
+    pub daemon: DaemonConfig,
+    /// `[notify]`.
+    pub notify: NotifyConfig,
 }
 
 /// Ошибки конфигурации.
@@ -664,6 +714,23 @@ mod tests {
     fn empty_toml_is_default() {
         let config = Config::from_toml("").unwrap();
         assert_eq!(config, Config::default());
+    }
+
+    #[test]
+    fn daemon_and_notify_defaults_and_parsing() {
+        let config = Config::default();
+        assert_eq!(config.daemon.autostart, Autostart::Ask);
+        assert!(config.daemon.auto_start);
+        assert!(config.notify.enabled);
+
+        let config = Config::from_toml(
+            "[daemon]\nautostart = \"disabled\"\nauto_start = false\n\
+             [notify]\nenabled = false\n",
+        )
+        .unwrap();
+        assert_eq!(config.daemon.autostart, Autostart::Disabled);
+        assert!(!config.daemon.auto_start);
+        assert!(!config.notify.enabled);
     }
 
     #[test]

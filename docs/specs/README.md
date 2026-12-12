@@ -25,6 +25,7 @@
 | [012](012-config.md) | Конфигурация (toml, XDG) | P1 | draft |
 | [013](013-distribution.md) | Дистрибуция и пакеты | P2 | accepted |
 | [014](014-multi-distro-artifacts.md) | Мультидистрибутивные артефакты и установка | P2 | accepted |
+| [015](015-daemon-lifecycle-and-notifications.md) | Жизненный цикл демона и уведомления | P1 | accepted |
 
 > Спека плагина Noctalia перенесена в репозиторий `ModernByte/rezka-noctalia`
 > (`docs/specs/001-plugin.md`).

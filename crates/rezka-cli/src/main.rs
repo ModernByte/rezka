@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command as ProcessCommand, ExitCode};
 
 use clap::Parser;
-use rezka_core::{Config, ConfigError, Priority};
+use rezka_core::{Autostart, Config, ConfigError, Priority};
 use rezka_daemon::DaemonOptions;
 use rezka_ipc::{AddParams, Client, ProbeParams, Request};
 use serde_json::{Value, json};
@@ -20,8 +20,21 @@ async fn main() -> ExitCode {
     let config_path = cli.config.unwrap_or_else(Config::config_path);
     let data_dir = cli.data_dir.unwrap_or_else(Config::data_dir);
     let cache_dir = cli.cache_dir.unwrap_or_else(Config::cache_dir);
+    let command = cli.command.unwrap_or(Command::Tui);
 
-    match cli.command.unwrap_or(Command::Tui) {
+    // Демон нужен почти всем командам. Поднимаем его (или убеждаемся, что он
+    // уже работает) до обращения по IPC; при первом запуске спрашиваем про
+    // автозагрузку. TUI умеет работать и офлайн, поэтому его не прерываем.
+    if needs_daemon(&command) {
+        let config = Config::load_or_default(&config_path).unwrap_or_default();
+        if let Err(code) = ensure_daemon(&config_path, &socket, &config).await
+            && !matches!(command, Command::Tui)
+        {
+            return code;
+        }
+    }
+
+    match command {
         Command::Tui => {
             // Конфиг нужен только для вида TUI: если он битый, интерфейс всё
             // равно стартует (демон сообщит об ошибке отдельно).
@@ -141,6 +154,176 @@ fn init_tracing() {
     use tracing_subscriber::EnvFilter;
     let filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info"));
     let _ = tracing_subscriber::fmt().with_env_filter(filter).try_init();
+}
+
+/// Команды, которым нужен работающий демон.
+fn needs_daemon(command: &Command) -> bool {
+    !matches!(
+        command,
+        Command::Daemon { .. } | Command::Doctor { .. } | Command::Config { .. }
+    )
+}
+
+/// Демон отвечает на запросы (без печати ошибок).
+async fn daemon_reachable(socket: &Path) -> bool {
+    match Client::connect(socket).await {
+        Ok(mut client) => client.hello("rezka-cli").await.is_ok() && client.ping().await.is_ok(),
+        Err(_) => false,
+    }
+}
+
+/// Есть ли интерактивный терминал, где можно задать вопрос.
+fn interactive() -> bool {
+    use std::io::IsTerminal;
+    std::io::stdin().is_terminal() && std::io::stderr().is_terminal()
+}
+
+/// Разбор ответа на вопрос про автозагрузку (по умолчанию — «нет»).
+fn parse_yes_no(answer: &str) -> Autostart {
+    match answer.trim().to_lowercase().as_str() {
+        "y" | "yes" | "д" | "да" => Autostart::Enabled,
+        _ => Autostart::Disabled,
+    }
+}
+
+/// Спрашивает, добавлять ли демон в автозагрузку.
+fn prompt_autostart() -> Autostart {
+    use std::io::Write;
+    eprintln!("Демон rezka не запущен.");
+    eprint!("Добавить демон в автозагрузку (systemd --user)? [д/Н]: ");
+    let _ = std::io::stderr().flush();
+    let mut answer = String::new();
+    if std::io::stdin().read_line(&mut answer).is_err() {
+        return Autostart::Disabled;
+    }
+    parse_yes_no(&answer)
+}
+
+/// Поднимает демон (если он не отвечает) и ждёт готовности сокета.
+async fn ensure_daemon(config_path: &Path, socket: &Path, config: &Config) -> Result<(), ExitCode> {
+    if !config.daemon.auto_start || daemon_reachable(socket).await {
+        return Ok(());
+    }
+
+    let mut autostart = config.daemon.autostart;
+    if autostart == Autostart::Ask {
+        if interactive() {
+            autostart = prompt_autostart();
+            let value = match autostart {
+                Autostart::Enabled => "enabled",
+                _ => "disabled",
+            };
+            let _ = Config::set_value(
+                config_path,
+                "daemon.autostart",
+                Config::parse_cli_value(value),
+            );
+        } else {
+            // Без терминала не спрашиваем: демон поднимаем, автозагрузку нет.
+            autostart = Autostart::Disabled;
+        }
+    }
+
+    start_daemon(autostart == Autostart::Enabled);
+
+    for _ in 0..50 {
+        if daemon_reachable(socket).await {
+            return Ok(());
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+    eprintln!("rezka: не удалось запустить демон; запустите вручную: rezka daemon");
+    Err(ExitCode::from(exit_code::DAEMON_UNAVAILABLE))
+}
+
+/// Запускает демон через `systemd --user` (переживает закрытие терминала),
+/// а если systemd недоступен — откреплённым процессом (`setsid`).
+fn start_daemon(enable_login: bool) {
+    let executable = std::env::current_exe()
+        .ok()
+        .map(|path| std::fs::canonicalize(&path).unwrap_or(path));
+    let Some(executable) = executable else {
+        eprintln!("rezka: не удалось определить путь к бинарнику");
+        return;
+    };
+
+    if let Some(unit) = user_unit_path() {
+        ensure_user_unit(&unit, &executable);
+        if enable_login {
+            let _ = systemctl(&["--user", "enable", "rezka.service"]);
+        }
+        if systemctl(&["--user", "start", "rezka.service"]).is_ok() {
+            return;
+        }
+    }
+    spawn_daemon_detached(&executable);
+}
+
+/// Пишет/обновляет user-юнит, если он отсутствует или указывает на другой
+/// бинарник.
+fn ensure_user_unit(unit: &Path, executable: &Path) {
+    let expected = format!("{} daemon", executable.display());
+    let up_to_date = std::fs::read_to_string(unit)
+        .ok()
+        .and_then(|text| exec_start(&text))
+        .is_some_and(|exec| exec.trim() == expected);
+    if up_to_date {
+        return;
+    }
+    if let Some(parent) = unit.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    if std::fs::write(unit, render_user_unit(executable)).is_ok() {
+        let _ = systemctl(&["--user", "daemon-reload"]);
+    }
+}
+
+/// Вызывает `systemctl` и сообщает об успехе.
+fn systemctl(args: &[&str]) -> Result<(), ()> {
+    match ProcessCommand::new("systemctl").args(args).output() {
+        Ok(output) if output.status.success() => Ok(()),
+        _ => Err(()),
+    }
+}
+
+/// Откреплённый запуск `rezka daemon` (fallback без systemd): новая сессия
+/// через `setsid`, лог — в `$XDG_STATE_HOME/rezka/daemon.log`.
+fn spawn_daemon_detached(executable: &Path) {
+    use std::process::Stdio;
+    let mut command = ProcessCommand::new("setsid");
+    command.arg(executable).arg("daemon").stdin(Stdio::null());
+    if let Some(log) = daemon_log_path()
+        && let Ok(file) = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&log)
+    {
+        match file.try_clone() {
+            Ok(err) => {
+                command.stdout(file).stderr(err);
+            }
+            Err(_) => {
+                command.stdout(Stdio::null()).stderr(Stdio::null());
+            }
+        }
+    } else {
+        command.stdout(Stdio::null()).stderr(Stdio::null());
+    }
+    if let Err(err) = command.spawn() {
+        eprintln!("rezka: не удалось запустить демон: {err}");
+    }
+}
+
+/// Путь к логу откреплённого демона.
+fn daemon_log_path() -> Option<PathBuf> {
+    let base = std::env::var_os("XDG_STATE_HOME")
+        .map(PathBuf::from)
+        .or_else(|| {
+            std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".local/state"))
+        })?;
+    let dir = base.join("rezka");
+    let _ = std::fs::create_dir_all(&dir);
+    Some(dir.join("daemon.log"))
 }
 
 /// Подключается к демону и выполняет рукопожатие.
@@ -941,5 +1124,27 @@ mod tests {
         assert!(unit.contains("ExecStart=/usr/bin/rezka daemon"));
         assert!(unit.contains("WantedBy=default.target"));
         assert_eq!(exec_start(&unit).as_deref(), Some("/usr/bin/rezka daemon"));
+    }
+
+    #[test]
+    fn yes_no_answers() {
+        assert_eq!(parse_yes_no("y"), Autostart::Enabled);
+        assert_eq!(parse_yes_no(" YES \n"), Autostart::Enabled);
+        assert_eq!(parse_yes_no("д"), Autostart::Enabled);
+        assert_eq!(parse_yes_no("да"), Autostart::Enabled);
+        assert_eq!(parse_yes_no("n"), Autostart::Disabled);
+        assert_eq!(parse_yes_no(""), Autostart::Disabled);
+        assert_eq!(parse_yes_no("нет"), Autostart::Disabled);
+    }
+
+    #[test]
+    fn needs_daemon_for_client_commands() {
+        assert!(needs_daemon(&Command::Tui));
+        assert!(needs_daemon(&Command::Ping));
+        assert!(!needs_daemon(&Command::Daemon { foreground: false }));
+        assert!(!needs_daemon(&Command::Doctor { repair: false }));
+        assert!(!needs_daemon(&Command::Config {
+            cmd: ConfigCmd::Reset
+        }));
     }
 }

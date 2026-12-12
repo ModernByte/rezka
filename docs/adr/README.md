@@ -56,3 +56,4 @@
 | [0027](0027-rating-priority-queue-and-cache.md) | Приоритеты и кэш загрузки рейтингов | accepted |
 | [0028](0028-binary-release-artifacts.md) | Бинарные артефакты релиза и `rezka-bin` | accepted |
 | [0029](0029-portable-linux-artifacts.md) | Один портируемый Linux-бинарник + нативные обёртки | accepted |
+| [0030](0030-daemon-autostart-and-notifications.md) | Автозапуск демона и уведомления о завершении | accepted |

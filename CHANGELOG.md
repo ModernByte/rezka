@@ -3,6 +3,38 @@
 Формат основан на [Keep a Changelog](https://keepachangelog.com/ru/1.1.0/).
 Версионирование — [SemVer](https://semver.org/lang/ru/).
 
+## [0.48.0] - 2026-12-12
+
+### Added
+
+- **Автозапуск демона** (FR-189/190/191/193,
+  [SPEC 015](docs/specs/015-daemon-lifecycle-and-notifications.md),
+  [ADR-0030](docs/adr/0030-daemon-autostart-and-notifications.md)). CLI/TUI
+  перед обращением по IPC проверяет демон и при необходимости поднимает его:
+  через `systemd --user` (`systemctl --user start rezka.service`, user-юнит
+  создаётся/обновляется) или откреплённым `setsid`-процессом (fallback).
+  Демон живёт отдельно от терминала, поэтому загрузки продолжаются после
+  закрытия CLI/TUI. Команды `daemon`, `doctor`, `config` демон не поднимают;
+  TUI при неудаче работает офлайн.
+- **Вопрос про автозагрузку** при первом запуске: секция `[daemon]`
+  (`autostart = "ask" | "enabled" | "disabled"`, `auto_start = true`). Ответ
+  сохраняется в конфиг и больше не спрашивается; демон запускается в любом
+  случае. Без TTY вопрос не задаётся.
+- **Системные уведомления** по завершении задачи (успех/ошибка) — из демона
+  через `notify-send` (`--app-name=rezka`), поэтому приходят и после закрытия
+  терминала. Секция `[notify]` (`enabled = true`).
+
+### Changed
+
+- Конфиг: новые секции `[daemon]` и `[notify]` (SPEC 012).
+- README/quick start: демон больше не нужно запускать вручную.
+
+### Notes
+
+- Тесты — **454** (разбор ответа, маппинг команд, тексты уведомлений, парсинг
+  `[daemon]`/`[notify]`).
+- IPC и `protocol_version` (11) не менялись.
+
 ## [0.47.1] - 2026-12-12
 
 ### Fixed
