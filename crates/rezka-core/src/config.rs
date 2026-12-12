@@ -414,6 +414,10 @@ pub struct CatalogConfig {
     pub pages: u32,
     /// Бюджет запросов в час.
     pub budget_per_hour: u32,
+    /// Прогревать рейтинги обойдённых тайтлов (страница тайтла).
+    pub warm_ratings: bool,
+    /// Бюджет прогрева рейтингов, запросов/час.
+    pub rating_budget_per_hour: u32,
     /// Простой без IPC-активности перед обходом, секунды.
     pub idle_secs: u64,
     /// Разделы (пусто — все).
@@ -426,6 +430,8 @@ impl Default for CatalogConfig {
             enabled: true,
             pages: 1000,
             budget_per_hour: 120,
+            warm_ratings: true,
+            rating_budget_per_hour: 120,
             idle_secs: 120,
             sections: Vec::new(),
         }
@@ -582,6 +588,9 @@ impl Config {
             }
             if self.catalog.budget_per_hour == 0 {
                 errors.push("catalog.budget_per_hour должен быть ≥ 1".into());
+            }
+            if self.catalog.warm_ratings && self.catalog.rating_budget_per_hour == 0 {
+                errors.push("catalog.rating_budget_per_hour должен быть ≥ 1".into());
             }
             if self.catalog.idle_secs == 0 {
                 errors.push("catalog.idle_secs должен быть ≥ 1".into());
@@ -832,6 +841,8 @@ mod tests {
         assert!(config.enabled);
         assert_eq!(config.pages, 1000);
         assert_eq!(config.budget_per_hour, 120);
+        assert!(config.warm_ratings);
+        assert_eq!(config.rating_budget_per_hour, 120);
         assert_eq!(config.idle_secs, 120);
         assert!(config.sections.is_empty());
     }

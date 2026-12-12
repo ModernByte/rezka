@@ -3,6 +3,25 @@
 Формат основан на [Keep a Changelog](https://keepachangelog.com/ru/1.1.0/).
 Версионирование — [SemVer](https://semver.org/lang/ru/).
 
+## [0.55.0] - 2026-12-12
+
+### Added
+
+- **Прогрев рейтингов — Фаза 3** (FR-206,
+  [ADR-0034](docs/adr/0034-local-catalog.md)): после обхода страницы каталог
+  ставит ссылки тайтлов в очередь и в простое тянет рейтинг/IMDb/страну/жанры
+  со страницы тайтла **отдельным бюджетом** (`[catalog].rating_budget_per_hour`),
+  складывая в `ratings.db`. Свежее пропускается (TTL). TUI затем берёт значения
+  из кеша — мгновенно.
+
+### Changed
+
+- Конфиг `[catalog]`: `warm_ratings`, `rating_budget_per_hour` (SPEC 012).
+
+### Notes
+
+- Тесты — **483**.
+
 ## [0.54.0] - 2026-12-12
 
 ### Added
