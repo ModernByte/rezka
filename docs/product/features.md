@@ -114,7 +114,7 @@
 ### Переменные шаблона (минимум)
 
 `title`, `original_title`, `year`, `season`, `season:02`, `episode`,
-`episode:02`, `episode_title`, `voice`, `quality`, `ext`.
+`episode:02`, `episode_title`, `voice`, `lang`, `quality`, `ext`.
 
 ---
 

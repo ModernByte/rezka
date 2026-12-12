@@ -1,8 +1,8 @@
 //! Типы resolve: метаданные тайтла, озвучки, серии и выбранные файлы (SPEC 004).
 
 use rezka_core::{
-    EpisodeRange, EpisodeRef, Quality, Season, Source, StreamProtocol, Title, TitleId, TitleKind,
-    Voice, VoiceId,
+    ArtifactKind, EpisodeRange, EpisodeRef, Quality, Season, Source, StreamProtocol, Title,
+    TitleId, TitleKind, Voice, VoiceId,
 };
 use serde::{Deserialize, Serialize};
 
@@ -36,8 +36,44 @@ pub struct Selection {
     pub voice_id: Option<VoiceId>,
     /// Желаемое качество; `None` — лучшее доступное.
     pub quality: Option<Quality>,
+    /// Потолок качества при автоматическом выборе (FR-048).
+    ///
+    /// Действует только когда `quality == None`: берётся лучшее доступное не
+    /// выше потолка. Если такого нет — лучшее доступное (чтобы задача не
+    /// срывалась из-за слишком низкого предпочтения).
+    pub max_quality: Option<Quality>,
     /// Диапазон серий; `None` — все серии.
     pub range: Option<EpisodeRange>,
+    /// Какие субтитры нужны. `None` — не запрашивать.
+    pub subtitles: SubtitleSelection,
+}
+
+/// Выбор дорожек субтитров (FR-021/031).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub enum SubtitleSelection {
+    /// Субтитры не нужны.
+    #[default]
+    None,
+    /// Все доступные языки.
+    All,
+    /// Только перечисленные языки (код `ru`/`en` или отображаемое название).
+    Languages(Vec<String>),
+}
+
+impl SubtitleSelection {
+    /// Нужно ли скачивать конкретную дорожку.
+    pub fn wants(&self, subtitle: &ResolvedSubtitle) -> bool {
+        match self {
+            SubtitleSelection::None => false,
+            SubtitleSelection::All => true,
+            SubtitleSelection::Languages(languages) => languages.iter().any(|language| {
+                let wanted = language.trim().to_lowercase();
+                !wanted.is_empty()
+                    && (subtitle.code.eq_ignore_ascii_case(&wanted)
+                        || subtitle.lang.to_lowercase() == wanted)
+            }),
+        }
+    }
 }
 
 /// Озвучка с флагами, нужными для AJAX-запроса ссылок.
@@ -155,12 +191,29 @@ impl ResolvedTitle {
 pub struct ResolvedFile {
     /// Прямой URL файла.
     pub url: String,
-    /// Заявленное качество.
-    pub quality: Quality,
+    /// Заявленное качество (у субтитров отсутствует).
+    pub quality: Option<Quality>,
     /// Озвучка.
     pub voice_id: VoiceId,
     /// Серия (для сериалов).
     pub episode: Option<EpisodeRef>,
     /// Размер файла, если удалось узнать.
     pub size_bytes: Option<u64>,
+    /// Тип файла: видео или субтитры.
+    pub kind: ArtifactKind,
+    /// Дорожка субтитров (для `kind == Subtitle`).
+    pub subtitle: Option<ResolvedSubtitle>,
+}
+
+/// Дорожка субтитров из ответа CDN.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ResolvedSubtitle {
+    /// Прямой URL `.vtt`.
+    pub url: String,
+    /// Отображаемое название языка (`Русский`).
+    pub lang: String,
+    /// Код языка (`ru`), если сайт его отдал.
+    pub code: String,
+    /// Язык по умолчанию.
+    pub is_default: bool,
 }

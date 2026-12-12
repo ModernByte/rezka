@@ -197,8 +197,8 @@
 ## Phase 3 — Полный паритет + надёжность · P2
 
 - [ ] aria2c backend — FR-110, [ADR-0005](../adr/0005-downloader-backends.md)
-- [ ] Все failure-политики и их комбинации — SPEC 007
-- [ ] Субтитры + приоритет video/subtitles — FR-021
+- [x] Все failure-политики и их комбинации — SPEC 007
+- [x] Субтитры + приоритет video/subtitles — FR-021/031/032/044
 - [ ] История загрузок — FR-100
 - [ ] `rezka doctor` / repair / reset / clear cache / factory-reset — FR-091..097
 - [ ] Compaction event log — FR-081
@@ -234,7 +234,8 @@
 
 ## Phase 4 — Улучшения сверх оригинала · P3
 
-- [ ] Умные defaults (preferred quality/voices, last-used) — FR-047/048
+- [x] Умные defaults (preferred quality/voices) — FR-047/048
+- [ ] Last-used озвучка/качество для новых задач
 - [ ] Batch-добавление URL — FR-009
 - [ ] Priority queue в runtime — FR-058/111
 - [ ] Disk space guard — FR-112

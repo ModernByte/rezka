@@ -27,7 +27,7 @@ use ratatui::backend::CrosstermBackend;
 use ratatui::layout::Rect;
 use ratatui_image::picker::{Picker, ProtocolType};
 use ratatui_image::protocol::StatefulProtocol;
-use rezka_core::{BrowseSection, TtlCache};
+use rezka_core::{BrowseSection, Quality, TtlCache};
 use rezka_ipc::{Client, Request};
 use serde_json::{Value, json};
 use tokio::sync::mpsc;
@@ -110,6 +110,10 @@ pub struct TuiOptions {
     pub rating_concurrency: usize,
     /// TTL кэша рейтингов в часах (`[tui].rating_cache_ttl_hours`).
     pub rating_cache_ttl_hours: u64,
+    /// Предпочитаемое качество (`[download].preferred_quality`, FR-048).
+    pub preferred_quality: String,
+    /// Упорядоченный список озвучек (`[resolver].preferred_voices`, FR-047).
+    pub preferred_voices: Vec<String>,
 }
 
 impl TuiOptions {
@@ -123,6 +127,8 @@ impl TuiOptions {
             probe_quality: true,
             rating_concurrency: 6,
             rating_cache_ttl_hours: 24,
+            preferred_quality: "1080p".into(),
+            preferred_voices: vec!["Дубляж".into()],
         }
     }
 }
@@ -493,6 +499,10 @@ pub(crate) struct App {
     pub(crate) title_block: TitleBlock,
     /// Выбранный вариант субтитров (0 — нет, 1 — RU, 2 — EN, 3 — RU + EN).
     pub(crate) subtitle_selected: usize,
+    /// Потолок автоматического выбора качества (`[download].preferred_quality`).
+    pub(crate) preferred_quality: Option<Quality>,
+    /// Упорядоченный список предпочитаемых озвучек (FR-047).
+    pub(crate) preferred_voices: Vec<String>,
     /// Плоский список доступных серий `(сезон, серия)` (пусто у фильмов).
     pub(crate) episodes: Vec<(u32, u32)>,
     /// Сезоны и их серии для комбобоксов диапазона.
@@ -640,6 +650,8 @@ impl App {
             focus: Focus::Content,
             title_block: TitleBlock::Quality,
             subtitle_selected: 0,
+            preferred_quality: Some(Quality::Q1080),
+            preferred_voices: vec!["Дубляж".into()],
             episodes: Vec::new(),
             season_groups: Vec::new(),
             range_from: 0,
@@ -862,8 +874,9 @@ impl App {
         match result {
             Ok(value) => {
                 let title = value["title"].clone();
-                self.voice_selected = default_voice_index(&title);
-                self.quality_selected = default_quality_index(&title);
+                self.voice_selected = default_voice_index(&title, &self.preferred_voices);
+                self.quality_selected =
+                    default_quality_index(&title, self.preferred_quality.as_ref());
                 self.title = Some(title);
                 self.screen = Screen::Title;
                 self.focus = Focus::Content;
@@ -1548,6 +1561,9 @@ pub async fn run(options: TuiOptions) -> Result<(), TuiError> {
     );
     app.browse_view = options.browse_view;
     app.config_path = options.config_path;
+    app.preferred_quality = (!options.preferred_quality.trim().is_empty())
+        .then(|| Quality::parse(&options.preferred_quality));
+    app.preferred_voices = options.preferred_voices;
     if app.rating_concurrency > 8 {
         app.status = format!(
             "tui.rating_concurrency={} > 8: выше риск 429/Cloudflare",
@@ -2268,8 +2284,9 @@ fn raw_quality_count(app: &App) -> usize {
         .unwrap_or(0)
 }
 
-/// Индекс озвучки по умолчанию: сначала «Дубляж», затем `is_default`.
-fn default_voice_index(title: &Value) -> usize {
+/// Индекс озвучки по умолчанию: предпочтения из конфига (FR-047), затем
+/// «Дубляж», затем `is_default`.
+fn default_voice_index(title: &Value, preferred: &[String]) -> usize {
     let Some(voices) = title["voices"]
         .as_array()
         .filter(|voices| !voices.is_empty())
@@ -2283,6 +2300,21 @@ fn default_voice_index(title: &Value) -> usize {
             .trim()
             .to_lowercase()
     };
+    for wanted in preferred {
+        let wanted = wanted.trim().to_lowercase();
+        if wanted.is_empty() {
+            continue;
+        }
+        if let Some(index) = voices.iter().position(|voice| name(voice) == wanted) {
+            return index;
+        }
+        if let Some(index) = voices
+            .iter()
+            .position(|voice| name(voice).starts_with(&wanted))
+        {
+            return index;
+        }
+    }
     voices
         .iter()
         .position(|voice| name(voice) == "дубляж")
@@ -2295,8 +2327,9 @@ fn default_voice_index(title: &Value) -> usize {
         .unwrap_or(0)
 }
 
-/// Индекс качества по умолчанию: ровно `1080p`, иначе `1080p …`, иначе лучшее.
-fn default_quality_index(title: &Value) -> usize {
+/// Индекс качества по умолчанию: предпочтение из конфига (FR-048), иначе
+/// лучшее доступное (список отсортирован от лучшего).
+fn default_quality_index(title: &Value, preferred: Option<&Quality>) -> usize {
     let Some(items) = title["qualities"]
         .as_array()
         .filter(|items| !items.is_empty())
@@ -2311,15 +2344,19 @@ fn default_quality_index(title: &Value) -> usize {
             .trim()
             .to_lowercase()
     };
-    items
-        .iter()
-        .position(|item| label(item) == "1080p")
-        .or_else(|| {
-            items
-                .iter()
-                .position(|item| label(item).starts_with("1080p"))
-        })
-        .unwrap_or(0)
+    if let Some(preferred) = preferred {
+        let wanted = preferred.label().to_lowercase();
+        if let Some(index) = items.iter().position(|item| label(item) == wanted) {
+            return index;
+        }
+        if let Some(index) = items
+            .iter()
+            .position(|item| label(item).starts_with(&wanted))
+        {
+            return index;
+        }
+    }
+    0
 }
 
 fn hit(rect: &Rect, column: u16, row: u16) -> bool {
@@ -2641,11 +2678,19 @@ fn add_job(app: &mut App, tx: &mpsc::UnboundedSender<Msg>, socket: &Path) {
         .filter(|items| !items.is_empty())
         .and_then(|items| items.get(app.quality_selected))
         .and_then(|item| item["quality"].as_str().or_else(|| item["label"].as_str()));
+    let mut subtitle_langs = Vec::new();
+    if app.subtitles_ru {
+        subtitle_langs.push("ru");
+    }
+    if app.subtitles_en {
+        subtitle_langs.push("en");
+    }
     let mut params = json!({
         "url": url,
         "voice": voice,
         "quality": quality,
-        "subtitles": app.subtitles_ru || app.subtitles_en,
+        "subtitles": !subtitle_langs.is_empty(),
+        "subtitle_langs": subtitle_langs,
     });
     if let Some((from, to)) = app.range_params() {
         params["from"] = json!(from);
@@ -4034,6 +4079,31 @@ mod tests {
         })));
         assert_eq!(app.quality_selected, 0, "нет 1080p — первое");
         assert_eq!(app.voice_selected, 1, "нет дубляжа — is_default");
+    }
+
+    #[test]
+    fn preferred_voice_and_quality_from_config_win() {
+        let mut app = App::new(None);
+        app.preferred_voices = vec!["LostFilm".into()];
+        app.preferred_quality = Some(Quality::Q720);
+        app.apply_title(Ok(json!({
+            "title": {
+                "url": "https://rezka.ag/films/x",
+                "title": "Фильм",
+                "qualities": [
+                    { "label": "2160p" },
+                    { "label": "1080p" },
+                    { "label": "720p" }
+                ],
+                "voices": [
+                    { "id": "1", "name": "Дубляж", "is_default": true },
+                    { "id": "2", "name": "LostFilm" }
+                ],
+                "seasons": []
+            }
+        })));
+        assert_eq!(app.voice_selected, 1, "предпочтение из конфига");
+        assert_eq!(app.quality_selected, 2, "потолок качества из конфига");
     }
 
     #[test]

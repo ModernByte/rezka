@@ -6,9 +6,9 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use rezka_core::{
-    ArtifactStatus as RezkaArtifactStatus, Category, DomainEvent, DownloadJob, EpisodeRange,
-    FailurePolicy, FileArtifact as RezkaFileArtifact, JobId, JobStatus, Quality, RangeEnd,
-    SearchQuery, Source, Store, StreamProtocol, TitleKind, VoiceId,
+    ArtifactKind, ArtifactStatus as RezkaArtifactStatus, Category, DomainEvent, DownloadJob,
+    EpisodeRange, FailurePolicy, FileArtifact as RezkaFileArtifact, JobId, JobStatus, Quality,
+    RangeEnd, SearchQuery, Source, Store, StreamProtocol, TitleKind, VoiceId,
 };
 use rezka_ipc::{
     AddParams, BrowseParams, ErrorBody, ErrorCode, GetParams, Handler, JobCmdParams, PosterParams,
@@ -17,7 +17,7 @@ use rezka_ipc::{
 };
 use rezka_resolver::{
     QualityProbe, RealQuality, ResolveError, ResolveOpts, ResolvedTitle, ResolvedVoice, Resolver,
-    Selection,
+    Selection, SubtitleSelection,
 };
 use rezka_search::{SearchError, SearchProvider, StaticSearchProvider};
 use serde_json::{Value, json};
@@ -81,6 +81,10 @@ pub struct DaemonHandler {
     events: EventBus,
     /// Предпочтение протокола потока (ADR-0022).
     protocol: StreamProtocol,
+    /// Упорядоченный список предпочитаемых озвучек (FR-047).
+    preferred_voices: Vec<String>,
+    /// Потолок автоматического выбора качества (FR-048).
+    preferred_quality: Option<Quality>,
 }
 
 impl DaemonHandler {
@@ -142,6 +146,8 @@ impl DaemonHandler {
             prober: None,
             events: EventBus::default(),
             protocol: StreamProtocol::Auto,
+            preferred_voices: Vec::new(),
+            preferred_quality: None,
         }
     }
 
@@ -191,6 +197,18 @@ impl DaemonHandler {
     /// Задаёт предпочтение протокола потока из конфига (ADR-0022).
     pub fn with_protocol(mut self, protocol: StreamProtocol) -> Self {
         self.protocol = protocol;
+        self
+    }
+
+    /// Задаёт упорядоченный список предпочитаемых озвучек (FR-047).
+    pub fn with_preferred_voices(mut self, voices: Vec<String>) -> Self {
+        self.preferred_voices = voices;
+        self
+    }
+
+    /// Задаёт потолок автоматического выбора качества (FR-048).
+    pub fn with_preferred_quality(mut self, quality: Option<Quality>) -> Self {
+        self.preferred_quality = quality;
         self
     }
 
@@ -266,7 +284,7 @@ impl DaemonHandler {
             Ok(title) => title,
             Err(err) => return resolve_error(request.id, err),
         };
-        let voice = match select_voice(&resolved, params.voice.as_deref()) {
+        let voice = match select_voice(&resolved, params.voice.as_deref(), &self.preferred_voices) {
             Ok(voice) => voice,
             Err(err) => return err.into_response(request.id),
         };
@@ -288,7 +306,13 @@ impl DaemonHandler {
         let selection = Selection {
             voice_id: Some(voice.id.clone()),
             quality: params.quality.as_deref().map(Quality::parse),
+            max_quality: if params.quality.is_none() {
+                self.preferred_quality.clone()
+            } else {
+                None
+            },
             range,
+            subtitles: SubtitleSelection::None,
         };
         let files = match self
             .resolver
@@ -305,7 +329,10 @@ impl DaemonHandler {
             );
         };
 
-        match prober.probe(&file.url, &file.quality).await {
+        match prober
+            .probe(&file.url, file.quality.as_ref().unwrap_or(&Quality::Q1080))
+            .await
+        {
             Ok(real) => Response::ok(request.id, json!({ "probe": probe_info(&real) })),
             Err(err) => resolve_error(request.id, err),
         }
@@ -368,7 +395,7 @@ impl DaemonHandler {
             Err(err) => return resolve_error(request.id, err),
         };
 
-        let voice = match select_voice(&resolved, params.voice.as_deref()) {
+        let voice = match select_voice(&resolved, params.voice.as_deref(), &self.preferred_voices) {
             Ok(voice) => voice,
             Err(err) => return err.into_response(request.id),
         };
@@ -389,10 +416,17 @@ impl DaemonHandler {
             Err(err) => return resolve_error(request.id, err),
         };
         let quality = params.quality.as_deref().map(rezka_core::Quality::parse);
+        let max_quality = if quality.is_none() {
+            self.preferred_quality.clone()
+        } else {
+            None
+        };
         let selection = Selection {
             voice_id: Some(voice.id.clone()),
             quality,
+            max_quality,
             range: probe_range,
+            subtitles: SubtitleSelection::None,
         };
         let files = match self
             .resolver
@@ -402,7 +436,10 @@ impl DaemonHandler {
             Ok(files) => files,
             Err(err) => return resolve_error(request.id, err),
         };
-        let Some(file) = files.first() else {
+        let Some(file) = files
+            .into_iter()
+            .find(|file| file.kind == ArtifactKind::Video)
+        else {
             return resolve_error(
                 request.id,
                 ResolveError::NoMatch("сайт не вернул ни одного файла".into()),
@@ -413,10 +450,11 @@ impl DaemonHandler {
             JobId::new(uuid::Uuid::new_v4().to_string()),
             resolved.to_title(source_for(&resolved.url)),
             voice.id.clone(),
-            file.quality.clone(),
+            file.quality.clone().unwrap_or(Quality::Q1080),
         );
         job.episode_range = range;
-        job.download_subtitles = params.subtitles;
+        job.download_subtitles = params.subtitles || !params.subtitle_langs.is_empty();
+        job.subtitle_langs = params.subtitle_langs;
         job.priority = params.priority;
         job.failure_policy = self.failure_policy;
 
@@ -1086,13 +1124,17 @@ fn parse_category(value: &str) -> Option<Category> {
 }
 
 /// Находит озвучку по id, точному названию или подстроке (без регистра).
+///
+/// Без явного запроса перебирает `preferred` по порядку (FR-047), затем берёт
+/// озвучку по умолчанию со страницы.
 fn select_voice<'a>(
     title: &'a ResolvedTitle,
     query: Option<&str>,
+    preferred: &[String],
 ) -> Result<&'a ResolvedVoice, VoiceError> {
     let Some(query) = query.map(str::trim).filter(|query| !query.is_empty()) else {
-        return title
-            .default_voice()
+        return find_preferred_voice(title, preferred)
+            .or_else(|| title.default_voice())
             .ok_or_else(|| VoiceError::NotFound("у тайтла нет доступных озвучек".to_string()));
     };
 
@@ -1116,6 +1158,29 @@ fn select_voice<'a>(
             matches.iter().map(|voice| voice.name.clone()).collect(),
         )),
     }
+}
+
+/// Первая подходящая озвучка из упорядоченного списка предпочтений (FR-047).
+fn find_preferred_voice<'a>(
+    title: &'a ResolvedTitle,
+    preferred: &[String],
+) -> Option<&'a ResolvedVoice> {
+    preferred.iter().find_map(|wanted| {
+        let wanted = wanted.trim();
+        if wanted.is_empty() {
+            return None;
+        }
+        if let Some(voice) = title.voice(&VoiceId::new(wanted)) {
+            return Some(voice);
+        }
+        let needle = wanted.to_lowercase();
+        let mut matches = title
+            .voices
+            .iter()
+            .filter(|voice| voice.name.to_lowercase().contains(&needle));
+        let first = matches.next()?;
+        matches.next().is_none().then_some(first)
+    })
 }
 
 fn available_voices(title: &ResolvedTitle) -> String {
@@ -1262,6 +1327,7 @@ fn job_detail(job: &DownloadJob) -> Value {
         "quality": job.selected_quality.label(),
         "episode_range": job.episode_range.as_ref().map(episode_range_json),
         "subtitles": job.download_subtitles,
+        "subtitle_langs": job.subtitle_langs,
         "progress": {
             "downloaded_bytes": job.progress.downloaded_bytes,
             "total_bytes": job.progress.total_bytes,
@@ -1290,6 +1356,7 @@ fn job_detail(job: &DownloadJob) -> Value {
             "filename": artifact.filename,
             "season": artifact.season,
             "episode": artifact.episode,
+            "language": artifact.language,
             "downloaded_bytes": artifact.downloaded_bytes,
             "size_bytes": artifact.size_bytes,
             "attempts": artifact.attempts,
@@ -1415,22 +1482,28 @@ mod tests {
                         wanted.label()
                     )));
                 }
-                None => self
-                    .available
-                    .iter()
-                    .max_by_key(|quality| quality.rank())
-                    .cloned()
-                    .unwrap_or(Quality::Q1080),
+                None => {
+                    let ceiling = selection.max_quality.as_ref().map(Quality::rank);
+                    self.available
+                        .iter()
+                        .filter(|quality| ceiling.is_none_or(|ceiling| quality.rank() <= ceiling))
+                        .max_by_key(|quality| quality.rank())
+                        .or_else(|| self.available.iter().max_by_key(|quality| quality.rank()))
+                        .cloned()
+                        .unwrap_or(Quality::Q1080)
+                }
             };
             Ok(vec![ResolvedFile {
                 url: "https://static.example/video.mp4".into(),
-                quality,
+                quality: Some(quality),
                 voice_id: selection
                     .voice_id
                     .clone()
                     .unwrap_or_else(|| VoiceId::new("unknown")),
                 episode: selection.range.map(|range| range.from),
                 size_bytes: Some(1234),
+                kind: ArtifactKind::Video,
+                subtitle: None,
             }])
         }
     }
@@ -1573,6 +1646,41 @@ mod tests {
     fn ok_result(response: Response) -> Value {
         assert!(response.ok, "ошибка: {:?}", response.error);
         response.result.unwrap()
+    }
+
+    #[tokio::test]
+    async fn add_uses_preferred_quality_and_voice() {
+        let (handler, _resolver) = handler_with(movie_title());
+        let handler = handler
+            .with_preferred_voices(vec!["Дубляж".into()])
+            .with_preferred_quality(Some(Quality::Q720));
+        let job = ok_job(
+            call(
+                &handler,
+                "add",
+                json!({ "url": "https://rezka.ag/films/x" }),
+            )
+            .await,
+        );
+
+        assert_eq!(job["quality"], "720p");
+        assert_eq!(job["voice"]["name"], "Дубляж");
+    }
+
+    #[tokio::test]
+    async fn explicit_quality_beats_preferred() {
+        let (handler, _resolver) = handler_with(movie_title());
+        let handler = handler.with_preferred_quality(Some(Quality::Q720));
+        let job = ok_job(
+            call(
+                &handler,
+                "add",
+                json!({ "url": "https://rezka.ag/films/x", "quality": "1080" }),
+            )
+            .await,
+        );
+
+        assert_eq!(job["quality"], "1080p");
     }
 
     #[tokio::test]
@@ -1924,10 +2032,27 @@ mod tests {
     fn select_voice_prefers_id_and_default() {
         let title = movie_title();
         assert_eq!(
-            select_voice(&title, Some("9")).unwrap().name,
+            select_voice(&title, Some("9"), &[]).unwrap().name,
             "Дубляж".to_string()
         );
-        assert_eq!(select_voice(&title, None).unwrap().name, "LostFilm");
+        assert_eq!(select_voice(&title, None, &[]).unwrap().name, "LostFilm");
+    }
+
+    #[test]
+    fn select_voice_uses_preferred_order() {
+        let title = movie_title();
+        let preferred = vec!["Дубляж".to_string()];
+        assert_eq!(
+            select_voice(&title, None, &preferred).unwrap().name,
+            "Дубляж"
+        );
+        assert_eq!(
+            select_voice(&title, None, &["нет такой".into()])
+                .unwrap()
+                .name,
+            "LostFilm",
+            "неизвестное предпочтение откатывается к озвучке по умолчанию"
+        );
     }
 
     struct FakePosterSource {

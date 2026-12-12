@@ -36,6 +36,7 @@ max_attempts = 5
 retry_delay_secs = 5
 start_timeout_secs = 10
 priority = "video"          # video | subtitles
+preferred_quality = "1080p"  # потолок авто-выбора (FR-048); пусто — без ограничения
 backend = "rust"            # rust | aria2
 protocol = "auto"           # auto | mp4 | hls (ADR-0022)
 
@@ -53,6 +54,7 @@ rating_concurrency = 6       # отдельный пул рейтингов (FR-
 rating_cache_ttl_hours = 168 # TTL персистентного кеша рейтингов (FR-172)
 rating_cache_capacity = 5000 # ёмкость кеша рейтингов (FR-172)
 cache_ttl_secs = 300
+preferred_voices = ["Дубляж"] # порядок предпочтений (FR-047); [] — озвучка сайта
 headless_fallback = false
 
 [recovery]
@@ -69,7 +71,8 @@ movie_folder_template = ""   # пусто — фильм в корне загр�
 replace_spaces = true
 movie_template = "{{title}} ({{year}}).{{ext}}"
 series_template = "{{title}}_S{{season:02}}E{{episode:02}}.{{ext}}"
-subtitle_template = "{{title}}_S{{season:02}}E{{episode:02}}.{{voice}}.{{ext}}"
+subtitle_template = "{{title}}_S{{season:02}}E{{episode:02}}.{{lang}}.{{ext}}"
+movie_subtitle_template = "{{title}} ({{year}}).{{lang}}.{{ext}}"
 # download_root = "/path/to/downloads"
 
 [search]
@@ -152,7 +155,8 @@ sections = []                # пусто — все разделы
   `max_attempts`, `max_concurrent_resolves`, `per_host_limit` — ≥ 1.
 - `tui.rating_concurrency`, `tui.rating_cache_ttl_hours` — ≥ 1.
 - `root_folder_name` не пустой, если `create_root_folder = true`.
-- Шаблоны `movie_template` / `series_template` / `subtitle_template` не пустые.
+- Шаблоны `movie_template` / `series_template` / `subtitle_template` /
+  `movie_subtitle_template` не пустые.
 - Шаблоны папок `series_folder_template` / `movie_folder_template` могут быть
   пустыми (пустой — папка не создаётся); `replace_spaces` к папкам не
   применяется.
@@ -195,6 +199,8 @@ sections = []                # пусто — все разделы
   (FR-006/012/018).
 - [x] `[tui].rating_concurrency` и `rating_cache_ttl_hours` настраивают очередь
   и кэш рейтингов (FR-169/170/171); значения ≥ 1, выше 8 — предупреждение.
+- [x] `[download].preferred_quality` и `[resolver].preferred_voices` задают
+  умные defaults для `add` и карточки TUI (FR-047/048).
 
 ## Открытые вопросы
 

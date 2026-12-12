@@ -1,6 +1,6 @@
 # SPEC 003: IPC-протокол
 
-- **Статус:** accepted (v0.34.0, protocol v8)
+- **Статус:** accepted (v0.57.0, protocol v12)
 - **Дата:** 2026-12-03
 - **Требования:** FR-070, FR-071, FR-072
 - **Связанные:** ADR-0002, ADR-0014, [`../architecture/ipc-protocol.md`](../architecture/ipc-protocol.md)
@@ -268,7 +268,8 @@
 { "id": "1", "cmd": "add", "params": {
     "url": "https://rezka.ag/films/...",
     "voice": "LostFilm", "quality": "1080",
-    "from": "S01E01", "to": "end", "priority": "high", "subtitles": true } }
+    "from": "S01E01", "to": "end", "priority": "high",
+    "subtitles": true, "subtitle_langs": ["ru", "en"] } }
 ```
 
 Поля `add`:
@@ -276,12 +277,13 @@
 | Поле | Тип | Обязательно | Значение |
 |------|-----|-------------|----------|
 | `url` | string | да | страница тайтла |
-| `voice` | string | нет | id или название озвучки (без регистра, допускается подстрока) |
-| `quality` | string | нет | `360`…`2160`, `1080 Ultra` или custom; нет — лучшее доступное |
+| `voice` | string | нет | id или название озвучки (без регистра, допускается подстрока); нет — по `[resolver].preferred_voices` |
+| `quality` | string | нет | `360`…`2160`, `1080 Ultra` или custom; нет — лучшее доступное не выше `[download].preferred_quality` |
 | `from` | string | нет | начало диапазона `S01E01`; для фильмов запрещён |
 | `to` | string | нет | `end` (по умолчанию) или `S02E05` |
 | `priority` | `low`/`normal`/`high` | нет | по умолчанию `normal` |
 | `subtitles` | bool | нет | по умолчанию `false` |
+| `subtitle_langs` | string[] | нет | коды/названия языков (`ru`, `en`); пусто — все дорожки |
 
 Без `from`/`to` добавляются все серии. Для сериала выбор проверяется по одной
 серии (`from` или первой доступной), чтобы вернуть ошибку до постановки задачи.
@@ -294,6 +296,7 @@
     "status": "pending", "priority": 2,
     "voice": { "id": "56", "name": "Дубляж" },
     "quality": "1080p", "episode_range": null, "subtitles": false,
+    "subtitle_langs": [],
     "progress": { "downloaded_bytes": 0, "total_bytes": null,
                   "estimated_total_bytes": null, "fraction": null,
                   "speed_bps": null, "eta_seconds": null,
@@ -350,7 +353,7 @@
 Первое сообщение соединения:
 
 ```json
-{ "cmd": "hello", "params": { "protocol_version": 11, "client": "noctalia-plugin/0.1" } }
+{ "cmd": "hello", "params": { "protocol_version": 12, "client": "noctalia-plugin/0.1" } }
 ```
 
 Сервер отвечает поддерживаемой версией и списком capabilities. Несовместимость
@@ -366,7 +369,8 @@
 `poster_failed` (FR-137); v8 — команда `probe` (FR-006/012/018);
 v9 — команда `remove` (удаление задач вместе с файлами);
 v10 — команда `browse` (разделы каталога); v11 — команда `rating`
-(рейтинг для сетки).
+(рейтинг для сетки); v12 — `add.subtitle_langs` и языки субтитров в
+ответе (`files[].language`, FR-031/044).
 
 ## Ошибки
 

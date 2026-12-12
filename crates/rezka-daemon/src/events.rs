@@ -67,6 +67,7 @@ pub fn event_name(event: &DomainEvent) -> &'static str {
         DomainEvent::ArtifactFailed { .. } => "artifact.failed",
         DomainEvent::QualityDowngraded { .. } => "quality.downgraded",
         DomainEvent::EpisodeSkipped { .. } => "episode.skipped",
+        DomainEvent::SubtitleSkipped { .. } => "subtitle.skipped",
         DomainEvent::ConfigUpdated { .. } => "config.updated",
         DomainEvent::DaemonStarted { .. } => "daemon.started",
         DomainEvent::DaemonStopped => "daemon.stopped",

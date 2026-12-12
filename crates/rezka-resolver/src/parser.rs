@@ -9,7 +9,7 @@ use url::Url;
 use rezka_core::{Episode, Quality, Season, StreamProtocol, TitleKind, VoiceId};
 
 use crate::error::ResolveError;
-use crate::types::{ResolvedTitle, ResolvedVoice};
+use crate::types::{ResolvedSubtitle, ResolvedTitle, ResolvedVoice};
 
 /// Один поток из строки вида `[720p]https://…`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -210,6 +210,44 @@ pub fn parse_streams(raw: &str) -> Vec<StreamEntry> {
         }
 
         rest = next;
+    }
+
+    entries
+}
+
+/// Разбирает строку субтитров CDN: `[Русский]https://….vtt,[English]…`.
+///
+/// Сайт отдаёт список в поле `subtitle`; коды языков и язык по умолчанию
+/// приходят отдельными полями (`subtitle_lns`, `subtitle_def`).
+pub fn parse_subtitles(raw: &str) -> Vec<ResolvedSubtitle> {
+    let mut entries = Vec::new();
+    let mut rest = raw.trim();
+
+    while let Some(start) = rest.find('[') {
+        let after = &rest[start + 1..];
+        let Some(end) = after.find(']') else {
+            break;
+        };
+        let lang = normalize(&after[..end]);
+        let tail = &after[end + 1..];
+        let url_end = tail.find(',').unwrap_or(tail.len());
+        let url = tail[..url_end].trim();
+
+        if !lang.is_empty()
+            && (url.starts_with("https://") || url.starts_with("http://"))
+            && !entries
+                .iter()
+                .any(|entry: &ResolvedSubtitle| entry.url == url)
+        {
+            entries.push(ResolvedSubtitle {
+                url: url.to_string(),
+                lang,
+                code: String::new(),
+                is_default: false,
+            });
+        }
+
+        rest = tail[url_end..].trim_start_matches(',');
     }
 
     entries

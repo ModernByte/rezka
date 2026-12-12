@@ -51,6 +51,8 @@ async fn main() -> ExitCode {
                 probe_quality: config.tui.probe_quality,
                 rating_concurrency: config.tui.rating_concurrency,
                 rating_cache_ttl_hours: config.tui.rating_cache_ttl_hours,
+                preferred_quality: config.download.preferred_quality.clone(),
+                preferred_voices: config.resolver.preferred_voices.clone(),
             };
             match rezka_tui::run(options).await {
                 Ok(()) => ExitCode::from(exit_code::OK),
@@ -79,6 +81,7 @@ async fn main() -> ExitCode {
             from,
             to,
             subtitles,
+            subtitle_lang,
             priority,
             json,
         } => {
@@ -90,6 +93,7 @@ async fn main() -> ExitCode {
                 to,
                 priority: priority.into(),
                 subtitles,
+                subtitle_langs: subtitle_lang,
             };
             client_add(&socket, params, json).await
         }
@@ -775,7 +779,21 @@ fn print_job(job: &Value) {
         println!("диапазон: {range}");
     }
     if job["subtitles"].as_bool() == Some(true) {
-        println!("субтитры: да");
+        let langs = job["subtitle_langs"]
+            .as_array()
+            .map(|langs| {
+                langs
+                    .iter()
+                    .filter_map(|lang| lang.as_str())
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            })
+            .unwrap_or_default();
+        if langs.is_empty() {
+            println!("субтитры: да (все языки)");
+        } else {
+            println!("субтитры: да ({langs})");
+        }
     }
     println!("прогресс: {}", format_progress(&job["progress"]));
     if let Some(files) = job["files"].as_array() {

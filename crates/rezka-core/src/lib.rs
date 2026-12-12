@@ -29,7 +29,8 @@ pub use cache::TtlCache;
 pub use clock::{now, rfc3339, unix_millis};
 pub use config::{
     Autostart, BrowseView, CatalogConfig, Config, ConfigError, DaemonConfig, DownloadConfig,
-    LogFormat, NamingConfig, NotifyConfig, PosterMode, SearchConfig, StreamProtocol, TuiConfig,
+    DownloadOrder, LogFormat, NamingConfig, NotifyConfig, PosterMode, SearchConfig, StreamProtocol,
+    TuiConfig,
 };
 pub use event::DomainEvent;
 pub use failure::{
@@ -39,7 +40,7 @@ pub use ids::{ArtifactId, JobId, TitleId, VoiceId};
 pub use job::{DownloadJob, ErrorCategory, JobError, JobProgress};
 pub use naming::{
     MAX_SEGMENT_BYTES, NamingContext, NamingError, PlannedPath, download_root, extension_for,
-    plan_path, render, sanitize_segment,
+    plan_path, plan_subtitle_path, render, sanitize_segment,
 };
 pub use search::{
     BrowseSection, QualityOption, SearchPage, SearchQuery, SearchResult, TitleMetadata,

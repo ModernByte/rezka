@@ -40,9 +40,10 @@ pub trait Resolver: Send + Sync {
 | `ResolvedTitle` | URL, `item_id`, тип, название, оригинал, год, постер, описание, озвучки, сезоны, качества |
 | `ResolvedVoice` | `data-translator_id`, имя, флаги `director`/`camrip`/`ads`, `is_default` |
 | `ResolvedQuality` | метка качества (`1080p`) и размер файла (если известен) |
-| `ResolvedFile` | прямой URL, качество, `voice_id`, серия, размер (опционально) |
+| `ResolvedFile` | прямой URL, качество (у субтитров `None`), `voice_id`, серия, размер (опционально), `kind` (`video`/`subtitle`), дорожка `subtitle` |
 | `ResolveOpts` | `probe_sizes` — HEAD-запросы размера; `include_qualities` — список качеств для карточки |
-| `Selection` | озвучка, желаемое качество, диапазон серий |
+| `Selection` | озвучка, желаемое качество, потолок авто-выбора (`max_quality`, FR-048), диапазон серий, выбор субтитров (`None`/`All`/`Languages`) |
+| `ResolvedSubtitle` | URL `.vtt`, название языка, код (`ru`/`en`), язык по умолчанию |
 
 Реализации:
 
@@ -280,6 +281,10 @@ headless_fallback = false   # запрещён: обход защит не ре�
 - [x] Страницы без `#translators-list`, но с CDN-плеером, дают одну озвучку
   из `initCDN*Events` (фикстура `cdn_series.html`).
 - [x] `success: true` + `url: false` классифицируется как `Unavailable`.
+- [x] Субтитры из CDN (`subtitle` + `subtitle_lns`/`subtitle_def`) отдаются
+  отдельными `ResolvedFile` с `kind = subtitle` и кодом языка (FR-021/031).
+- [x] Без явного качества берётся лучшее доступное не выше `Selection.max_quality`
+  (FR-048); если потолок ниже всех — лучшее доступное.
 
 ## Открытые вопросы
 

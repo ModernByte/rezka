@@ -4,7 +4,7 @@
 //! 2026-04 и 2025-09): только блоки, которые читает парсер. Сеть не нужна.
 
 use rezka_core::{Episode, EpisodeRef, Quality, Season, StreamProtocol, TitleKind, VoiceId};
-use rezka_resolver::{ResolveError, parse_streams, parse_title_page};
+use rezka_resolver::{ResolveError, parse_streams, parse_subtitles, parse_title_page};
 use url::Url;
 
 const FILM: &str = include_str!("fixtures/film.html");
@@ -341,4 +341,26 @@ fn restricted_cdn_page_without_streams_reports_unavailable() {
         }
         other => panic!("ожидали Unavailable, получили: {other:?}"),
     }
+}
+
+#[test]
+fn parses_subtitle_tracks() {
+    let raw = "[Русский]https://static.example/subs/ru.vtt,[English]https://static.example/subs/en.vtt,[Украинская]https://static.example/subs/uk.vtt";
+    let tracks = parse_subtitles(raw);
+
+    assert_eq!(tracks.len(), 3);
+    assert_eq!(tracks[0].lang, "Русский");
+    assert_eq!(tracks[0].url, "https://static.example/subs/ru.vtt");
+    assert_eq!(tracks[1].lang, "English");
+    assert_eq!(tracks[2].lang, "Украинская");
+    assert!(tracks.iter().all(|track| !track.is_default));
+}
+
+#[test]
+fn subtitle_parser_ignores_non_http_and_duplicates() {
+    let raw = "[Русский]https://static.example/ru.vtt,[English]javascript:alert(1),[Русский]https://static.example/ru.vtt";
+    let tracks = parse_subtitles(raw);
+
+    assert_eq!(tracks.len(), 1);
+    assert_eq!(tracks[0].lang, "Русский");
 }

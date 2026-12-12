@@ -39,6 +39,9 @@ pub struct FileArtifact {
     pub source_url: Option<String>,
     /// Заявленное качество.
     pub declared_quality: Option<Quality>,
+    /// Язык субтитров (для `kind == Subtitle`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub language: Option<String>,
     /// Фактическое качество (результат probe).
     pub real_quality: Option<Quality>,
     /// Размер файла в байтах (если известен).
@@ -74,6 +77,7 @@ impl FileArtifact {
             target_path: PathBuf::new(),
             source_url: None,
             declared_quality: None,
+            language: None,
             real_quality: None,
             size_bytes: None,
             status: ArtifactStatus::Pending,

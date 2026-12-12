@@ -80,7 +80,11 @@ pub struct DownloadJob {
     /// Диапазон серий (только для сериалов; `None` — фильм).
     pub episode_range: Option<EpisodeRange>,
     /// Скачивать ли субтитры.
+    #[serde(default)]
     pub download_subtitles: bool,
+    /// Выбранные языки субтитров (пусто — все доступные).
+    #[serde(default)]
+    pub subtitle_langs: Vec<String>,
     /// Приоритет в очереди.
     pub priority: Priority,
     /// Политика при сбоях (переопределяет глобальную).
@@ -123,6 +127,7 @@ impl DownloadJob {
             selected_quality,
             episode_range: None,
             download_subtitles: false,
+            subtitle_langs: Vec::new(),
             priority: Priority::default(),
             failure_policy: FailurePolicy::default(),
             resolved: false,

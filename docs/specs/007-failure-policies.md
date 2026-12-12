@@ -1,6 +1,6 @@
 # SPEC 007: Политики при сбоях (FailurePolicy)
 
-- **Статус:** accepted (v0.21.0; субтитры — отложены до FR-031/032)
+- **Статус:** accepted (v0.21.0; субтитры — v0.57.0, FR-021/031/032/044)
 - **Дата:** 2026-12-03
 - **Требования:** FR-021…FR-024, FR-030…FR-034
 - **Связанные:** [`../product/features.md`](../product/features.md), SPEC 001, SPEC 005
@@ -78,15 +78,26 @@ on_episode_fail = "skip"            # skip | retry | fail
 - Ошибки категории `Disk` всегда завершают задачу, независимо от политики.
 - `skip` доступен только для сериалов: для фильма `on_episode_fail = skip`
   эквивалентен `fail`.
-- `on_missing_subtitles`/`on_subtitle_fail` уже есть в модели и конфиге, но
-  не применяются: загрузка субтитров ещё не реализована (FR-031/032).
+- `on_missing_subtitles`/`on_subtitle_fail` применяются, начиная с v0.57.0:
+  - resolve возвращает видео и дорожки субтитров (`ResolvedFile.kind`);
+  - `on_missing_subtitles = ignore` — серия скачивается без субтитров;
+  - `on_missing_subtitles = skip` — серия пропускается с `EpisodeSkipped`
+    (для фильма эквивалентно `ignore`);
+  - `on_subtitle_fail = skip` (по умолчанию) — артефакт субтитров →
+    `Skipped`, событие `SubtitleSkipped`, job продолжается;
+  - `on_subtitle_fail = retry` — повтор по retry-политике; вторая ошибка →
+    `Failed`;
+  - `on_subtitle_fail = fail` — job → `Failed`.
+- Порядок загрузки внутри задачи — `[download].priority`
+  (`video`/`subtitles`, FR-021): сначала вся группа видео, затем субтитры или
+  наоборот; лимит параллелизма общий.
 
 ## Критерии приёмки
 
 - [x] Для каждой ячейки матрицы — тест на корректный переход и событие.
 - [x] Per-job политика перекрывает глобальную.
 - [x] `skip` в середине сезона не ломает нумерацию оставшихся серий.
-- [ ] Субтитры: `ignore`/`skip` и `skip`/`retry`/`fail` (после FR-031/032).
+- [x] Субтитры: `ignore`/`skip` и `skip`/`retry`/`fail` (FR-031/032).
 
 ## Открытые вопросы
 

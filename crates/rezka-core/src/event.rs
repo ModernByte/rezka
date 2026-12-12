@@ -85,6 +85,15 @@ pub enum DomainEvent {
         /// Причина.
         reason: String,
     },
+    /// Дорожка субтитров пропущена по политике.
+    SubtitleSkipped {
+        /// Задача.
+        job_id: JobId,
+        /// Артефакт.
+        artifact_id: ArtifactId,
+        /// Причина.
+        reason: String,
+    },
     /// Конфигурация обновлена.
     ConfigUpdated {
         /// Изменённый ключ.
@@ -110,7 +119,8 @@ impl DomainEvent {
             | DomainEvent::ArtifactFailed { job_id, .. }
             | DomainEvent::JobPriorityChanged { job_id, .. }
             | DomainEvent::QualityDowngraded { job_id, .. }
-            | DomainEvent::EpisodeSkipped { job_id, .. } => Some(job_id),
+            | DomainEvent::EpisodeSkipped { job_id, .. }
+            | DomainEvent::SubtitleSkipped { job_id, .. } => Some(job_id),
             DomainEvent::ConfigUpdated { .. }
             | DomainEvent::DaemonStarted { .. }
             | DomainEvent::DaemonStopped => None,

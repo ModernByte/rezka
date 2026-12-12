@@ -98,6 +98,11 @@ pub struct DownloadConfig {
     pub start_timeout_secs: u64,
     /// Порядок загрузки.
     pub priority: DownloadOrder,
+    /// Предпочитаемое качество (FR-048).
+    ///
+    /// Если пользователь не указал качество явно, берётся лучшее доступное не
+    /// выше этого значения. Пусто — лучшее доступное без ограничения.
+    pub preferred_quality: String,
     /// Backend загрузчика.
     pub backend: DownloadBackend,
     /// Какой протокол потока предпочитать, если сайт даёт и MP4, и HLS.
@@ -126,6 +131,7 @@ impl Default for DownloadConfig {
             retry_delay_secs: 5,
             start_timeout_secs: 10,
             priority: DownloadOrder::Video,
+            preferred_quality: "1080p".into(),
             backend: DownloadBackend::Rust,
             protocol: StreamProtocol::Auto,
         }
@@ -154,6 +160,12 @@ pub struct ResolverConfig {
     pub rating_cache_capacity: u32,
     /// TTL кэша resolve, секунды.
     pub cache_ttl_secs: u64,
+    /// Упорядоченный список предпочитаемых озвучек (FR-047).
+    ///
+    /// Сравнение — по id, точному названию или подстроке без регистра; первая
+    /// найденная озвучка становится выбором по умолчанию. Пусто — озвучка,
+    /// отмеченная на сайте.
+    pub preferred_voices: Vec<String>,
     /// Разрешить headless-fallback.
     pub headless_fallback: bool,
 }
@@ -168,6 +180,7 @@ impl Default for ResolverConfig {
             rating_cache_ttl_hours: 168,
             rating_cache_capacity: 5000,
             cache_ttl_secs: 300,
+            preferred_voices: vec!["Дубляж".into()],
             headless_fallback: false,
         }
     }
@@ -217,8 +230,10 @@ pub struct NamingConfig {
     pub movie_template: String,
     /// Шаблон имени сериала.
     pub series_template: String,
-    /// Шаблон имени субтитров.
+    /// Шаблон имени субтитров сериала.
     pub subtitle_template: String,
+    /// Шаблон имени субтитров фильма.
+    pub movie_subtitle_template: String,
     /// Корень загрузок; пусто — `~/Downloads`. Папка `root_folder_name`
     /// добавляется, если включён `create_root_folder`.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -236,7 +251,8 @@ impl Default for NamingConfig {
             replace_spaces: true,
             movie_template: "{{title}} ({{year}}).{{ext}}".into(),
             series_template: "{{title}}_S{{season:02}}E{{episode:02}}.{{ext}}".into(),
-            subtitle_template: "{{title}}_S{{season:02}}E{{episode:02}}.{{voice}}.{{ext}}".into(),
+            subtitle_template: "{{title}}_S{{season:02}}E{{episode:02}}.{{lang}}.{{ext}}".into(),
+            movie_subtitle_template: "{{title}} ({{year}}).{{lang}}.{{ext}}".into(),
             download_root: None,
         }
     }
@@ -621,6 +637,10 @@ impl Config {
             ("naming.movie_template", &self.naming.movie_template),
             ("naming.series_template", &self.naming.series_template),
             ("naming.subtitle_template", &self.naming.subtitle_template),
+            (
+                "naming.movie_subtitle_template",
+                &self.naming.movie_subtitle_template,
+            ),
         ] {
             if template.trim().is_empty() {
                 errors.push(format!("{name} не может быть пустым"));
