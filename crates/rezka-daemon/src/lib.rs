@@ -6,6 +6,7 @@
 //! Команды IPC (`add`, `search`, `get`, `list`, `pause`/`resume`/`cancel`/
 //! `retry`, `poster`, `probe`, `doctor`) реализованы в [`DaemonHandler`].
 
+mod catalog;
 mod download;
 mod events;
 mod handler;
@@ -31,6 +32,7 @@ use rezka_search::{
 };
 use tokio::sync::{Notify, watch};
 
+pub use catalog::{Activity, Catalog, CatalogStats};
 pub use download::{DownloadRunner, JobControl, JobExecutor, RunnerConfig};
 pub use events::{EventBus, event_name};
 pub use handler::DaemonHandler;
@@ -133,6 +135,21 @@ fn open_rating_cache(
     }
 }
 
+/// Открывает локальный каталог метаданных (FR-203). При ошибке обход не идёт.
+fn open_catalog(cache_dir: &Path, config: &Config) -> Option<Arc<Mutex<catalog::Catalog>>> {
+    if !config.catalog.enabled {
+        return None;
+    }
+    let path = cache_dir.join("catalog.db");
+    match catalog::Catalog::open(&path) {
+        Ok(catalog) => Some(Arc::new(Mutex::new(catalog))),
+        Err(err) => {
+            tracing::warn!(path = %path.display(), error = %err, "каталог недоступен");
+            None
+        }
+    }
+}
+
 /// Запускает демон до получения сигнала остановки.
 pub async fn run(options: DaemonOptions) -> Result<(), DaemonError> {
     let config = Config::load_or_default(&options.config_path)?;
@@ -153,6 +170,7 @@ pub async fn run(options: DaemonOptions) -> Result<(), DaemonError> {
     let resolver = build_resolver(&config)?;
     let rating_resolver = build_rating_resolver(&config)?;
     let rating_cache = open_rating_cache(&options.cache_dir, &config);
+    let catalog = open_catalog(&options.cache_dir, &config);
     let downloader: Arc<dyn Downloader> = Arc::new(LimitedDownloader::new(
         PureRustDownloader::with_options(pure_rust_options(&config))?,
         config.download.max_concurrent_downloads.max(1) as usize,
@@ -168,10 +186,12 @@ pub async fn run(options: DaemonOptions) -> Result<(), DaemonError> {
     let runner_config = RunnerConfig::from_config(&config)?;
     let notify = Arc::new(Notify::new());
     let control = JobControl::new();
+    let activity = Arc::new(catalog::Activity::new());
     let events = EventBus::new();
     if config.notify.enabled {
         spawn_notifications(&events, store.clone());
     }
+    let search = build_search(&config);
     let handler = Arc::new({
         let handler = DaemonHandler::with_control(
             store.clone(),
@@ -181,7 +201,8 @@ pub async fn run(options: DaemonOptions) -> Result<(), DaemonError> {
             control.clone(),
         )
         .with_rating_resolver(rating_resolver)
-        .with_search(build_search(&config))
+        .with_search(search.clone())
+        .with_activity(activity.clone())
         .with_posters(posters)
         .with_prober(prober)
         .with_protocol(config.download.protocol)
@@ -191,6 +212,15 @@ pub async fn run(options: DaemonOptions) -> Result<(), DaemonError> {
             None => handler,
         }
     });
+    if let Some(catalog) = catalog {
+        tokio::spawn(catalog::run_crawler(
+            catalog,
+            search,
+            store.clone(),
+            activity.clone(),
+            config.catalog.clone(),
+        ));
+    }
     let runner = DownloadRunner::new(
         store,
         resolver,

@@ -1,0 +1,471 @@
+//! Локальный каталог метаданных и фоновый обход разделов (FR-203/204,
+//! ADR-0034).
+//!
+//! Обход идёт **только в простое** (нет IPC-активности и активных загрузок),
+//! с **бюджетом** запросов в час и через предохранитель транспорта
+//! ([`rezka_net::guard`], ADR-0033). Данные — дешёвые метаданные из HTML
+//! списка: название, год, категория, страна, жанры, постер, ссылка.
+
+use std::collections::HashSet;
+use std::path::Path;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+use rezka_core::{BrowseSection, CatalogConfig, Category, JobStatus, SearchPage, Store};
+use rezka_search::SearchProvider;
+use rusqlite::params;
+
+/// Локальный каталог (SQLite `cache_dir/catalog.db`).
+pub struct Catalog {
+    conn: rusqlite::Connection,
+}
+
+/// Краткая статистика каталога.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct CatalogStats {
+    /// Всего тайтлов.
+    pub titles: usize,
+    /// Обойдено страниц.
+    pub pages: usize,
+}
+
+impl Catalog {
+    /// Открывает (или создаёт) каталог по пути.
+    pub fn open(path: &Path) -> rusqlite::Result<Self> {
+        Self::init(rusqlite::Connection::open(path)?)
+    }
+
+    /// Каталог в памяти (для тестов).
+    pub fn open_in_memory() -> rusqlite::Result<Self> {
+        Self::init(rusqlite::Connection::open_in_memory()?)
+    }
+
+    fn init(conn: rusqlite::Connection) -> rusqlite::Result<Self> {
+        conn.execute_batch(
+            "CREATE TABLE IF NOT EXISTS catalog (
+                 url TEXT PRIMARY KEY,
+                 title TEXT NOT NULL,
+                 original_title TEXT,
+                 year INTEGER,
+                 category TEXT,
+                 country TEXT,
+                 genres TEXT,
+                 poster_url TEXT,
+                 section TEXT,
+                 page INTEGER,
+                 first_seen_at INTEGER NOT NULL,
+                 last_seen_at INTEGER NOT NULL
+             );
+             CREATE INDEX IF NOT EXISTS catalog_year ON catalog(year);
+             CREATE TABLE IF NOT EXISTS crawl_state (
+                 section TEXT NOT NULL,
+                 page INTEGER NOT NULL,
+                 fetched_at INTEGER,
+                 has_more INTEGER,
+                 results INTEGER,
+                 PRIMARY KEY(section, page)
+             );",
+        )?;
+        Ok(Self { conn })
+    }
+
+    /// Сохраняет страницу каталога (upsert тайтлов по URL) и отметку обхода.
+    pub fn upsert_page(
+        &self,
+        section: BrowseSection,
+        page: u32,
+        data: &SearchPage,
+    ) -> rusqlite::Result<()> {
+        let now = now_unix();
+        let tx = self.conn.unchecked_transaction()?;
+        for item in &data.results {
+            tx.execute(
+                "INSERT INTO catalog(url, title, original_title, year, category,
+                     country, genres, poster_url, section, page, first_seen_at, last_seen_at)
+                 VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?11)
+                 ON CONFLICT(url) DO UPDATE SET
+                     title = excluded.title,
+                     original_title = excluded.original_title,
+                     year = excluded.year,
+                     category = excluded.category,
+                     country = excluded.country,
+                     genres = excluded.genres,
+                     poster_url = excluded.poster_url,
+                     section = excluded.section,
+                     page = excluded.page,
+                     last_seen_at = excluded.last_seen_at",
+                params![
+                    item.url,
+                    item.title,
+                    item.original_title,
+                    item.year.map(i64::from),
+                    category_str(item.category),
+                    item.country,
+                    serde_json::to_string(&item.genres).unwrap_or_else(|_| "[]".to_string()),
+                    item.poster_url,
+                    section.as_str(),
+                    page as i64,
+                    now,
+                ],
+            )?;
+        }
+        tx.execute(
+            "INSERT INTO crawl_state(section, page, fetched_at, has_more, results)
+             VALUES(?1, ?2, ?3, ?4, ?5)
+             ON CONFLICT(section, page) DO UPDATE SET
+                 fetched_at = excluded.fetched_at,
+                 has_more = excluded.has_more,
+                 results = excluded.results",
+            params![
+                section.as_str(),
+                page as i64,
+                now,
+                data.has_more as i64,
+                data.results.len() as i64,
+            ],
+        )?;
+        tx.commit()
+    }
+
+    /// Следующая страница для обхода: первая необойдённая в пределах `max_pages`.
+    ///
+    /// Разделы, у которых встретилась страница без «ещё», считаются
+    /// законченными и пропускаются.
+    pub fn next_target(
+        &self,
+        sections: &[BrowseSection],
+        max_pages: u32,
+    ) -> rusqlite::Result<Option<(BrowseSection, u32)>> {
+        for &section in sections {
+            let mut stmt = self
+                .conn
+                .prepare("SELECT page, has_more FROM crawl_state WHERE section = ?1")?;
+            let rows: Vec<(i64, Option<i64>)> = stmt
+                .query_map([section.as_str()], |row| {
+                    Ok((row.get::<_, i64>(0)?, row.get::<_, Option<i64>>(1)?))
+                })?
+                .collect::<rusqlite::Result<_>>()?;
+            let known: HashSet<u32> = rows.iter().map(|(page, _)| *page as u32).collect();
+            if rows.iter().any(|(_, has_more)| *has_more == Some(0)) {
+                // Дошли до конца раздела.
+                continue;
+            }
+            for page in 0..max_pages {
+                if !known.contains(&page) {
+                    return Ok(Some((section, page)));
+                }
+            }
+        }
+        Ok(None)
+    }
+
+    /// Статистика каталога.
+    pub fn stats(&self) -> rusqlite::Result<CatalogStats> {
+        let titles: i64 = self
+            .conn
+            .query_row("SELECT COUNT(*) FROM catalog", [], |row| row.get(0))?;
+        let pages: i64 = self
+            .conn
+            .query_row("SELECT COUNT(*) FROM crawl_state", [], |row| row.get(0))?;
+        Ok(CatalogStats {
+            titles: titles.max(0) as usize,
+            pages: pages.max(0) as usize,
+        })
+    }
+}
+
+fn category_str(category: Option<Category>) -> Option<&'static str> {
+    match category {
+        Some(Category::Film) => Some("film"),
+        Some(Category::Series) => Some("series"),
+        Some(Category::Cartoon) => Some("cartoon"),
+        Some(Category::Anime) => Some("anime"),
+        None => None,
+    }
+}
+
+fn now_unix() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|elapsed| elapsed.as_secs() as i64)
+        .unwrap_or(0)
+}
+
+/// Активность IPC: обходчик работает только в простое.
+#[derive(Debug)]
+pub struct Activity {
+    last: Mutex<Instant>,
+}
+
+impl Activity {
+    /// Новый маркер активности (сейчас).
+    pub fn new() -> Self {
+        Self {
+            last: Mutex::new(Instant::now()),
+        }
+    }
+
+    /// Отмечает обращение к демону.
+    pub fn touch(&self) {
+        *self.last.lock().unwrap_or_else(|err| err.into_inner()) = Instant::now();
+    }
+
+    /// Сколько прошло с последнего обращения.
+    pub fn idle_for(&self) -> Duration {
+        self.last
+            .lock()
+            .unwrap_or_else(|err| err.into_inner())
+            .elapsed()
+    }
+}
+
+impl Default for Activity {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+/// Разделы для обхода (пусто — все).
+pub fn resolve_sections(config: &CatalogConfig) -> Vec<BrowseSection> {
+    let all = [
+        BrowseSection::Popular,
+        BrowseSection::Films,
+        BrowseSection::Series,
+        BrowseSection::Cartoons,
+        BrowseSection::Anime,
+    ];
+    let wanted: HashSet<&str> = config.sections.iter().map(String::as_str).collect();
+    if wanted.is_empty() {
+        return all.to_vec();
+    }
+    all.into_iter()
+        .filter(|section| wanted.contains(section.as_str()))
+        .collect()
+}
+
+/// Токен-бакет бюджета (запросов в час).
+struct Budget {
+    tokens: f64,
+    last: Instant,
+    per_hour: f64,
+}
+
+impl Budget {
+    fn new(per_hour: u32) -> Self {
+        Self {
+            tokens: 1.0,
+            last: Instant::now(),
+            per_hour: per_hour.max(1) as f64,
+        }
+    }
+
+    fn try_consume(&mut self) -> bool {
+        let elapsed_hours = self.last.elapsed().as_secs_f64() / 3600.0;
+        self.last = Instant::now();
+        self.tokens = (self.tokens + elapsed_hours * self.per_hour).min(self.per_hour);
+        if self.tokens >= 1.0 {
+            self.tokens -= 1.0;
+            true
+        } else {
+            false
+        }
+    }
+}
+
+fn has_active_downloads(store: &Arc<Mutex<Store>>) -> bool {
+    let Ok(store) = store.lock() else {
+        return true;
+    };
+    store
+        .load_jobs()
+        .map(|jobs| {
+            jobs.iter().any(|job| {
+                matches!(
+                    job.status,
+                    JobStatus::Pending
+                        | JobStatus::Resolving
+                        | JobStatus::Ready
+                        | JobStatus::Downloading
+                )
+            })
+        })
+        .unwrap_or(true)
+}
+
+/// Фоновый обход разделов: только в простое, с бюджетом и предохранителем.
+pub async fn run_crawler(
+    catalog: Arc<Mutex<Catalog>>,
+    search: Arc<dyn SearchProvider>,
+    store: Arc<Mutex<Store>>,
+    activity: Arc<Activity>,
+    config: CatalogConfig,
+) {
+    if !config.enabled {
+        return;
+    }
+    let sections = resolve_sections(&config);
+    if sections.is_empty() {
+        return;
+    }
+    let mut budget = Budget::new(config.budget_per_hour);
+    loop {
+        tokio::time::sleep(Duration::from_secs(5)).await;
+        if activity.idle_for() < Duration::from_secs(config.idle_secs.max(1)) {
+            continue;
+        }
+        if has_active_downloads(&store) {
+            continue;
+        }
+        if !budget.try_consume() {
+            continue;
+        }
+        let target = {
+            let Ok(catalog) = catalog.lock() else {
+                continue;
+            };
+            catalog
+                .next_target(&sections, config.pages.max(1))
+                .ok()
+                .flatten()
+        };
+        let Some((section, page)) = target else {
+            continue;
+        };
+        match search.browse(section, page).await {
+            Ok(page_data) => {
+                if let Ok(catalog) = catalog.lock()
+                    && let Err(err) = catalog.upsert_page(section, page, &page_data)
+                {
+                    tracing::warn!(error = %err, "каталог: не удалось сохранить страницу");
+                }
+            }
+            Err(err) => {
+                tracing::warn!(
+                    section = section.as_str(),
+                    page,
+                    error = %err,
+                    "каталог: страница не загрузилась"
+                );
+                tokio::time::sleep(Duration::from_secs(60)).await;
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rezka_core::{Category, SearchResult};
+
+    fn item(url: &str, title: &str) -> SearchResult {
+        SearchResult {
+            url: url.into(),
+            title: title.into(),
+            original_title: None,
+            year: Some(2026),
+            category: Some(Category::Film),
+            rating: None,
+            country: Some("США".into()),
+            genres: vec!["Боевики".into()],
+            poster_url: None,
+            description: None,
+        }
+    }
+
+    fn page(items: Vec<SearchResult>, has_more: bool) -> SearchPage {
+        SearchPage {
+            results: items,
+            has_more,
+        }
+    }
+
+    #[test]
+    fn upsert_dedups_by_url() {
+        let catalog = Catalog::open_in_memory().unwrap();
+        catalog
+            .upsert_page(
+                BrowseSection::Films,
+                0,
+                &page(vec![item("u1", "Старое"), item("u2", "Второе")], true),
+            )
+            .unwrap();
+        catalog
+            .upsert_page(
+                BrowseSection::Films,
+                0,
+                &page(vec![item("u1", "Новое")], true),
+            )
+            .unwrap();
+        assert_eq!(catalog.stats().unwrap().titles, 2);
+        let title: String = catalog
+            .conn
+            .query_row("SELECT title FROM catalog WHERE url = 'u1'", [], |row| {
+                row.get(0)
+            })
+            .unwrap();
+        assert_eq!(title, "Новое");
+    }
+
+    #[test]
+    fn next_target_walks_pages_in_order() {
+        let catalog = Catalog::open_in_memory().unwrap();
+        let sections = [BrowseSection::Films];
+        assert_eq!(
+            catalog.next_target(&sections, 10).unwrap(),
+            Some((BrowseSection::Films, 0))
+        );
+        catalog
+            .upsert_page(BrowseSection::Films, 0, &page(vec![item("u1", "A")], true))
+            .unwrap();
+        assert_eq!(
+            catalog.next_target(&sections, 10).unwrap(),
+            Some((BrowseSection::Films, 1))
+        );
+    }
+
+    #[test]
+    fn last_page_stops_section() {
+        let catalog = Catalog::open_in_memory().unwrap();
+        let sections = [BrowseSection::Films, BrowseSection::Series];
+        catalog
+            .upsert_page(BrowseSection::Films, 0, &page(vec![item("u1", "A")], false))
+            .unwrap();
+        // Films закончился — переходим к Series.
+        assert_eq!(
+            catalog.next_target(&sections, 10).unwrap(),
+            Some((BrowseSection::Series, 0))
+        );
+    }
+
+    #[test]
+    fn depth_limit_is_respected() {
+        let catalog = Catalog::open_in_memory().unwrap();
+        let sections = [BrowseSection::Films];
+        catalog
+            .upsert_page(BrowseSection::Films, 0, &page(vec![item("u1", "A")], true))
+            .unwrap();
+        // Глубина 1: страница 0 обойдена, больше нечего.
+        assert_eq!(catalog.next_target(&sections, 1).unwrap(), None);
+    }
+
+    #[test]
+    fn resolve_sections_defaults_to_all() {
+        let config = CatalogConfig::default();
+        assert_eq!(resolve_sections(&config).len(), 5);
+        let config = CatalogConfig {
+            sections: vec!["popular".into(), "films".into()],
+            ..CatalogConfig::default()
+        };
+        assert_eq!(
+            resolve_sections(&config),
+            vec![BrowseSection::Popular, BrowseSection::Films]
+        );
+    }
+
+    #[test]
+    fn budget_limits_requests() {
+        let mut budget = Budget::new(60); // 1 в минуту
+        assert!(budget.try_consume(), "первый запрос — сразу");
+        assert!(!budget.try_consume(), "второй — только после пополнения");
+    }
+}

@@ -985,13 +985,21 @@ fn draw_browse_table(frame: &mut Frame<'_>, area: Rect, app: &mut App) {
             .and_then(|url| app.grid_ratings.get_by(url).flatten())
             .or_else(|| item["rating"].as_f64().map(|value| value as f32));
         let meta = url.and_then(|url| app.grid_meta.get_by(url));
-        let country = meta
-            .as_ref()
-            .and_then(|meta| meta.country.clone())
+        let country = item["country"]
+            .as_str()
+            .map(str::to_string)
+            .or_else(|| meta.as_ref().and_then(|meta| meta.country.clone()))
             .unwrap_or_default();
-        let genres = meta
-            .as_ref()
-            .map(|meta| meta.genres.join(", "))
+        let genres = item["genres"]
+            .as_array()
+            .map(|list| {
+                list.iter()
+                    .filter_map(|genre| genre.as_str())
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            })
+            .filter(|joined| !joined.is_empty())
+            .or_else(|| meta.as_ref().map(|meta| meta.genres.join(", ")))
             .unwrap_or_default();
         lines.push(table_row(
             item,

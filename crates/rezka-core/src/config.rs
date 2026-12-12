@@ -404,6 +404,34 @@ impl Default for NotifyConfig {
     }
 }
 
+/// Секция `[catalog]` — локальный каталог метаданных (FR-203/204/209).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct CatalogConfig {
+    /// Обходить разделы в фоне.
+    pub enabled: bool,
+    /// Глубина обхода на раздел, страниц.
+    pub pages: u32,
+    /// Бюджет запросов в час.
+    pub budget_per_hour: u32,
+    /// Простой без IPC-активности перед обходом, секунды.
+    pub idle_secs: u64,
+    /// Разделы (пусто — все).
+    pub sections: Vec<String>,
+}
+
+impl Default for CatalogConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            pages: 1000,
+            budget_per_hour: 120,
+            idle_secs: 120,
+            sections: Vec::new(),
+        }
+    }
+}
+
 /// Корневая конфигурация.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -430,6 +458,8 @@ pub struct Config {
     pub daemon: DaemonConfig,
     /// `[notify]`.
     pub notify: NotifyConfig,
+    /// `[catalog]`.
+    pub catalog: CatalogConfig,
 }
 
 /// Ошибки конфигурации.
@@ -545,6 +575,17 @@ impl Config {
         }
         if self.resolver.rating_cache_capacity == 0 {
             errors.push("resolver.rating_cache_capacity должен быть ≥ 1".into());
+        }
+        if self.catalog.enabled {
+            if self.catalog.pages == 0 {
+                errors.push("catalog.pages должен быть ≥ 1".into());
+            }
+            if self.catalog.budget_per_hour == 0 {
+                errors.push("catalog.budget_per_hour должен быть ≥ 1".into());
+            }
+            if self.catalog.idle_secs == 0 {
+                errors.push("catalog.idle_secs должен быть ≥ 1".into());
+            }
         }
         if self.tui.rating_concurrency == 0 {
             errors.push("tui.rating_concurrency должен быть ≥ 1".into());
@@ -783,6 +824,16 @@ mod tests {
         assert_eq!(resolver.rating_concurrency, 6);
         assert_eq!(resolver.rating_cache_ttl_hours, 168);
         assert_eq!(resolver.rating_cache_capacity, 5000);
+    }
+
+    #[test]
+    fn catalog_defaults() {
+        let config = CatalogConfig::default();
+        assert!(config.enabled);
+        assert_eq!(config.pages, 1000);
+        assert_eq!(config.budget_per_hour, 120);
+        assert_eq!(config.idle_secs, 120);
+        assert!(config.sections.is_empty());
     }
 
     #[test]

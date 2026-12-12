@@ -101,13 +101,13 @@
 | FR-200 | Хоткеи независимо от раскладки (ЙЦУКЕН→QWERTY) | [011](../specs/011-tui.md) | Done |
 | FR-201 | Глобальный пейсинг и circuit breaker на хост (анти-бан) | [004](../specs/004-resolver.md) | Done |
 | FR-202 | Backoff предзагрузки; тосты вместо строки статуса | [011](../specs/011-tui.md) | Done |
-| FR-203 | Локальный каталог тайтлов в SQLite (`catalog.db`) | [ADR-0034](../adr/0034-local-catalog.md) | Todo |
-| FR-204 | Инкрементальный фоновый обход разделов (бюджет, простой) | [ADR-0034](../adr/0034-local-catalog.md) | Todo |
+| FR-203 | Локальный каталог тайтлов в SQLite (`catalog.db`) | [ADR-0034](../adr/0034-local-catalog.md) | Done |
+| FR-204 | Инкрементальный фоновый обход разделов (бюджет, простой) | [ADR-0034](../adr/0034-local-catalog.md) | Done |
 | FR-205 | Локальный поиск (FTS5) + fallback на сайт | [ADR-0034](../adr/0034-local-catalog.md) | Todo |
 | FR-206 | Прогрев рейтингов из очереди (бюджет/TTL) | [ADR-0034](../adr/0034-local-catalog.md) | Todo |
 | FR-207 | Актуализация каталога (TTL, `missed_passes`, скрытие) | [ADR-0034](../adr/0034-local-catalog.md) | Todo |
-| FR-208 | Прогресс каталога в `rezka doctor` | [ADR-0034](../adr/0034-local-catalog.md) | Todo |
-| FR-209 | Конфиг `[catalog]` (глубина, бюджет, разделы, простой, TTL) | [ADR-0034](../adr/0034-local-catalog.md) | Todo |
+| FR-208 | Прогресс каталога в `rezka doctor` | [ADR-0034](../adr/0034-local-catalog.md) | Done |
+| FR-209 | Конфиг `[catalog]` (глубина, бюджет, разделы, простой, TTL) | [ADR-0034](../adr/0034-local-catalog.md) | Done |
 
 ### Phase 2.7 — запуск и уведомления
 

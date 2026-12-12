@@ -96,6 +96,12 @@ pub struct SearchResult {
     pub category: Option<Category>,
     /// Рейтинг.
     pub rating: Option<f32>,
+    /// Страна производства (из списка).
+    #[serde(default)]
+    pub country: Option<String>,
+    /// Жанры (из списка).
+    #[serde(default)]
+    pub genres: Vec<String>,
     /// URL постера.
     pub poster_url: Option<String>,
     /// Краткое описание.

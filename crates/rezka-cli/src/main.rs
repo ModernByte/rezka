@@ -93,7 +93,7 @@ async fn main() -> ExitCode {
             };
             client_add(&socket, params, json).await
         }
-        Command::Doctor { repair } => run_doctor(&socket, &config_path, repair),
+        Command::Doctor { repair } => run_doctor(&socket, &config_path, &cache_dir, repair),
         Command::Search {
             query,
             category,
@@ -953,7 +953,7 @@ fn systemd_state() -> Option<String> {
 }
 
 /// `rezka doctor` — диагностика установки, демона и конфликтов в `PATH`.
-fn run_doctor(socket: &Path, config_path: &Path, repair: bool) -> ExitCode {
+fn run_doctor(socket: &Path, config_path: &Path, cache_dir: &Path, repair: bool) -> ExitCode {
     let current = std::env::current_exe()
         .ok()
         .map(|path| std::fs::canonicalize(&path).unwrap_or(path));
@@ -1037,6 +1037,27 @@ fn run_doctor(socket: &Path, config_path: &Path, repair: bool) -> ExitCode {
         println!("daemon: not running");
         println!("  запуск: systemctl --user enable --now rezka.service");
         println!("  или вручную: rezka daemon");
+    }
+
+    let catalog_path = cache_dir.join("catalog.db");
+    match rusqlite::Connection::open_with_flags(
+        &catalog_path,
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+    ) {
+        Ok(conn) => {
+            let titles: i64 = conn
+                .query_row("SELECT COUNT(*) FROM catalog", [], |row| row.get(0))
+                .unwrap_or(0);
+            let pages: i64 = conn
+                .query_row("SELECT COUNT(*) FROM crawl_state", [], |row| row.get(0))
+                .unwrap_or(0);
+            if titles == 0 && pages == 0 {
+                println!("catalog: пусто (обход ещё не начат)");
+            } else {
+                println!("catalog: {titles} тайтлов, {pages} страниц");
+            }
+        }
+        Err(_) => println!("catalog: пусто (обход ещё не начат)"),
     }
 
     if repair
