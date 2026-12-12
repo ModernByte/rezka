@@ -779,17 +779,23 @@ struct ColWidths {
     rating: usize,
 }
 
-/// Считает ширины колонок под текущую ширину панели.
+/// Считает ширины колонок под текущую ширину окна (динамически).
 fn table_widths(width: u16) -> ColWidths {
+    let total = width as usize;
     let separators = 8; // 4 разделителя "  "
-    let fixed = separators + 14 + 22 + 5 + 7;
-    let name = (width as usize).saturating_sub(fixed).max(8);
+    let year = 5;
+    let rating = 7;
+    let remaining = total.saturating_sub(separators + year + rating);
+    // Доли: название ~42%, страна ~20%, жанр — остаток (~38%).
+    let name = (remaining * 42 / 100).max(12);
+    let country = (remaining * 20 / 100).max(10);
+    let genres = remaining.saturating_sub(name + country).max(12);
     ColWidths {
         name,
-        country: 14,
-        genres: 22,
-        year: 5,
-        rating: 7,
+        country,
+        genres,
+        year,
+        rating,
     }
 }
 
@@ -803,25 +809,46 @@ fn clip(text: &str, width: usize) -> String {
     clipped
 }
 
+/// Ячейка с выравниванием влево и дополнением до ширины.
+fn cell_left(text: &str, width: usize) -> String {
+    let clipped = clip(text, width);
+    format!("{clipped:<width$}")
+}
+
+/// Ячейка с выравниванием вправо (числа).
+fn cell_right(text: &str, width: usize) -> String {
+    let clipped = clip(text, width);
+    format!("{clipped:>width$}")
+}
+
 fn table_header(widths: &ColWidths) -> Line<'static> {
-    Line::from(Span::styled(
-        format!(
-            "{:<nw$}  {:<cw$}  {:<gw$}  {:>yw$}  {:>rw$}",
-            "Название",
-            "Страна",
-            "Жанр",
-            "Год",
-            "Рейтинг",
-            nw = widths.name,
-            cw = widths.country,
-            gw = widths.genres,
-            yw = widths.year,
-            rw = widths.rating,
+    let bold = Modifier::BOLD;
+    Line::from(vec![
+        Span::styled(
+            cell_left("Название", widths.name),
+            Style::default().fg(theme::TEXT).add_modifier(bold),
         ),
-        Style::default()
-            .fg(theme::MUTED)
-            .add_modifier(Modifier::BOLD),
-    ))
+        Span::raw("  "),
+        Span::styled(
+            cell_left("Страна", widths.country),
+            Style::default().fg(theme::TEAL).add_modifier(bold),
+        ),
+        Span::raw("  "),
+        Span::styled(
+            cell_left("Жанр", widths.genres),
+            Style::default().fg(theme::MUTED).add_modifier(bold),
+        ),
+        Span::raw("  "),
+        Span::styled(
+            cell_right("Год", widths.year),
+            Style::default().fg(theme::DIM).add_modifier(bold),
+        ),
+        Span::raw("  "),
+        Span::styled(
+            cell_right("Рейтинг", widths.rating),
+            Style::default().fg(theme::ACCENT).add_modifier(bold),
+        ),
+    ])
 }
 
 fn table_row(
@@ -830,31 +857,54 @@ fn table_row(
     genres: &str,
     rating: Option<f32>,
     widths: &ColWidths,
+    selected: bool,
 ) -> Line<'static> {
-    let name = item["title"].as_str().unwrap_or("?");
+    let name = cell_left(item["title"].as_str().unwrap_or("?"), widths.name);
+    let country = cell_left(country, widths.country);
+    let genres = cell_left(genres, widths.genres);
     let year = item["year"]
         .as_u64()
         .map(|value| value.to_string())
         .unwrap_or_default();
+    let year = cell_right(&year, widths.year);
     let rating = rating
         .map(|value| format!("{value:.1}"))
         .unwrap_or_else(|| "—".to_string());
-    Line::from(Span::styled(
-        format!(
-            "{:<nw$}  {:<cw$}  {:<gw$}  {:>yw$}  {:>rw$}",
-            clip(name, widths.name),
-            clip(country, widths.country),
-            clip(genres, widths.genres),
-            year,
-            rating,
-            nw = widths.name,
-            cw = widths.country,
-            gw = widths.genres,
-            yw = widths.year,
-            rw = widths.rating,
-        ),
-        Style::default().fg(theme::TEXT),
-    ))
+    let rating = cell_right(&rating, widths.rating);
+
+    if selected {
+        // Выбранная строка — сплошная акцентная полоса с тёмным текстом.
+        let raw = format!("{name}  {country}  {genres}  {year}  {rating}");
+        Line::from(Span::styled(
+            raw,
+            Style::default()
+                .fg(theme::BG)
+                .bg(theme::ACCENT)
+                .add_modifier(Modifier::BOLD),
+        ))
+    } else {
+        Line::from(vec![
+            Span::styled(
+                name,
+                Style::default()
+                    .fg(theme::TEXT)
+                    .add_modifier(Modifier::BOLD),
+            ),
+            Span::raw("  "),
+            Span::styled(country, Style::default().fg(theme::TEAL)),
+            Span::raw("  "),
+            Span::styled(genres, Style::default().fg(theme::MUTED)),
+            Span::raw("  "),
+            Span::styled(year, Style::default().fg(theme::DIM)),
+            Span::raw("  "),
+            Span::styled(
+                rating,
+                Style::default()
+                    .fg(theme::ACCENT)
+                    .add_modifier(Modifier::BOLD),
+            ),
+        ])
+    }
 }
 
 /// Таблица каталога: название, страна, жанр, год, рейтинг.
@@ -887,7 +937,8 @@ fn draw_browse_table(frame: &mut Frame<'_>, area: Rect, app: &mut App) {
     }
 
     let len = app.results.len();
-    let rows = (inner.height.saturating_sub(1) as usize).max(1);
+    // Заголовок + разделитель + строки данных.
+    let rows = (inner.height.saturating_sub(2) as usize).max(1);
     app.grid_rows = rows;
     let selected = app.selected.min(len - 1);
     let mut offset = app.grid_row_offset.min(len.saturating_sub(1));
@@ -903,8 +954,12 @@ fn draw_browse_table(frame: &mut Frame<'_>, area: Rect, app: &mut App) {
     app.hits.grid_offset = offset;
 
     let widths = table_widths(inner.width);
-    let mut lines: Vec<Line<'static>> = Vec::with_capacity(rows + 1);
+    let mut lines: Vec<Line<'static>> = Vec::with_capacity(rows + 2);
     lines.push(table_header(&widths));
+    lines.push(Line::from(Span::styled(
+        "─".repeat(inner.width as usize),
+        Style::default().fg(theme::BORDER),
+    )));
     for row in 0..rows {
         let index = offset + row;
         if index >= len {
@@ -913,7 +968,7 @@ fn draw_browse_table(frame: &mut Frame<'_>, area: Rect, app: &mut App) {
         app.grid_visible.push(index);
         app.hits.grid.push(Rect {
             x: inner.x,
-            y: inner.y + 1 + row as u16,
+            y: inner.y + 2 + row as u16,
             width: inner.width,
             height: 1,
         });
@@ -931,16 +986,14 @@ fn draw_browse_table(frame: &mut Frame<'_>, area: Rect, app: &mut App) {
             .as_ref()
             .map(|meta| meta.genres.join(", "))
             .unwrap_or_default();
-        let mut line = table_row(item, &country, &genres, rating, &widths);
-        if index == selected {
-            line = line.style(
-                Style::default()
-                    .bg(theme::ACCENT_TINT)
-                    .fg(theme::ACCENT)
-                    .add_modifier(Modifier::BOLD),
-            );
-        }
-        lines.push(line);
+        lines.push(table_row(
+            item,
+            &country,
+            &genres,
+            rating,
+            &widths,
+            index == selected,
+        ));
     }
     frame.render_widget(Paragraph::new(Text::from(lines)), inner);
 }

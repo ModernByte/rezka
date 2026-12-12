@@ -1875,9 +1875,14 @@ fn handle_event(event: Event, app: &mut App, tx: &mpsc::UnboundedSender<Msg>, so
     }
 }
 
-fn handle_key(key: KeyEvent, app: &mut App, tx: &mpsc::UnboundedSender<Msg>, socket: &Path) {
+fn handle_key(mut key: KeyEvent, app: &mut App, tx: &mpsc::UnboundedSender<Msg>, socket: &Path) {
     if key.kind != KeyEventKind::Press {
         return;
+    }
+    // Горячие клавиши не зависят от раскладки: кириллица → латиница по позициям
+    // ЙЦУКЕН. Ввод текста (поиск) не трогаем.
+    if !app.input_mode {
+        key = normalize_hotkey(key);
     }
     if key.modifiers.contains(KeyModifiers::CONTROL) && key.code == KeyCode::Char('c') {
         app.quit = true;
@@ -2287,6 +2292,64 @@ fn handle_input_key(key: KeyEvent, app: &mut App, tx: &mpsc::UnboundedSender<Msg
             start_search(app, tx, socket);
         }
         _ => {}
+    }
+}
+
+/// Приводит кириллическую раскладку к латинице для горячих клавиш.
+fn normalize_hotkey(key: KeyEvent) -> KeyEvent {
+    let KeyCode::Char(ch) = key.code else {
+        return key;
+    };
+    let mapped = cyrillic_to_latin(ch);
+    if mapped == ch {
+        return key;
+    }
+    KeyEvent::new(KeyCode::Char(mapped), key.modifiers)
+}
+
+/// Буква кириллицы → латинская клавиша на той же физической позиции (ЙЦУКЕН).
+fn cyrillic_to_latin(ch: char) -> char {
+    let lower = ch.to_lowercase().next().unwrap_or(ch);
+    let mapped = match lower {
+        'й' => 'q',
+        'ц' => 'w',
+        'у' => 'e',
+        'к' => 'r',
+        'е' => 't',
+        'н' => 'y',
+        'г' => 'u',
+        'ш' => 'i',
+        'щ' => 'o',
+        'з' => 'p',
+        'х' => '[',
+        'ъ' => ']',
+        'ф' => 'a',
+        'ы' => 's',
+        'в' => 'd',
+        'а' => 'f',
+        'п' => 'g',
+        'р' => 'h',
+        'о' => 'j',
+        'л' => 'k',
+        'д' => 'l',
+        'ж' => ';',
+        'э' => '\'',
+        'я' => 'z',
+        'ч' => 'x',
+        'с' => 'c',
+        'м' => 'v',
+        'и' => 'b',
+        'т' => 'n',
+        'ь' => 'm',
+        'б' => ',',
+        'ю' => '.',
+        'ё' => '`',
+        _ => return ch,
+    };
+    if ch.is_uppercase() {
+        mapped.to_uppercase().next().unwrap_or(mapped)
+    } else {
+        mapped
     }
 }
 
@@ -3350,6 +3413,22 @@ mod tests {
         assert_eq!(app.browse_view, BrowseView::Table);
         cycle_browse_view(&mut app);
         assert_eq!(app.browse_view, BrowseView::Grid);
+    }
+
+    #[test]
+    fn cyrillic_hotkeys_map_to_latin_positions() {
+        assert_eq!(cyrillic_to_latin('й'), 'q');
+        assert_eq!(cyrillic_to_latin('ш'), 'i');
+        assert_eq!(cyrillic_to_latin('в'), 'd');
+        assert_eq!(cyrillic_to_latin('ж'), ';');
+        assert_eq!(cyrillic_to_latin('Ш'), 'I');
+        assert_eq!(cyrillic_to_latin('В'), 'D');
+        assert_eq!(cyrillic_to_latin('Я'), 'Z');
+        // Латиница и не-буквы не меняются.
+        assert_eq!(cyrillic_to_latin('q'), 'q');
+        assert_eq!(cyrillic_to_latin('/'), '/');
+        let esc = KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE);
+        assert_eq!(normalize_hotkey(esc).code, KeyCode::Esc);
     }
 
     #[test]
