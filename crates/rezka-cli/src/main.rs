@@ -1045,14 +1045,29 @@ fn run_doctor(socket: &Path, config_path: &Path, cache_dir: &Path, repair: bool)
         rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
     ) {
         Ok(conn) => {
-            let titles: i64 = conn
+            let hide_after = Config::load_or_default(config_path)
+                .unwrap_or_default()
+                .catalog
+                .hide_after_misses
+                .max(1) as i64;
+            let total: i64 = conn
                 .query_row("SELECT COUNT(*) FROM catalog", [], |row| row.get(0))
+                .unwrap_or(0);
+            let hidden: i64 = conn
+                .query_row(
+                    "SELECT COUNT(*) FROM catalog WHERE missed_passes >= ?1",
+                    [hide_after],
+                    |row| row.get(0),
+                )
                 .unwrap_or(0);
             let pages: i64 = conn
                 .query_row("SELECT COUNT(*) FROM crawl_state", [], |row| row.get(0))
                 .unwrap_or(0);
-            if titles == 0 && pages == 0 {
+            let titles = (total - hidden).max(0);
+            if total == 0 && pages == 0 {
                 println!("catalog: пусто (обход ещё не начат)");
+            } else if hidden > 0 {
+                println!("catalog: {titles} тайтлов (+{hidden} скрыто), {pages} страниц");
             } else {
                 println!("catalog: {titles} тайтлов, {pages} страниц");
             }

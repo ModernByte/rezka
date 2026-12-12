@@ -29,8 +29,10 @@ pub struct Catalog {
 /// Краткая статистика каталога.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct CatalogStats {
-    /// Всего тайтлов.
+    /// Видимых тайтлов.
     pub titles: usize,
+    /// Скрытых тайтлов (давно не встречались).
+    pub hidden: usize,
     /// Обойдено страниц.
     pub pages: usize,
 }
@@ -51,7 +53,14 @@ impl Catalog {
         if version < 2 {
             // Каталог одноразовый: при смене схемы пересоздаём.
             conn.execute_batch(
-                "DROP TABLE IF EXISTS catalog; DROP TABLE IF EXISTS crawl_state; PRAGMA user_version = 2;",
+                "DROP TABLE IF EXISTS catalog;
+                 DROP TABLE IF EXISTS crawl_state;
+                 DROP TABLE IF EXISTS section_state;",
+            )?;
+        } else if version < 3 {
+            // v2 → v3: счётчик промахов и состояние разделов.
+            conn.execute_batch(
+                "ALTER TABLE catalog ADD COLUMN missed_passes INTEGER NOT NULL DEFAULT 0;",
             )?;
         }
         conn.execute_batch(
@@ -68,6 +77,7 @@ impl Catalog {
                  poster_url TEXT,
                  section TEXT,
                  page INTEGER,
+                 missed_passes INTEGER NOT NULL DEFAULT 0,
                  first_seen_at INTEGER NOT NULL,
                  last_seen_at INTEGER NOT NULL
              );
@@ -79,7 +89,18 @@ impl Catalog {
                  has_more INTEGER,
                  results INTEGER,
                  PRIMARY KEY(section, page)
-             );",
+             );
+             CREATE TABLE IF NOT EXISTS section_state (
+                 section TEXT PRIMARY KEY,
+                 complete INTEGER NOT NULL DEFAULT 0,
+                 updated_at INTEGER NOT NULL
+             );
+             -- Бэкфилл: завершённость из старой схемы (has_more = 0).
+             INSERT INTO section_state(section, complete, updated_at)
+                 SELECT section, 1, COALESCE(MAX(fetched_at), 0)
+                 FROM crawl_state WHERE has_more = 0 GROUP BY section
+                 ON CONFLICT(section) DO NOTHING;
+             PRAGMA user_version = 3;",
         )?;
         Ok(Self { conn })
     }
@@ -96,6 +117,27 @@ impl Catalog {
         for item in &data.results {
             upsert_item(&tx, item, section.as_str(), page, now)?;
         }
+        // Актуализация (FR-207): тайтлы этого раздела/страницы, которых больше
+        // нет в свежей выдаче, получают +1 промах; найденные сбрасываются в 0
+        // (upsert_item). После `hide_after_misses` промахов тайтл скрывается
+        // из локального поиска.
+        if !data.results.is_empty() {
+            let placeholders = vec!["?"; data.results.len()].join(", ");
+            let sql = format!(
+                "UPDATE catalog SET missed_passes = missed_passes + 1
+                 WHERE section = ? AND page = ? AND url NOT IN ({placeholders})"
+            );
+            let mut values: Vec<rusqlite::types::Value> = vec![
+                rusqlite::types::Value::Text(section.as_str().to_string()),
+                rusqlite::types::Value::Integer(page as i64),
+            ];
+            values.extend(
+                data.results
+                    .iter()
+                    .map(|item| rusqlite::types::Value::Text(item.url.clone())),
+            );
+            tx.execute(&sql, rusqlite::params_from_iter(values))?;
+        }
         tx.execute(
             "INSERT INTO crawl_state(section, page, fetched_at, has_more, results)
              VALUES(?1, ?2, ?3, ?4, ?5)
@@ -111,6 +153,16 @@ impl Catalog {
                 data.results.len() as i64,
             ],
         )?;
+        if !data.has_more {
+            tx.execute(
+                "INSERT INTO section_state(section, complete, updated_at)
+                 VALUES(?1, 1, ?2)
+                 ON CONFLICT(section) DO UPDATE SET
+                     complete = 1,
+                     updated_at = excluded.updated_at",
+                params![section.as_str(), now],
+            )?;
+        }
         tx.commit()
     }
 
@@ -129,13 +181,24 @@ impl Catalog {
         Ok(new)
     }
 
+    /// Обойдена ли уже эта страница раздела.
+    pub fn has_page(&self, section: BrowseSection, page: u32) -> rusqlite::Result<bool> {
+        self.conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM crawl_state WHERE section = ?1 AND page = ?2)",
+            params![section.as_str(), page as i64],
+            |row| row.get(0),
+        )
+    }
+
     /// Помечает раздел законченным (страница без «ещё» или одни дубли).
-    pub fn mark_complete(&self, section: BrowseSection, page: u32) -> rusqlite::Result<()> {
+    pub fn mark_complete(&self, section: BrowseSection) -> rusqlite::Result<()> {
         self.conn.execute(
-            "INSERT INTO crawl_state(section, page, fetched_at, has_more, results)
-             VALUES(?1, ?2, ?3, 0, 0)
-             ON CONFLICT(section, page) DO UPDATE SET has_more = 0",
-            params![section.as_str(), page as i64, now_unix()],
+            "INSERT INTO section_state(section, complete, updated_at)
+             VALUES(?1, 1, ?2)
+             ON CONFLICT(section) DO UPDATE SET
+                 complete = 1,
+                 updated_at = excluded.updated_at",
+            params![section.as_str(), now_unix()],
         )?;
         Ok(())
     }
@@ -151,12 +214,16 @@ impl Catalog {
     }
 
     /// Ищет в локальном каталоге: все слова запроса — подстрокой в названии.
+    ///
+    /// Тайтлы с `missed_passes >= hide_after_misses` (давно не встречались на
+    /// сайте) не показываются.
     pub fn search(
         &self,
         text: &str,
         category: Option<&str>,
         year: Option<u16>,
         limit: usize,
+        hide_after_misses: u32,
     ) -> rusqlite::Result<Vec<SearchResult>> {
         let tokens: Vec<String> = text
             .split_whitespace()
@@ -168,7 +235,7 @@ impl Catalog {
         }
         let mut sql = String::from(
             "SELECT url, title, original_title, year, category, country, genres, poster_url
-             FROM catalog WHERE 1 = 1",
+             FROM catalog WHERE missed_passes < ?",
         );
         for _ in &tokens {
             sql.push_str(" AND (title_lower LIKE ? OR original_lower LIKE ?)");
@@ -181,7 +248,9 @@ impl Catalog {
         }
         sql.push_str(" ORDER BY year DESC, title LIMIT ?");
 
-        let mut values: Vec<rusqlite::types::Value> = Vec::new();
+        let mut values: Vec<rusqlite::types::Value> = vec![rusqlite::types::Value::Integer(
+            i64::from(hide_after_misses),
+        )];
         for token in &tokens {
             let pattern = format!("%{token}%");
             values.push(rusqlite::types::Value::Text(pattern.clone()));
@@ -219,48 +288,70 @@ impl Catalog {
         rows.collect()
     }
 
-    /// Следующая страница для обхода: первая необойдённая в пределах `max_pages`.
+    /// Следующая страница для обхода.
     ///
-    /// Разделы, у которых встретилась страница без «ещё», считаются
-    /// законченными и пропускаются.
+    /// 1. Сначала — первая необойдённая страница в пределах `max_pages`
+    ///    (разделы, помеченные законченными, не исследуются дальше).
+    /// 2. Затем — самая старая обойдённая страница, если она старше
+    ///    `ttl_secs` (актуализация, FR-207).
     pub fn next_target(
         &self,
         sections: &[BrowseSection],
         max_pages: u32,
+        ttl_secs: u64,
     ) -> rusqlite::Result<Option<(BrowseSection, u32)>> {
+        let now = now_unix();
         for &section in sections {
-            let mut stmt = self
-                .conn
-                .prepare("SELECT page, has_more FROM crawl_state WHERE section = ?1")?;
-            let rows: Vec<(i64, Option<i64>)> = stmt
+            let complete: bool = self.conn.query_row(
+                "SELECT COALESCE((SELECT complete FROM section_state WHERE section = ?1), 0)",
+                [section.as_str()],
+                |row| row.get(0),
+            )?;
+            let mut stmt = self.conn.prepare(
+                "SELECT page, fetched_at FROM crawl_state WHERE section = ?1 ORDER BY page",
+            )?;
+            let mut pages: Vec<(u32, Option<i64>)> = stmt
                 .query_map([section.as_str()], |row| {
-                    Ok((row.get::<_, i64>(0)?, row.get::<_, Option<i64>>(1)?))
+                    Ok((row.get::<_, i64>(0)? as u32, row.get::<_, Option<i64>>(1)?))
                 })?
                 .collect::<rusqlite::Result<_>>()?;
-            let known: HashSet<u32> = rows.iter().map(|(page, _)| *page as u32).collect();
-            if rows.iter().any(|(_, has_more)| *has_more == Some(0)) {
-                // Дошли до конца раздела.
-                continue;
-            }
-            for page in 0..max_pages {
-                if !known.contains(&page) {
+            pages.sort_by_key(|(page, _)| *page);
+
+            if !complete {
+                let known: HashSet<u32> = pages.iter().map(|(page, _)| *page).collect();
+                if let Some(page) = (0..max_pages).find(|page| !known.contains(page)) {
                     return Ok(Some((section, page)));
                 }
+            }
+            // Актуализация: переобходим самую старую страницу после TTL.
+            let ttl = ttl_secs as i64;
+            if let Some((page, _)) = pages
+                .iter()
+                .find(|(_, fetched_at)| fetched_at.is_none_or(|at| now.saturating_sub(at) >= ttl))
+            {
+                return Ok(Some((section, *page)));
             }
         }
         Ok(None)
     }
 
     /// Статистика каталога.
-    pub fn stats(&self) -> rusqlite::Result<CatalogStats> {
-        let titles: i64 = self
+    pub fn stats(&self, hide_after_misses: u32) -> rusqlite::Result<CatalogStats> {
+        let hidden: i64 = self.conn.query_row(
+            "SELECT COUNT(*) FROM catalog WHERE missed_passes >= ?1",
+            [hide_after_misses],
+            |row| row.get(0),
+        )?;
+        let total: i64 = self
             .conn
             .query_row("SELECT COUNT(*) FROM catalog", [], |row| row.get(0))?;
         let pages: i64 = self
             .conn
             .query_row("SELECT COUNT(*) FROM crawl_state", [], |row| row.get(0))?;
+        let hidden = hidden.max(0) as usize;
         Ok(CatalogStats {
-            titles: titles.max(0) as usize,
+            titles: (total.max(0) as usize).saturating_sub(hidden),
+            hidden,
             pages: pages.max(0) as usize,
         })
     }
@@ -310,6 +401,7 @@ fn upsert_item(
              poster_url = excluded.poster_url,
              section = excluded.section,
              page = excluded.page,
+             missed_passes = 0,
              last_seen_at = excluded.last_seen_at",
         params![
             item.url,
@@ -515,7 +607,11 @@ pub async fn run_crawler(
                 continue;
             };
             catalog
-                .next_target(&sections, config.pages.max(1))
+                .next_target(
+                    &sections,
+                    config.pages.max(1),
+                    config.page_ttl_hours.saturating_mul(3600),
+                )
                 .ok()
                 .flatten()
         };
@@ -528,19 +624,23 @@ pub async fn run_crawler(
                     let Ok(catalog) = catalog.lock() else {
                         continue;
                     };
+                    let known = catalog.has_page(section, page).unwrap_or(true);
                     let new = catalog
                         .count_new(&page_data.results)
                         .unwrap_or(page_data.results.len());
                     if let Err(err) = catalog.upsert_page(section, page, &page_data) {
                         tracing::warn!(error = %err, "каталог: не удалось сохранить страницу");
                     }
-                    new
+                    (new, known)
                 };
-                // Пагинация может отдавать ту же страницу — если новых ссылок
-                // нет, раздел закончен (иначе обходчик молотит дубли).
-                if page_data.results.is_empty() || (page > 0 && new == 0) {
+                // Пагинация может отдавать ту же страницу — если новая страница
+                // не дала ссылок, раздел закончен (иначе обходчик молотит
+                // дубли). Плановый переобход известной страницы сюда не
+                // относится: там «нет новых» — норма.
+                let (new, known) = new;
+                if page_finishes_section(page, known, new, page_data.results.is_empty()) {
                     if let Ok(catalog) = catalog.lock() {
-                        let _ = catalog.mark_complete(section, page);
+                        let _ = catalog.mark_complete(section);
                     }
                     tracing::info!(
                         section = section.as_str(),
@@ -570,6 +670,15 @@ pub async fn run_crawler(
 
 /// Потолок очереди прогрева рейтингов.
 const MAX_RATING_QUEUE: usize = 2000;
+
+/// Означает ли страница конец раздела.
+///
+/// Дубли пагинации ловим только на **новой** странице: при плановом
+/// переобходе известной страницы «нет новых ссылок» — норма, иначе остановили бы
+/// исследование более глубоких страниц после первого TTL.
+fn page_finishes_section(page: u32, known: bool, new: usize, empty: bool) -> bool {
+    empty || (!known && page > 0 && new == 0)
+}
 
 fn rating_is_fresh(cache: &Option<Arc<Mutex<RatingCache>>>, url: &str) -> bool {
     cache.as_ref().is_some_and(|cache| {
@@ -625,7 +734,7 @@ mod tests {
                 &page(vec![item("u1", "Новое")], true),
             )
             .unwrap();
-        assert_eq!(catalog.stats().unwrap().titles, 2);
+        assert_eq!(catalog.stats(3).unwrap().titles, 2);
         let title: String = catalog
             .conn
             .query_row("SELECT title FROM catalog WHERE url = 'u1'", [], |row| {
@@ -648,10 +757,64 @@ mod tests {
         catalog
             .upsert_page(BrowseSection::Films, 1, &page0)
             .unwrap();
-        catalog.mark_complete(BrowseSection::Films, 1).unwrap();
+        catalog.mark_complete(BrowseSection::Films).unwrap();
         assert_eq!(
-            catalog.next_target(&[BrowseSection::Films], 10).unwrap(),
+            catalog
+                .next_target(&[BrowseSection::Films], 10, 3600)
+                .unwrap(),
             None
+        );
+    }
+
+    #[test]
+    fn migrates_v2_and_backfills_completed_sections() {
+        let conn = rusqlite::Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "PRAGMA user_version = 2;
+             CREATE TABLE catalog (
+                 url TEXT PRIMARY KEY, title TEXT NOT NULL, title_lower TEXT NOT NULL,
+                 original_title TEXT, original_lower TEXT, year INTEGER, category TEXT,
+                 country TEXT, genres TEXT, poster_url TEXT, section TEXT, page INTEGER,
+                 first_seen_at INTEGER NOT NULL, last_seen_at INTEGER NOT NULL);
+             CREATE TABLE crawl_state (
+                 section TEXT NOT NULL, page INTEGER NOT NULL, fetched_at INTEGER,
+                 has_more INTEGER, results INTEGER, PRIMARY KEY(section, page));
+             INSERT INTO catalog(url, title, title_lower, first_seen_at, last_seen_at)
+                 VALUES('u1', 'A', 'a', 1, 1);
+             INSERT INTO crawl_state(section, page, fetched_at, has_more, results)
+                 VALUES('films', 0, 1, 0, 1);",
+        )
+        .unwrap();
+        let catalog = Catalog::init(conn).unwrap();
+        let version: i64 = catalog
+            .conn
+            .query_row("PRAGMA user_version", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(version, 3);
+        // Старые тайтлы видны (missed_passes = 0), раздел помечен законченным.
+        assert_eq!(catalog.search("a", None, None, 10, 3).unwrap().len(), 1);
+        assert_eq!(
+            catalog
+                .next_target(&[BrowseSection::Films], 10, 1_000_000_000_000)
+                .unwrap(),
+            None
+        );
+    }
+
+    #[test]
+    fn refreshes_do_not_stop_section_exploration() {
+        assert!(
+            page_finishes_section(1, false, 0, false),
+            "дубли новой страницы"
+        );
+        assert!(page_finishes_section(7, false, 0, true), "пустая страница");
+        assert!(
+            !page_finishes_section(1, true, 0, false),
+            "плановый переобход известной страницы"
+        );
+        assert!(
+            !page_finishes_section(0, false, 0, false),
+            "первая страница"
         );
     }
 
@@ -666,24 +829,27 @@ mod tests {
             ])
             .unwrap();
 
-        assert_eq!(catalog.search("матрица", None, None, 10).unwrap().len(), 2);
+        assert_eq!(
+            catalog.search("матрица", None, None, 10, 3).unwrap().len(),
+            2
+        );
         assert_eq!(
             catalog
-                .search("матрица перезагрузка", None, None, 10)
+                .search("матрица перезагрузка", None, None, 10, 3)
                 .unwrap()
                 .len(),
             1
         );
         assert_eq!(
             catalog
-                .search("дюна", Some("film"), Some(2026), 10)
+                .search("дюна", Some("film"), Some(2026), 10, 3)
                 .unwrap()
                 .len(),
             1
         );
         assert!(
             catalog
-                .search("дюна", Some("series"), None, 10)
+                .search("дюна", Some("series"), None, 10, 3)
                 .unwrap()
                 .is_empty(),
             "фильтр категории применён"
@@ -695,14 +861,14 @@ mod tests {
         let catalog = Catalog::open_in_memory().unwrap();
         let sections = [BrowseSection::Films];
         assert_eq!(
-            catalog.next_target(&sections, 10).unwrap(),
+            catalog.next_target(&sections, 10, 3600).unwrap(),
             Some((BrowseSection::Films, 0))
         );
         catalog
             .upsert_page(BrowseSection::Films, 0, &page(vec![item("u1", "A")], true))
             .unwrap();
         assert_eq!(
-            catalog.next_target(&sections, 10).unwrap(),
+            catalog.next_target(&sections, 10, 3600).unwrap(),
             Some((BrowseSection::Films, 1))
         );
     }
@@ -716,7 +882,7 @@ mod tests {
             .unwrap();
         // Films закончился — переходим к Series.
         assert_eq!(
-            catalog.next_target(&sections, 10).unwrap(),
+            catalog.next_target(&sections, 10, 3600).unwrap(),
             Some((BrowseSection::Series, 0))
         );
     }
@@ -729,7 +895,68 @@ mod tests {
             .upsert_page(BrowseSection::Films, 0, &page(vec![item("u1", "A")], true))
             .unwrap();
         // Глубина 1: страница 0 обойдена, больше нечего.
-        assert_eq!(catalog.next_target(&sections, 1).unwrap(), None);
+        assert_eq!(catalog.next_target(&sections, 1, 3600).unwrap(), None);
+    }
+
+    #[test]
+    fn stale_page_is_refreshed_after_ttl() {
+        let catalog = Catalog::open_in_memory().unwrap();
+        let sections = [BrowseSection::Films];
+        catalog
+            .upsert_page(BrowseSection::Films, 0, &page(vec![item("u1", "A")], true))
+            .unwrap();
+        // Свежая страница в пределах глубины — не переобходим.
+        assert_eq!(catalog.next_target(&sections, 1, 3600).unwrap(), None);
+        // TTL истёк — страница снова в очереди (актуализация).
+        assert_eq!(
+            catalog.next_target(&sections, 1, 0).unwrap(),
+            Some((BrowseSection::Films, 0))
+        );
+    }
+
+    #[test]
+    fn completed_section_is_refreshed_after_ttl_only() {
+        let catalog = Catalog::open_in_memory().unwrap();
+        let sections = [BrowseSection::Films];
+        catalog
+            .upsert_page(BrowseSection::Films, 0, &page(vec![item("u1", "A")], false))
+            .unwrap();
+        // Раздел закончен и свеж — новых страниц не исследуем.
+        assert_eq!(catalog.next_target(&sections, 100, 3600).unwrap(), None);
+        // После TTL — переобходим известную страницу.
+        assert_eq!(
+            catalog.next_target(&sections, 100, 0).unwrap(),
+            Some((BrowseSection::Films, 0))
+        );
+    }
+
+    #[test]
+    fn missing_titles_get_misses_and_are_hidden() {
+        let catalog = Catalog::open_in_memory().unwrap();
+        let both = page(vec![item("u1", "Альфа"), item("u2", "Бета")], true);
+        catalog.upsert_page(BrowseSection::Films, 0, &both).unwrap();
+
+        // Тайтл «Бета» пропал из выдачи три раза подряд.
+        let only_first = page(vec![item("u1", "Альфа")], true);
+        for _ in 0..3 {
+            catalog
+                .upsert_page(BrowseSection::Films, 0, &only_first)
+                .unwrap();
+        }
+        let stats = catalog.stats(3).unwrap();
+        assert_eq!(stats.hidden, 1);
+        assert_eq!(stats.titles, 1);
+        assert!(
+            catalog
+                .search("бета", None, None, 10, 3)
+                .unwrap()
+                .is_empty()
+        );
+
+        // Вернулся на сайте — снова виден (промахи сброшены).
+        catalog.upsert_page(BrowseSection::Films, 0, &both).unwrap();
+        assert_eq!(catalog.search("бета", None, None, 10, 3).unwrap().len(), 1);
+        assert_eq!(catalog.stats(3).unwrap().hidden, 0);
     }
 
     #[test]
