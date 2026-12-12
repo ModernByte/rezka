@@ -11,7 +11,7 @@ use rezka_daemon::DaemonOptions;
 use rezka_ipc::{AddParams, Client, ProbeParams, Request};
 use serde_json::{Value, json};
 
-use cli::{Cli, Command, ConfigCmd, PriorityArg, exit_code};
+use cli::{CacheCmd, Cli, Command, ConfigCmd, PriorityArg, exit_code};
 
 #[tokio::main]
 async fn main() -> ExitCode {
@@ -134,6 +134,12 @@ async fn main() -> ExitCode {
         Command::Retry { id, all } => client_control(&socket, "retry", id, all).await,
         Command::Remove { id, all, files } => client_remove(&socket, id, all, files).await,
         Command::Clear { files } => client_remove(&socket, None, true, files).await,
+        Command::Cache { cmd } => match cmd {
+            CacheCmd::Clear => run_cache_clear(&socket, &cache_dir).await,
+        },
+        Command::FactoryReset { yes } => {
+            run_factory_reset(&socket, &config_path, &data_dir, &cache_dir, yes).await
+        }
         Command::Priority { id, priority, json } => {
             client_set_priority(&socket, id, priority, json).await
         }
@@ -171,7 +177,11 @@ fn init_tracing() {
 fn needs_daemon(command: &Command) -> bool {
     !matches!(
         command,
-        Command::Daemon { .. } | Command::Doctor { .. } | Command::Config { .. }
+        Command::Daemon { .. }
+            | Command::Doctor { .. }
+            | Command::Config { .. }
+            | Command::Cache { .. }
+            | Command::FactoryReset { .. }
     )
 }
 
@@ -1168,6 +1178,116 @@ fn config_error(err: ConfigError) -> ExitCode {
     ExitCode::from(exit_code::CONFIG)
 }
 
+/// `rezka cache clear`: удаляет кэш (постеры и кэши метаданных).
+///
+/// Демон держит SQLite-кэши открытыми, поэтому удалять файлы под работающим
+/// демоном нельзя — просим сначала остановить его.
+async fn run_cache_clear(socket: &Path, cache_dir: &Path) -> ExitCode {
+    if daemon_reachable(socket).await {
+        eprintln!(
+            "rezka: демон запущен — сначала остановите его:\n  \
+             systemctl --user stop rezka.service\n\
+             Кэш открыт демоном; удаление файлов под ним повредит состояние."
+        );
+        return ExitCode::from(exit_code::ERROR);
+    }
+    match remove_dir(cache_dir) {
+        Ok(()) => {
+            println!("кэш очищен: {}", cache_dir.display());
+            ExitCode::from(exit_code::OK)
+        }
+        Err(err) => {
+            eprintln!("rezka: не удалось очистить кэш: {err}");
+            ExitCode::from(exit_code::ERROR)
+        }
+    }
+}
+
+/// `rezka factory-reset`: удаляет очередь, конфиг, кэш и сокет.
+///
+/// Требует остановленного демона и подтверждения (`--yes` для скриптов).
+async fn run_factory_reset(
+    socket: &Path,
+    config_path: &Path,
+    data_dir: &Path,
+    cache_dir: &Path,
+    yes: bool,
+) -> ExitCode {
+    if daemon_reachable(socket).await {
+        eprintln!(
+            "rezka: демон запущен — сначала остановите его:\n  \
+             systemctl --user stop rezka.service"
+        );
+        return ExitCode::from(exit_code::ERROR);
+    }
+    if !yes {
+        if !interactive() {
+            eprintln!("rezka: подтвердите удаление флагом --yes (нет терминала для вопроса)");
+            return ExitCode::from(exit_code::USAGE);
+        }
+        if !confirm_reset() {
+            println!("отменено");
+            return ExitCode::from(exit_code::OK);
+        }
+    }
+
+    let mut removed = Vec::new();
+    let mut failed = false;
+    for dir in [data_dir, cache_dir] {
+        let existed = dir.exists();
+        match remove_dir(dir) {
+            Ok(()) if existed => removed.push(dir.display().to_string()),
+            Ok(()) => {}
+            Err(err) => {
+                eprintln!("rezka: не удалось удалить {}: {err}", dir.display());
+                failed = true;
+            }
+        }
+    }
+    match std::fs::remove_file(config_path) {
+        Ok(()) => removed.push(config_path.display().to_string()),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+        Err(err) => {
+            eprintln!("rezka: не удалось удалить {}: {err}", config_path.display());
+            failed = true;
+        }
+    }
+    // Сокет эфемерный: мог остаться от упавшего демона.
+    let _ = std::fs::remove_file(socket);
+    if failed {
+        return ExitCode::from(exit_code::ERROR);
+    }
+    println!("данные удалены:");
+    for path in removed {
+        println!("  {path}");
+    }
+    ExitCode::from(exit_code::OK)
+}
+
+/// Удаляет каталог с содержимым; отсутствие каталога — не ошибка.
+fn remove_dir(dir: &Path) -> std::io::Result<()> {
+    match std::fs::remove_dir_all(dir) {
+        Ok(()) => Ok(()),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(err) => Err(err),
+    }
+}
+
+/// Спрашивает подтверждение `factory-reset` (по умолчанию — «нет»).
+fn confirm_reset() -> bool {
+    use std::io::Write;
+    eprint!("Удалить все данные Rezka (очередь, конфиг, кэш)? Это необратимо [д/Н]: ");
+    let _ = std::io::stderr().flush();
+    let mut answer = String::new();
+    if std::io::stdin().read_line(&mut answer).is_err() {
+        return false;
+    }
+    matches!(
+        answer.trim().to_lowercase().as_str(),
+        "y" | "yes" | "д" | "да"
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1207,5 +1327,21 @@ mod tests {
         assert!(!needs_daemon(&Command::Config {
             cmd: ConfigCmd::Reset
         }));
+        assert!(!needs_daemon(&Command::Cache {
+            cmd: CacheCmd::Clear
+        }));
+        assert!(!needs_daemon(&Command::FactoryReset { yes: true }));
+    }
+
+    #[test]
+    fn remove_dir_ignores_missing_and_clears_contents() {
+        let root = std::env::temp_dir().join(format!("rezka-remove-dir-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("nested")).unwrap();
+        std::fs::write(root.join("nested/x"), b"data").unwrap();
+        remove_dir(&root).unwrap();
+        assert!(!root.exists());
+        // Повторное удаление отсутствующего каталога — не ошибка.
+        remove_dir(&root).unwrap();
     }
 }

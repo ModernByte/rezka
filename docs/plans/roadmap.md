@@ -201,7 +201,9 @@
 - [x] Все failure-политики и их комбинации — SPEC 007
 - [x] Субтитры + приоритет video/subtitles — FR-021/031/032/044
 - [ ] История загрузок — FR-100
-- [ ] `rezka doctor` / repair / reset / clear cache / factory-reset — FR-091..097
+- [x] `rezka config reset` / `cache clear` / `factory-reset` — FR-092/093/096
+- [ ] `rezka doctor` — полная диагностика (`--watch`) — FR-097;
+  `history clear` — вместе с историей (FR-095)
 - [ ] Compaction event log — FR-081
 - [ ] Хорошие человекочитаемые ошибки + действия
 - [ ] Экран деталей job и настройки в TUI — FR-133/135

@@ -129,10 +129,10 @@
 | FR-045 | Санитизация + уникализация имён | [006](../specs/006-naming-and-filesystem.md) | Todo |
 | FR-052 | CLI: коды возврата | [008](../specs/008-cli.md) | Todo |
 | FR-091 | `rezka doctor --repair` | [008](../specs/008-cli.md) | Done |
-| FR-092 | `rezka config reset` | [008](../specs/008-cli.md) | Todo |
-| FR-093 | `rezka cache clear` | [008](../specs/008-cli.md) | Todo |
+| FR-092 | `rezka config reset` | [008](../specs/008-cli.md) | Done |
+| FR-093 | `rezka cache clear` | [008](../specs/008-cli.md) | Done |
 | FR-095 | `rezka history clear` | [008](../specs/008-cli.md) | Todo |
-| FR-096 | `rezka factory-reset` | [008](../specs/008-cli.md) | Todo |
+| FR-096 | `rezka factory-reset` | [008](../specs/008-cli.md) | Done |
 | FR-097 | `rezka doctor` полная диагностика | [008](../specs/008-cli.md) | Todo |
 | FR-100 | История загрузок | [002](../specs/002-state-store-and-recovery.md) | Todo |
 | FR-110 | aria2c backend | [005](../specs/005-download-engine.md) | Todo |
