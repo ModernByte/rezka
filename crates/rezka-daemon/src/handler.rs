@@ -24,6 +24,7 @@ use serde_json::{Value, json};
 use tokio::sync::Notify;
 use url::Url;
 
+use crate::catalog::Activity;
 use crate::events::EventBus;
 use crate::posters::{PosterCache, PosterError};
 use crate::rating_cache::RatingCache;
@@ -62,6 +63,8 @@ pub struct DaemonHandler {
     rating_resolver: Arc<dyn Resolver>,
     /// Персистентный кеш рейтингов (FR-172).
     rating_cache: Option<Arc<Mutex<RatingCache>>>,
+    /// Активность IPC (для фонового обхода каталога).
+    activity: Option<Arc<Activity>>,
     notify: Arc<Notify>,
     failure_policy: FailurePolicy,
     control: JobControl,
@@ -120,6 +123,7 @@ impl DaemonHandler {
             store,
             rating_resolver: resolver.clone(),
             rating_cache: None,
+            activity: None,
             resolver,
             notify,
             failure_policy,
@@ -141,6 +145,12 @@ impl DaemonHandler {
     /// Подключает персистентный кеш рейтингов (FR-172).
     pub fn with_rating_cache(mut self, cache: Arc<Mutex<RatingCache>>) -> Self {
         self.rating_cache = Some(cache);
+        self
+    }
+
+    /// Подключает маркер активности IPC (для фонового обхода каталога).
+    pub fn with_activity(mut self, activity: Arc<Activity>) -> Self {
+        self.activity = Some(activity);
         self
     }
 
@@ -951,6 +961,9 @@ impl DaemonHandler {
 #[async_trait]
 impl Handler for DaemonHandler {
     async fn handle(&self, request: Request) -> Response {
+        if let Some(activity) = &self.activity {
+            activity.touch();
+        }
         let cmd = request.cmd.clone();
         match cmd.as_str() {
             "list" => self.list(request),
@@ -2271,6 +2284,8 @@ mod tests {
                     year: Some(1999),
                     category: Some(Category::Film),
                     rating: Some(8.7),
+                    country: Some("США".into()),
+                    genres: vec!["Фантастика".into()],
                     poster_url: None,
                     description: Some("Хакер узнаёт правду о мире".into()),
                 },
@@ -2281,6 +2296,8 @@ mod tests {
                     year: Some(2024),
                     category: Some(Category::Series),
                     rating: None,
+                    country: None,
+                    genres: Vec::new(),
                     poster_url: None,
                     description: None,
                 },

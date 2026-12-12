@@ -62,6 +62,7 @@ pub fn parse_search_page(html: &str, base_url: &Url) -> Result<SearchPage, Searc
             .next()
             .map(|el| text_of(&el))
             .unwrap_or_default();
+        let (country, genres) = parse_country_genres(&info);
         let poster_url = item
             .select(&cover_selector)
             .next()
@@ -79,6 +80,8 @@ pub fn parse_search_page(html: &str, base_url: &Url) -> Result<SearchPage, Searc
             year: parse_year(&info),
             category: parse_category(&item, &cat_selector, &entity_selector),
             rating: None,
+            country,
+            genres,
             poster_url,
             description: None,
         });
@@ -153,6 +156,21 @@ fn parse_year(info: &str) -> Option<u16> {
     } else {
         None
     }
+}
+
+/// Страна и жанры из строки списка вида `1999, США, Фантастика`.
+fn parse_country_genres(info: &str) -> (Option<String>, Vec<String>) {
+    let parts: Vec<&str> = info
+        .split(',')
+        .map(str::trim)
+        .filter(|part| !part.is_empty())
+        .collect();
+    if parts.len() < 2 {
+        return (None, Vec::new());
+    }
+    let country = Some(parts[1].to_string());
+    let genres = parts.iter().skip(2).map(|s| s.to_string()).collect();
+    (country, genres)
 }
 
 fn parse_category(

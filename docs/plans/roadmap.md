@@ -223,12 +223,12 @@
 [ADR-0034](../adr/0034-local-catalog.md),
 [research/catalog-database.md](../research/catalog-database.md).
 
-- [ ] Каталог в SQLite (`catalog.db`) + обход списков с бюджетом/простоем —
+- [x] Каталог в SQLite (`catalog.db`) + обход списков с бюджетом/простоем —
   FR-203/204
 - [ ] Локальный поиск (FTS5) + fallback на сайт, merge по URL — FR-205
 - [ ] Прогрев рейтингов из очереди (бюджет/TTL) — FR-206
 - [ ] Актуализация (TTL, `missed_passes`, скрытие) — FR-207
-- [ ] Прогресс в `doctor`, конфиг `[catalog]` — FR-208/209
+- [x] Прогресс в `doctor`, конфиг `[catalog]` — FR-208/209
 
 ---
 

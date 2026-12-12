@@ -32,6 +32,8 @@ fn parses_matrix_results() {
     );
     assert_eq!(first.rating, None);
     assert_eq!(first.original_title, None);
+    assert_eq!(first.country.as_deref(), Some("США"));
+    assert_eq!(first.genres, vec!["Фантастика"]);
 }
 
 #[test]

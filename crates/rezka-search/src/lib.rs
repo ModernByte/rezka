@@ -298,6 +298,8 @@ mod tests {
                 year: Some(1999),
                 category: Some(Category::Film),
                 rating: Some(8.7),
+                country: None,
+                genres: Vec::new(),
                 poster_url: None,
                 description: None,
             }],
