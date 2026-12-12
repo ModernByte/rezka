@@ -188,9 +188,23 @@ CDN-плеере: это `ResolveError::Unavailable` («сайт огранич�
 mirrors = ["https://rezka.ag", "https://hdrezka.me"]
 max_concurrent_resolves = 2
 per_host_limit = 1
+rating_concurrency = 6        # отдельный пул рейтингов (FR-194)
+rating_cache_ttl_hours = 168  # TTL персистентного кеша рейтингов (FR-172)
+rating_cache_capacity = 5000  # ёмкость кеша рейтингов (FR-172)
 cache_ttl_secs = 300
 headless_fallback = false   # запрещён: обход защит не реализуется
 ```
+
+## Рейтинги (FR-194/195, ADR-0031)
+
+- **Отдельный пул**: рейтинги идут своим `HttpClient`
+  (`per_host_limit = rating_concurrency`) под `LimitedResolver`, не связанным
+  с `max_concurrent_resolves`/`per_host_limit` основного резолвера.
+- **Персистентный кеш** `cache_dir/ratings.db`: ключ — URL тайтла, значения —
+  `rating`, `imdb_rating`, `fetched_at`; TTL `rating_cache_ttl_hours`, ёмкость
+  `rating_cache_capacity` (вытеснение по `fetched_at`). Кешируется и «рейтинга
+  нет»; ошибки сети — нет.
+- `rating`: кеш → (промах) отдельный пул → запись в кеш.
 
 ## Реализация (v0.34)
 

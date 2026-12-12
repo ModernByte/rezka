@@ -26,6 +26,7 @@ use url::Url;
 
 use crate::events::EventBus;
 use crate::posters::{PosterCache, PosterError};
+use crate::rating_cache::RatingCache;
 
 use crate::download::JobControl;
 
@@ -57,6 +58,10 @@ impl JobAction {
 pub struct DaemonHandler {
     store: Arc<Mutex<Store>>,
     resolver: Arc<dyn Resolver>,
+    /// Отдельный резолвер для рейтингов (свой пул, FR-194).
+    rating_resolver: Arc<dyn Resolver>,
+    /// Персистентный кеш рейтингов (FR-172).
+    rating_cache: Option<Arc<Mutex<RatingCache>>>,
     notify: Arc<Notify>,
     failure_policy: FailurePolicy,
     control: JobControl,
@@ -113,6 +118,8 @@ impl DaemonHandler {
     ) -> Self {
         Self {
             store,
+            rating_resolver: resolver.clone(),
+            rating_cache: None,
             resolver,
             notify,
             failure_policy,
@@ -123,6 +130,18 @@ impl DaemonHandler {
             events: EventBus::default(),
             protocol: StreamProtocol::Auto,
         }
+    }
+
+    /// Подключает отдельный резолвер для ленивой подгрузки рейтингов (FR-194).
+    pub fn with_rating_resolver(mut self, resolver: Arc<dyn Resolver>) -> Self {
+        self.rating_resolver = resolver;
+        self
+    }
+
+    /// Подключает персистентный кеш рейтингов (FR-172).
+    pub fn with_rating_cache(mut self, cache: Arc<Mutex<RatingCache>>) -> Self {
+        self.rating_cache = Some(cache);
+        self
     }
 
     /// Подключает шину событий для подписчиков IPC (`subscribe`).
@@ -518,6 +537,9 @@ impl DaemonHandler {
     }
 
     /// `rating`: только рейтинг тайтла (для ленивой подгрузки в сетке).
+    ///
+    /// Сначала смотрит в персистентный кеш (FR-172); при промахе ходит за
+    /// страницей тайтла через отдельный пул (FR-194) и складывает результат.
     async fn rating(&self, request: Request) -> Response {
         let params: RatingParams = match serde_json::from_value(request.params.clone()) {
             Ok(params) => params,
@@ -525,13 +547,29 @@ impl DaemonHandler {
                 return bad_request(request.id, format!("некорректные параметры: {err}"));
             }
         };
-        if params.url.trim().is_empty() {
+        let url = params.url.trim();
+        if url.is_empty() {
             return bad_request(request.id, "пустой URL".to_string());
         }
+        if let Some(cache) = &self.rating_cache
+            && let Some(hit) = cache
+                .lock()
+                .ok()
+                .and_then(|cache| cache.get(url).ok().flatten())
+        {
+            return Response::ok(
+                request.id,
+                json!({
+                    "rating": hit.rating,
+                    "imdb_rating": hit.imdb_rating,
+                    "cached": true,
+                }),
+            );
+        }
         match self
-            .resolver
+            .rating_resolver
             .resolve(
-                params.url.trim(),
+                url,
                 &ResolveOpts {
                     probe_sizes: false,
                     include_qualities: false,
@@ -540,13 +578,21 @@ impl DaemonHandler {
             )
             .await
         {
-            Ok(title) => Response::ok(
-                request.id,
-                json!({
-                    "rating": title.rating,
-                    "imdb_rating": title.imdb_rating,
-                }),
-            ),
+            Ok(title) => {
+                if let Some(cache) = &self.rating_cache {
+                    let _ = cache
+                        .lock()
+                        .map(|cache| cache.put(url, title.rating, title.imdb_rating));
+                }
+                Response::ok(
+                    request.id,
+                    json!({
+                        "rating": title.rating,
+                        "imdb_rating": title.imdb_rating,
+                        "cached": false,
+                    }),
+                )
+            }
             Err(err) => resolve_error(request.id, err),
         }
     }
@@ -1228,6 +1274,7 @@ mod tests {
         available: Vec<Quality>,
         last_url: StdMutex<Option<String>>,
         last_selection: StdMutex<Option<Selection>>,
+        calls: std::sync::atomic::AtomicUsize,
     }
 
     impl FakeResolver {
@@ -1237,6 +1284,7 @@ mod tests {
                 available: vec![Quality::Q360, Quality::Q720, Quality::Q1080],
                 last_url: StdMutex::new(None),
                 last_selection: StdMutex::new(None),
+                calls: std::sync::atomic::AtomicUsize::new(0),
             }
         }
 
@@ -1246,11 +1294,16 @@ mod tests {
                 available: Vec::new(),
                 last_url: StdMutex::new(None),
                 last_selection: StdMutex::new(None),
+                calls: std::sync::atomic::AtomicUsize::new(0),
             }
         }
 
         fn selection(&self) -> Option<Selection> {
             self.last_selection.lock().unwrap().clone()
+        }
+
+        fn calls(&self) -> usize {
+            self.calls.load(std::sync::atomic::Ordering::SeqCst)
         }
     }
 
@@ -1261,6 +1314,7 @@ mod tests {
             url: &str,
             _opts: &ResolveOpts,
         ) -> Result<ResolvedTitle, ResolveError> {
+            self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             *self.last_url.lock().unwrap() = Some(url.to_string());
             self.title
                 .clone()
@@ -2258,6 +2312,47 @@ mod tests {
         );
         let rating = result["rating"].as_f64().unwrap();
         assert!((rating - 8.7).abs() < 1e-4, "rating={rating}");
+    }
+
+    #[tokio::test]
+    async fn rating_is_served_from_persistent_cache() {
+        let mut title = movie_title();
+        title.rating = Some(8.7);
+        let (handler, resolver) = handler_with(title);
+        let cache = Arc::new(Mutex::new(
+            RatingCache::open_in_memory(Duration::from_secs(3600), 100).unwrap(),
+        ));
+        let handler = handler.with_rating_cache(cache);
+        let params = json!({ "url": "https://rezka.ag/films/x" });
+
+        let first = ok_result(call(&handler, "rating", params.clone()).await);
+        assert_eq!(first["cached"], false);
+        let second = ok_result(call(&handler, "rating", params).await);
+        assert_eq!(second["cached"], true);
+        assert_eq!(resolver.calls(), 1, "вторая выдача должна быть из кеша");
+        assert!((second["rating"].as_f64().unwrap() - 8.7).abs() < 1e-4);
+    }
+
+    #[tokio::test]
+    async fn rating_uses_dedicated_resolver() {
+        let mut main = movie_title();
+        main.rating = Some(1.1);
+        let mut dedicated = movie_title();
+        dedicated.rating = Some(9.9);
+
+        let (handler, _main) = handler_with(main);
+        let dedicated = Arc::new(FakeResolver::new(dedicated));
+        let handler = handler.with_rating_resolver(dedicated);
+
+        let result = ok_result(
+            call(
+                &handler,
+                "rating",
+                json!({ "url": "https://rezka.ag/films/x" }),
+            )
+            .await,
+        );
+        assert!((result["rating"].as_f64().unwrap() - 9.9).abs() < 1e-4);
     }
 
     #[tokio::test]

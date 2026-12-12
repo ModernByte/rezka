@@ -157,6 +157,21 @@
 
 ---
 
+## Phase 2.8 — отзывчивость рейтингов · P2
+
+Рейтинги отсутствуют в HTML списка и стоят отдельного запроса страницы, поэтому
+их нужно и распараллелить, и кешировать —
+[ADR-0031](../adr/0031-rating-pool-and-cache.md),
+[SPEC 004](../specs/004-resolver.md).
+
+- [x] Отдельный пул рейтингов (`[resolver].rating_concurrency`, не конкурирует
+  с `resolve`) — FR-194
+- [x] Персистентный кеш рейтингов в `cache_dir/ratings.db` (TTL/LRU,
+  негативный кеш) — FR-172
+- [ ] `rating_batch` в IPC и prefetch следующей страницы — FR-173/174
+
+---
+
 ## Phase 3 — Полный паритет + надёжность · P2
 
 - [ ] aria2c backend — FR-110, [ADR-0005](../adr/0005-downloader-backends.md)

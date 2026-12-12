@@ -3,6 +3,33 @@
 Формат основан на [Keep a Changelog](https://keepachangelog.com/ru/1.1.0/).
 Версионирование — [SemVer](https://semver.org/lang/ru/).
 
+## [0.49.0] - 2026-12-12
+
+### Added
+
+- **Отдельный пул для рейтингов** (FR-194,
+  [SPEC 004](docs/specs/004-resolver.md),
+  [ADR-0031](docs/adr/0031-rating-pool-and-cache.md)). Рейтинги идут своим
+  `HttpClient`/`LimitedResolver` (`[resolver].rating_concurrency`, по умолчанию
+  **6**) и больше не сериализуются общим `per_host_limit = 1`; `resolve`
+  карточки не конкурирует с лавиной рейтингов.
+- **Персистентный кеш рейтингов** (FR-172, ADR-0031): SQLite
+  `cache_dir/ratings.db`, TTL `[resolver].rating_cache_ttl_hours` (168 ч),
+  ёмкость `rating_cache_capacity` (5000, вытеснение по времени). Кешируется и
+  «рейтинга нет»; повторные показы и перезапуски — мгновенно.
+
+### Changed
+
+- Конфиг `[resolver]`: новые ключи `rating_concurrency`,
+  `rating_cache_ttl_hours`, `rating_cache_capacity` (SPEC 012). Существующие
+  конфиги их не содержат — подставляются значения по умолчанию.
+
+### Notes
+
+- Тесты — **462** (кеш: TTL/ёмкость/перезапись, кеш-хит и отдельный пул в
+  `rating`).
+- IPC и `protocol_version` (11) не менялись.
+
 ## [0.48.0] - 2026-12-12
 
 ### Added

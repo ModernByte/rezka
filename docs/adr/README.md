@@ -57,3 +57,4 @@
 | [0028](0028-binary-release-artifacts.md) | Бинарные артефакты релиза и `rezka-bin` | accepted |
 | [0029](0029-portable-linux-artifacts.md) | Один портируемый Linux-бинарник + нативные обёртки | accepted |
 | [0030](0030-daemon-autostart-and-notifications.md) | Автозапуск демона и уведомления о завершении | accepted |
+| [0031](0031-rating-pool-and-cache.md) | Отдельный пул и персистентный кеш рейтингов | accepted |
