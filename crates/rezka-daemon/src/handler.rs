@@ -24,7 +24,7 @@ use serde_json::{Value, json};
 use tokio::sync::Notify;
 use url::Url;
 
-use crate::catalog::Activity;
+use crate::catalog::{Activity, Catalog};
 use crate::events::EventBus;
 use crate::posters::{PosterCache, PosterError};
 use crate::rating_cache::RatingCache;
@@ -56,6 +56,9 @@ impl JobAction {
 }
 
 /// Обработчик команд демона.
+/// Сколько локальных результатов отдавать до падения на сайт (FR-205).
+const LOCAL_SEARCH_LIMIT: usize = 30;
+
 pub struct DaemonHandler {
     store: Arc<Mutex<Store>>,
     resolver: Arc<dyn Resolver>,
@@ -65,6 +68,8 @@ pub struct DaemonHandler {
     rating_cache: Option<Arc<Mutex<RatingCache>>>,
     /// Активность IPC (для фонового обхода каталога).
     activity: Option<Arc<Activity>>,
+    /// Локальный каталог для локального поиска (FR-205).
+    catalog: Option<Arc<Mutex<Catalog>>>,
     notify: Arc<Notify>,
     failure_policy: FailurePolicy,
     control: JobControl,
@@ -124,6 +129,7 @@ impl DaemonHandler {
             rating_resolver: resolver.clone(),
             rating_cache: None,
             activity: None,
+            catalog: None,
             resolver,
             notify,
             failure_policy,
@@ -151,6 +157,12 @@ impl DaemonHandler {
     /// Подключает маркер активности IPC (для фонового обхода каталога).
     pub fn with_activity(mut self, activity: Arc<Activity>) -> Self {
         self.activity = Some(activity);
+        self
+    }
+
+    /// Подключает локальный каталог для локального поиска (FR-205).
+    pub fn with_catalog(mut self, catalog: Arc<Mutex<Catalog>>) -> Self {
+        self.catalog = Some(catalog);
         self
     }
 
@@ -670,11 +682,45 @@ impl DaemonHandler {
         query.year = params.year;
         query.page = params.page;
 
+        // Локальный поиск: сначала база, при промахе — сайт (FR-205).
+        if params.page == 0
+            && let Some(catalog) = &self.catalog
+        {
+            let local = catalog.lock().ok().and_then(|catalog| {
+                catalog
+                    .search(
+                        text,
+                        category.and_then(|value| crate::catalog::category_str(Some(value))),
+                        params.year,
+                        LOCAL_SEARCH_LIMIT,
+                    )
+                    .ok()
+            });
+            if let Some(local) = local
+                && !local.is_empty()
+            {
+                return Response::ok(
+                    request.id,
+                    json!({
+                        "query": text,
+                        "results": local,
+                        "has_more": false,
+                        "source": "local",
+                    }),
+                );
+            }
+        }
+
         match self.search.search(&query).await {
             Ok(mut page) => {
                 // Провайдер может не применять фильтры сам (например, офлайн-
                 // провайдер); повторная фильтрация идемпотентна.
                 rezka_search::apply_filters(&mut page, &query);
+                if let Some(catalog) = &self.catalog
+                    && let Ok(catalog) = catalog.lock()
+                {
+                    let _ = catalog.upsert_results(&page.results);
+                }
                 Response::ok(
                     request.id,
                     json!({
@@ -2309,6 +2355,40 @@ mod tests {
             .with_browse(rezka_core::BrowseSection::Films, 0, page);
         let (handler, _store) = shared_handler();
         handler.with_search(Arc::new(provider))
+    }
+
+    #[tokio::test]
+    async fn search_prefers_local_catalog() {
+        let catalog = Arc::new(Mutex::new(Catalog::open_in_memory().unwrap()));
+        catalog
+            .lock()
+            .unwrap()
+            .upsert_results(&[rezka_core::SearchResult {
+                url: "https://rezka.ag/films/local".into(),
+                title: "Матрица Локальная".into(),
+                original_title: None,
+                year: Some(1999),
+                category: Some(Category::Film),
+                rating: None,
+                country: None,
+                genres: Vec::new(),
+                poster_url: None,
+                description: None,
+            }])
+            .unwrap();
+        let handler = search_handler().with_catalog(catalog);
+        let result = ok_result(call(&handler, "search", json!({ "query": "матрица" })).await);
+        assert_eq!(result["source"], "local");
+        assert_eq!(result["results"][0]["title"], "Матрица Локальная");
+    }
+
+    #[tokio::test]
+    async fn search_falls_back_to_site_when_local_empty() {
+        let catalog = Arc::new(Mutex::new(Catalog::open_in_memory().unwrap()));
+        let handler = search_handler().with_catalog(catalog);
+        let result = ok_result(call(&handler, "search", json!({ "query": "матрица" })).await);
+        assert_eq!(result["results"].as_array().unwrap().len(), 2);
+        assert_ne!(result["source"], "local");
     }
 
     #[tokio::test]

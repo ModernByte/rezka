@@ -103,7 +103,7 @@
 | FR-202 | Backoff предзагрузки; тосты вместо строки статуса | [011](../specs/011-tui.md) | Done |
 | FR-203 | Локальный каталог тайтлов в SQLite (`catalog.db`) | [ADR-0034](../adr/0034-local-catalog.md) | Done |
 | FR-204 | Инкрементальный фоновый обход разделов (бюджет, простой) | [ADR-0034](../adr/0034-local-catalog.md) | Done |
-| FR-205 | Локальный поиск (FTS5) + fallback на сайт | [ADR-0034](../adr/0034-local-catalog.md) | Todo |
+| FR-205 | Локальный поиск (FTS5) + fallback на сайт | [ADR-0034](../adr/0034-local-catalog.md) | Done |
 | FR-206 | Прогрев рейтингов из очереди (бюджет/TTL) | [ADR-0034](../adr/0034-local-catalog.md) | Todo |
 | FR-207 | Актуализация каталога (TTL, `missed_passes`, скрытие) | [ADR-0034](../adr/0034-local-catalog.md) | Todo |
 | FR-208 | Прогресс каталога в `rezka doctor` | [ADR-0034](../adr/0034-local-catalog.md) | Done |
