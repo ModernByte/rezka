@@ -32,15 +32,14 @@ EL9 (2.34) и Ubuntu 22.04 (2.35). Сборка «в каждом дистриб
   текущие релизы: Fedora 35+, EL9/10, Ubuntu 22.04+, Debian 12+, openSUSE
   Leap 16/Tumbleweed, Arch, Gentoo, Void (glibc). Debian 11 и Ubuntu 20.04 уже
   EOL (декабрь 2026) и не входят в охват.
-- **Обёртки** используют этот же бинарник. В релиз `0.47.0` входят:
+- **Обёртки** используют этот же бинарник. В релиз `0.47.1` входят:
   - Arch (`rezka`, `rezka-bin`) и подписанный pacman-репозиторий;
-  - `.deb` — Ubuntu 22.04+;
-  - `.rpm` — Fedora;
-  - AppImage, Flatpak;
+  - AppImage;
   - `install.sh` (curl, всегда последний релиз) и `cargo install`.
 - **Отложено до следующих релизов** (скрипты готовы, CI их пока не собирает):
-  - Debian/Mint/Pop/elementary (тот же `.deb`, отдельная проверка);
-  - RHEL/EL/openSUSE/Bazzite (тот же `.rpm`, отдельная проверка);
+  - `.deb` — Ubuntu 22.04+, Debian/Mint/Pop/elementary;
+  - `.rpm` — Fedora/Bazzite, RHEL/EL/openSUSE (тот же `.rpm`, отдельная проверка);
+  - Flatpak;
   - `.xbps` — Void (glibc); индекс `x86_64-repodata` кладётся рядом с пакетом;
   - Homebrew-формула (Linuxbrew);
   - Gentoo `-bin` ebuild + `Manifest`;
@@ -64,8 +63,8 @@ EL9 (2.34) и Ubuntu 22.04 (2.35). Сборка «в каждом дистриб
 - Все артефакты воспроизводимы из одного тега и проверяются `sha256`.
 - Нативные пакеты остаются нативными (dpkg/rpm/xbps), не «самодельный
   установщик».
-- Поэтапный rollout: сначала Arch/Fedora/Ubuntu/AppImage/Flatpak/curl,
-  остальные каналы включаются после проверки на реальных системах без
+- Поэтапный rollout: сначала Arch/AppImage/curl, остальные каналы (`.deb`,
+  `.rpm`, Flatpak и др.) включаются после проверки на реальных системах без
   изменения релизного бинарника.
 
 **Минусы / компромиссы**

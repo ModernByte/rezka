@@ -16,13 +16,11 @@
 |---------|-------|----------|----------|
 | `portable/` | tarball + `install.sh` | `rezka-<ver>-x86_64-linux.tar.gz` | ✅ |
 | `arch/` | Arch/CachyOS/Manjaro/EndeavourOS | `rezka`, `rezka-bin` (pacman) | ✅ |
-| `deb/` | Ubuntu 22.04+ | `.deb` | ✅ |
-| `rpm/` | Fedora | `.rpm` | ✅ |
 | `appimage/` | любой Linux x86_64 | `.AppImage` | ✅ |
-| `flatpak/` | любой Linux с Flatpak | `.flatpak` | ✅ |
 | `install.sh` | любой Linux x86_64 | `curl … \| sh` | ✅ |
-| `deb/` | Debian/Mint/Pop!_OS/elementary | тот же `.deb` | ⏸ FR-188 |
-| `rpm/` | EL/openSUSE/Bazzite | тот же `.rpm` | ⏸ FR-188 |
+| `deb/` | Ubuntu 22.04+ / Debian/Mint/Pop!_OS | `.deb` | ⏸ FR-180/188 |
+| `rpm/` | Fedora/EL/openSUSE/Bazzite | `.rpm` | ⏸ FR-181/188 |
+| `flatpak/` | любой Linux с Flatpak | `.flatpak` | ⏸ FR-183 |
 | `xbps/` | Void Linux (glibc) | `.xbps` + `x86_64-repodata` | ⏸ FR-182 |
 | `homebrew/` | Linuxbrew | `.rb` | ⏸ FR-185 |
 | `gentoo/` | Gentoo | `-bin` ebuild + `Manifest` | ⏸ FR-186 |
@@ -43,7 +41,13 @@ docker run --rm -v "$PWD":/src -w /src rockylinux:9 \
             . "$HOME/.cargo/env" && sh packaging/portable/build.sh dist'
 ```
 
-Дальше — обёртки из `dist/rezka-<ver>-x86_64-linux.tar.gz`:
+Дальше — AppImage из `dist/rezka-<ver>-x86_64-linux.tar.gz`:
+
+```bash
+APPIMAGETOOL=appimagetool sh packaging/appimage/build.sh dist/rezka-*-x86_64-linux.tar.gz dist
+```
+
+Отложенные каналы (скрипты готовы, CI их не собирает):
 
 ```bash
 sh packaging/deb/build.sh      dist/rezka-*-x86_64-linux.tar.gz dist
@@ -51,7 +55,6 @@ sh packaging/rpm/build.sh      dist/rezka-*-x86_64-linux.tar.gz dist
 sh packaging/xbps/build.sh     dist/rezka-*-x86_64-linux.tar.gz dist
 sh packaging/gentoo/render.sh  dist/rezka-*-x86_64-linux.tar.gz dist
 sh packaging/homebrew/render.sh "$(cut -d' ' -f1 dist/*.tar.gz.sha256)" dist
-APPIMAGETOOL=appimagetool sh packaging/appimage/build.sh dist/rezka-*-x86_64-linux.tar.gz dist
 sh packaging/flatpak/build.sh  dist/rezka-*-x86_64-linux.tar.gz dist
 ```
 
@@ -74,11 +77,10 @@ curl -fsSL https://raw.githubusercontent.com/ModernByte/rezka/main/packaging/ins
 ## Что проверяет CI
 
 `package.yml` на теге `v*` (и вручную) собирает релизную матрицу и проверяет
-каждый артефакт установкой в чистом контейнере: Arch (`pacman -U`),
-Ubuntu 22.04/24.04 (`apt install`), Fedora (`dnf install`), Flatpak
-(`flatpak run`), AppImage (`--version`), `install.sh` (установка,
-`--service`, `--uninstall` по локальному URL). `publish` подписывает
-Arch-пакеты и загружает ассеты в релиз. PR-сборки ничего не публикуют.
+каждый артефакт установкой в чистом контейнере: Arch (`pacman -U`), AppImage
+(`--version`), `install.sh` (установка, `--service`, `--uninstall` по
+локальному URL). `publish` подписывает Arch-пакеты и загружает ассеты в релиз.
+PR-сборки ничего не публикуют.
 
 Скрипты отложенных каналов проверяются в job `packaging` (`sh -n`, рендер
 шаблонов).

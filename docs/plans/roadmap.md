@@ -116,15 +116,18 @@
 [SPEC 014](../specs/014-multi-distro-artifacts.md),
 [план](../plans/distribution.md).
 
-В релиз `0.47.0` включена проверенная матрица; остальные каналы (скрипты
-готовы) отложены, чтобы не растягивать релиз.
+В релиз `0.47.1` включён проверенный минимум — собственный pacman-репозиторий
+(`rezka`/`rezka-bin`), AppImage и `install.sh` (curl); остальные каналы
+(скрипты готовы) отложены, чтобы не растягивать релиз.
 
 - [x] Портируемый `tar.gz` + `install.sh` (curl, `sha256`, без root) —
   FR-179/184
-- [x] `.deb` — Ubuntu 22.04+ — FR-180
-- [x] `.rpm` — Fedora — FR-181
-- [x] AppImage, Flatpak — FR-183
+- [x] `rezka` и `rezka-bin` + подписанный pacman-репозиторий — FR-140…143
+- [x] AppImage — FR-183
 - [x] `cargo install --git … --locked --bin rezka` — FR-184
+- [ ] `.deb` — Ubuntu 22.04+/Debian — FR-180 (скрипт готов, отложено)
+- [ ] `.rpm` — Fedora/EL/openSUSE — FR-181 (скрипт готов, отложено)
+- [ ] Flatpak — FR-183 (скрипт готов, отложено)
 - [ ] Debian/Mint/Pop, RHEL/EL/openSUSE/Bazzite — проверка того же
   `.deb`/`.rpm` — FR-188 (отложено)
 - [ ] `.xbps` + `repodata` — Void (glibc) — FR-182 (скрипт готов, отложено)

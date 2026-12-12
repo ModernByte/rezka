@@ -4,18 +4,16 @@ name: Package
 #
 # Текущая релизная матрица:
 #   * `rezka` и `rezka-bin` (pacman, подписанный `pacman-repo`);
-#   * `.deb` (Ubuntu 22.04+);
-#   * `.rpm` (Fedora);
-#   * AppImage, Flatpak;
 #   * портируемый tar.gz + `sha256` + `install.sh` (curl, всегда последний
-#     релиз).
+#     релиз);
+#   * AppImage.
 #
 # Один портируемый бинарник собирается в `rockylinux:9` (glibc 2.34) и
 # упаковывается во все перечисленные форматы.
 #
-# Отложено (скрипты есть в `packaging/`, в релиз пока не входят): Debian,
-# openSUSE/EL, Void (xbps), Gentoo, NixOS, Homebrew. См.
-# `docs/plans/distribution.md`.
+# Отложено (скрипты есть в `packaging/`, в релиз пока не входят): `.deb`,
+# `.rpm`, Flatpak, Debian/openSUSE/EL, Void (xbps), Gentoo, NixOS, Homebrew.
+# См. `docs/plans/distribution.md`.
 #
 # Запуск: по тегу `v*`, вручную и из workflow Release (reusable).
 # PR ничего не публикует.
@@ -46,6 +44,11 @@ jobs:
           curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs |
             sh -s -- -y --profile minimal --no-modify-path
           echo "$HOME/.cargo/bin" >>"$GITHUB_PATH"
+          # Образ `rockylinux:9` не задаёт `PATH` в ENV. После записи в
+          # `$GITHUB_PATH` базовые каталоги теряются, и следующий `docker exec`
+          # не находит `sh` (exit 127). Возвращаем системные каталоги явно.
+          echo "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin" \
+            >>"$GITHUB_PATH"
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: ". -> target"
@@ -157,103 +160,6 @@ jobs:
           if-no-files-found: error
           include-hidden-files: true
 
-  deb:
-    name: deb (ubuntu 24.04)
-    needs: portable
-    runs-on: ubuntu-latest
-    container: ubuntu:24.04
-    steps:
-      - uses: actions/checkout@v4
-      - name: Инструменты
-        run: |
-          apt-get update -qq
-          DEBIAN_FRONTEND=noninteractive apt-get install -y -qq dpkg-dev file ca-certificates >/dev/null
-      - uses: actions/download-artifact@v4
-        with:
-          name: portable
-          path: dist
-      - name: Сборка .deb
-        run: sh packaging/deb/build.sh dist/rezka-*-x86_64-linux.tar.gz dist
-      - name: Установка в чистом контейнере
-        run: |
-          set -euo pipefail
-          DEBIAN_FRONTEND=noninteractive apt-get install -y -qq ./dist/rezka_*.deb >/dev/null
-          rezka --version
-          test -f /usr/lib/systemd/user/rezka.service
-          dpkg -r rezka >/dev/null
-          test ! -e /usr/bin/rezka
-      - uses: actions/upload-artifact@v4
-        with:
-          name: deb
-          path: dist/*.deb
-          retention-days: 30
-
-  deb-install:
-    name: deb install (${{ matrix.image }})
-    needs: deb
-    runs-on: ubuntu-latest
-    strategy:
-      fail-fast: false
-      matrix:
-        image: ["ubuntu:22.04", "ubuntu:24.04"]
-    container: ${{ matrix.image }}
-    steps:
-      - uses: actions/download-artifact@v4
-        with:
-          name: deb
-          path: dist
-      - name: apt install
-        run: |
-          set -euo pipefail
-          apt-get update -qq
-          DEBIAN_FRONTEND=noninteractive apt-get install -y -qq ./dist/rezka_*.deb >/dev/null
-          rezka --version
-
-  rpm:
-    name: rpm (rocky 9 build, fedora target)
-    needs: portable
-    runs-on: ubuntu-latest
-    container: rockylinux:9
-    steps:
-      - uses: actions/checkout@v4
-      - name: Инструменты
-        run: dnf install -y -q rpm-build tar gzip
-      - uses: actions/download-artifact@v4
-        with:
-          name: portable
-          path: dist
-      - name: Сборка .rpm
-        run: sh packaging/rpm/build.sh dist/rezka-*-x86_64-linux.tar.gz dist
-      - name: Установка в чистом контейнере
-        run: |
-          set -euo pipefail
-          dnf install -y -q ./dist/rezka-*.rpm
-          rezka --version
-          test -f /usr/lib/systemd/user/rezka.service
-          rpm -e rezka
-          test ! -e /usr/bin/rezka
-      - uses: actions/upload-artifact@v4
-        with:
-          name: rpm
-          path: dist/*.rpm
-          retention-days: 30
-
-  rpm-install:
-    name: rpm install (fedora)
-    needs: rpm
-    runs-on: ubuntu-latest
-    container: fedora:latest
-    steps:
-      - uses: actions/download-artifact@v4
-        with:
-          name: rpm
-          path: dist
-      - name: dnf install
-        run: |
-          set -euo pipefail
-          dnf install -y -q ./dist/rezka-*.rpm
-          rezka --version
-
   appimage:
     name: appimage
     needs: portable
@@ -307,50 +213,14 @@ jobs:
           test ! -e "$PWD/prefix/bin/rezka"
           test ! -e "$HOME/.config/systemd/user/rezka.service"
 
-  flatpak:
-    name: flatpak
-    needs: portable
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - name: Инструменты и runtime
-        run: |
-          set -euo pipefail
-          sudo apt-get update -qq
-          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq flatpak flatpak-builder >/dev/null
-          flatpak remote-add --user --if-not-exists flathub https://flathub.org/repo/flathub.flatpakrepo
-          flatpak install --user -y --noninteractive flathub \
-            org.freedesktop.Platform//24.08 org.freedesktop.Sdk//24.08
-      - uses: actions/download-artifact@v4
-        with:
-          name: portable
-          path: dist
-      - name: Сборка Flatpak
-        run: sh packaging/flatpak/build.sh dist/rezka-*-x86_64-linux.tar.gz dist
-      - name: Установка и запуск
-        run: |
-          set -euo pipefail
-          flatpak install --user -y --noninteractive ./dist/rezka-*.flatpak
-          flatpak run --command=rezka io.github.ModernByte.rezka --version
-      - uses: actions/upload-artifact@v4
-        with:
-          name: flatpak
-          path: dist/*.flatpak
-          retention-days: 30
-
   publish:
     name: sign + publish
     needs:
       - portable
       - arch
       - arch-bin
-      - deb
-      - deb-install
-      - rpm
-      - rpm-install
       - appimage
       - installer
-      - flatpak
     runs-on: ubuntu-latest
     container: archlinux:latest
     env:
@@ -367,7 +237,7 @@ jobs:
           path: ${{ github.workspace }}/bin-release
       - uses: actions/download-artifact@v4
         with:
-          pattern: "{portable,deb,rpm,appimage,flatpak}"
+          pattern: "{portable,appimage}"
           path: ${{ github.workspace }}/assorted
           merge-multiple: true
       - name: Инструменты
@@ -432,8 +302,7 @@ jobs:
           # Имена ассетов без путей: релиз GitHub — плоское хранилище.
           mkdir -p upload
           cp assorted/rezka-*-x86_64-linux.tar.gz assorted/rezka-*-x86_64-linux.tar.gz.sha256 upload/
-          cp assorted/*.deb assorted/*.rpm upload/
-          cp assorted/*.AppImage assorted/*.flatpak upload/
+          cp assorted/*.AppImage upload/
           cp bin-release/PKGBUILD "upload/rezka-bin-$version-PKGBUILD"
           cp bin-release/.SRCINFO "upload/rezka-bin-$version.SRCINFO"
           cp packaging/install.sh upload/install.sh
