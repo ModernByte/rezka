@@ -1,6 +1,6 @@
 # SPEC 003: IPC-протокол
 
-- **Статус:** accepted (v0.57.0, protocol v12)
+- **Статус:** accepted (v0.58.0, protocol v13)
 - **Дата:** 2026-12-03
 - **Требования:** FR-070, FR-071, FR-072
 - **Связанные:** ADR-0002, ADR-0014, [`../architecture/ipc-protocol.md`](../architecture/ipc-protocol.md)
@@ -58,6 +58,7 @@
 | `search` | поиск тайтлов (метаданные: постер, описание, год, рейтинг) |
 | `browse` | страница раздела каталога (популярное/фильмы/сериалы/…) |
 | `rating` | лёгкий рейтинг тайтла (для сетки каталога) |
+| `rating_batch` | пачка лёгких рейтингов одним запросом (FR-173) |
 | `resolve` | только получить информацию (без постановки) |
 | `poster` | локальный файл постера из кэша демона |
 | `probe` | реальное качество выбранного потока |
@@ -73,8 +74,9 @@
 | `doctor` | диагностика |
 
 > **Реализация v0.34:** работают `hello`, `ping`, `add`, `search`, `resolve`,
-> `poster`, `probe`, `browse`, `rating`, `list`, `get`, `pause`, `resume`,
-> `cancel`, `retry`, `remove`, `set_priority`, `subscribe`, `doctor`;
+> `poster`, `probe`, `browse`, `rating`, `rating_batch`, `list`, `get`,
+> `pause`, `resume`, `cancel`, `retry`, `remove`, `set_priority`, `subscribe`,
+> `doctor`;
 > загрузчик в демоне обновляет статусы и прогресс, `get` отдаёт `files`.
 > Остальные команды — контракт на будущее.
 
@@ -105,6 +107,32 @@
 Ответ: `{ "rating": 8.7, "imdb_rating": null }`. Команда не запрашивает
 качества/размеры (в отличие от `resolve`) и нужна для ленивой подгрузки
 рейтинга в сетке каталога. Ошибка резолва — как у `resolve`.
+
+### Пачка рейтингов (`rating_batch`)
+
+```json
+{ "id": "rb1", "cmd": "rating_batch", "params": {
+    "urls": ["https://rezka.ag/films/…", "https://rezka.ag/series/…"] } }
+```
+
+Ответ:
+
+```json
+{ "ratings": {
+    "https://rezka.ag/films/…": {
+      "rating": 8.7, "imdb_rating": null, "country": "США",
+      "genres": ["Фантастика"], "cached": false }
+  },
+  "failed": { "https://rezka.ag/series/…": "resolver_failed: сеть" } }
+```
+
+- `urls` — 1…64 URL; пустые строки отбрасываются, дубликаты схлопываются.
+- Каждый URL идёт по тому же пути, что `rating`: сначала `ratings.db`, затем
+  отдельный пул рейтингов. Ошибка одного URL попадает в `failed` и не валит
+  остальные.
+- Пустой список, больше 64 URL или пустые после нормализации → `bad_request`.
+- Команда нужна TUI для обновления группы ячеек одним ответом (FR-173);
+  пейсинг ADR-0033 не меняется.
 
 ### Карточка тайтла (`resolve`)
 
@@ -353,7 +381,7 @@
 Первое сообщение соединения:
 
 ```json
-{ "cmd": "hello", "params": { "protocol_version": 12, "client": "noctalia-plugin/0.1" } }
+{ "cmd": "hello", "params": { "protocol_version": 13, "client": "noctalia-plugin/0.1" } }
 ```
 
 Сервер отвечает поддерживаемой версией и списком capabilities. Несовместимость
@@ -370,7 +398,8 @@
 v9 — команда `remove` (удаление задач вместе с файлами);
 v10 — команда `browse` (разделы каталога); v11 — команда `rating`
 (рейтинг для сетки); v12 — `add.subtitle_langs` и языки субтитров в
-ответе (`files[].language`, FR-031/044).
+ответе (`files[].language`, FR-031/044); v13 — команда `rating_batch`
+(FR-173).
 
 ## Ошибки
 

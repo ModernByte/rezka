@@ -18,7 +18,8 @@ use rezka_core::{BrowseSection, Priority};
 /// v9: команда `remove` — удаление задач (опционально с файлами).
 /// v10: команда `browse` — разделы каталога (популярное/фильмы/…).
 /// v11: команда `rating` — лёгкий рейтинг тайтла для сетки.
-pub const PROTOCOL_VERSION: u32 = 12;
+/// v13: команда `rating_batch` — пачка лёгких рейтингов одним запросом.
+pub const PROTOCOL_VERSION: u32 = 13;
 
 /// Входящий запрос от клиента.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -233,6 +234,20 @@ pub struct BrowseParams {
 pub struct RatingParams {
     /// URL страницы тайтла.
     pub url: String,
+}
+
+/// Наибольшее число URL в одной пачке `rating_batch` (FR-173).
+pub const MAX_RATING_BATCH: usize = 64;
+
+/// Параметры команды `rating_batch` (FR-173).
+///
+/// Пустые строки отбрасываются, дубликаты схлопываются. Пустой (после
+/// нормализации) список или больше [`MAX_RATING_BATCH`] URL — `bad_request`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RatingBatchParams {
+    /// URL страниц тайтлов.
+    #[serde(default)]
+    pub urls: Vec<String>,
 }
 
 /// Параметры поиска (`search`).
@@ -498,6 +513,15 @@ mod tests {
         let params: JobCmdParams = serde_json::from_str(r#"{"all":true}"#).unwrap();
         assert_eq!(params.id, None);
         assert!(params.all);
+    }
+
+    #[test]
+    fn rating_batch_params_parse() {
+        let params: RatingBatchParams = serde_json::from_str(r#"{"urls":["u1","u2"]}"#).unwrap();
+        assert_eq!(params.urls, vec!["u1".to_string(), "u2".to_string()]);
+        let empty: RatingBatchParams = serde_json::from_str("{}").unwrap();
+        assert!(empty.urls.is_empty());
+        assert_eq!(MAX_RATING_BATCH, 64);
     }
 
     #[test]

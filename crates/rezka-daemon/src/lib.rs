@@ -253,6 +253,7 @@ pub async fn run(options: DaemonOptions) -> Result<(), DaemonError> {
             "search".to_string(),
             "browse".to_string(),
             "rating".to_string(),
+            "rating_batch".to_string(),
             "resolve".to_string(),
             "pause".to_string(),
             "resume".to_string(),

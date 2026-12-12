@@ -188,8 +188,8 @@
 | FR-113 | Пресеты настроек | [011](../specs/011-tui.md) | Todo |
 | FR-114 | Экспорт/импорт очереди и истории | [002](../specs/002-state-store-and-recovery.md) | Todo |
 | FR-172 | Персистентный кэш рейтингов между запусками | [004](../specs/004-resolver.md) | Done |
-| FR-173 | `rating_batch` в IPC (пачка URL за одним запросом) | [003](../specs/003-ipc-protocol.md) | Todo |
-| FR-174 | Prefetch рейтингов следующей страницы под флагом | [011](../specs/011-tui.md) | Todo |
+| FR-173 | `rating_batch` в IPC (пачка URL за одним запросом) | [003](../specs/003-ipc-protocol.md) | Done |
+| FR-174 | Prefetch рейтингов следующей страницы под флагом | [011](../specs/011-tui.md) | Done |
 | FR-197 | Фоновый прогрев кэша метаданных по первым страницам разделов | [004](../specs/004-resolver.md) | Todo |
 | FR-198 | Умный догрев при подходе к краю кэша (hint TUI о странице) | [004](../specs/004-resolver.md) | Todo |
 | FR-155 | Раздельные кэши + метрики hit/miss в `doctor` | [010](../specs/010-search-and-metadata.md) | Todo |

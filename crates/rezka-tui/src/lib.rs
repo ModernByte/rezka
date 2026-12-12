@@ -9,7 +9,7 @@
 mod theme;
 mod ui;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::io::{self, stdout};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -110,6 +110,8 @@ pub struct TuiOptions {
     pub rating_concurrency: usize,
     /// TTL кэша рейтингов в часах (`[tui].rating_cache_ttl_hours`).
     pub rating_cache_ttl_hours: u64,
+    /// Прогревать рейтинги следующей страницы (`[tui].rating_prefetch`, FR-174).
+    pub rating_prefetch: bool,
     /// Предпочитаемое качество (`[download].preferred_quality`, FR-048).
     pub preferred_quality: String,
     /// Упорядоченный список озвучек (`[resolver].preferred_voices`, FR-047).
@@ -127,6 +129,7 @@ impl TuiOptions {
             probe_quality: true,
             rating_concurrency: 6,
             rating_cache_ttl_hours: 24,
+            rating_prefetch: true,
             preferred_quality: "1080p".into(),
             preferred_voices: vec!["Дубляж".into()],
         }
@@ -389,6 +392,18 @@ pub(crate) enum GridPoster {
 /// сбой не прятал рейтинг на весь TTL (FR-170).
 pub(crate) type GridRating = Option<f32>;
 
+/// Идущая волна пакетной загрузки рейтингов (FR-173).
+///
+/// Одна волна на TUI: пока пакет в полёте, следующий не стартует. Если все
+/// URL волны ушли с экрана и появились видимые недогруженные ячейки, волну
+/// отменяют, чтобы освободить место видимым (наследие ADR-0027).
+pub(crate) struct GridRatingWave {
+    /// URL, вошедшие в пакет (в порядке приоритета).
+    pub(crate) urls: Vec<String>,
+    /// Задача пакетного запроса.
+    pub(crate) task: tokio::task::JoinHandle<()>,
+}
+
 /// Ленивые метаданные ячейки (страна/жанры) для списка и таблицы.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub(crate) struct GridMeta {
@@ -563,8 +578,12 @@ pub(crate) struct App {
     pub(crate) grid_meta: TtlCache<String, GridMeta>,
     /// Неудачные запросы рейтинга: короткий TTL, чтобы повторять позже.
     pub(crate) grid_rating_failures: TtlCache<String, ()>,
-    /// Идущие загрузки рейтингов: URL → задача (отмена ради слота видимой).
-    pub(crate) grid_rating_tasks: HashMap<String, tokio::task::JoinHandle<()>>,
+    /// Идущая волна пакетных запросов рейтингов (FR-173): одна на TUI.
+    pub(crate) grid_rating_wave: Option<GridRatingWave>,
+    /// Очередь прогрева рейтингов следующей страницы (FR-174).
+    pub(crate) grid_rating_prefetch: VecDeque<String>,
+    /// Прогревать рейтинги следующей страницы (`[tui].rating_prefetch`, FR-174).
+    pub(crate) rating_prefetch: bool,
     /// Сколько рейтингов грузить одновременно (`[tui].rating_concurrency`).
     pub(crate) rating_concurrency: usize,
     /// Заранее загруженная следующая страница поиска.
@@ -690,7 +709,9 @@ impl App {
                 GRID_RATING_CACHE_CAPACITY,
                 GRID_RATING_FAILURE_TTL,
             ),
-            grid_rating_tasks: HashMap::new(),
+            grid_rating_wave: None,
+            grid_rating_prefetch: VecDeque::new(),
+            rating_prefetch: true,
             rating_concurrency: GRID_RATING_CONCURRENCY,
             search_prefetch: None,
             browse_prefetch: None,
@@ -1255,8 +1276,18 @@ impl App {
         urls
     }
 
+    /// Видимые URL без рейтинга, которых ещё нет в кэше и нет среди ошибок.
+    fn pending_rating_urls(&mut self) -> Vec<String> {
+        self.visible_rating_urls()
+            .into_iter()
+            .filter(|url| {
+                self.grid_ratings.get_by(url.as_str()).is_none()
+                    && self.grid_rating_failures.get_by(url.as_str()).is_none()
+            })
+            .collect()
+    }
+
     fn apply_grid_rating(&mut self, url: String, result: Result<Value, String>) {
-        self.grid_rating_tasks.remove(&url);
         match result {
             Ok(value) => {
                 let rating = value["rating"]
@@ -1287,6 +1318,17 @@ impl App {
         }
     }
 
+    /// Применяет ответ пакета `rating_batch` (FR-173).
+    ///
+    /// Пакет закрывает волну целиком: пока он летел, новый не стартовал, так
+    /// что после применения [`App::grid_rating_wave`] снова `None`.
+    fn apply_grid_batch(&mut self, results: Vec<(String, Result<Value, String>)>) {
+        self.grid_rating_wave = None;
+        for (url, result) in results {
+            self.apply_grid_rating(url, result);
+        }
+    }
+
     /// Отменяет фоновую загрузку страницы, если она идёт.
     fn cancel_prefetch(&mut self) {
         if let Some(task) = self.prefetch_task.take() {
@@ -1302,6 +1344,12 @@ impl App {
         self.prefetch_retry_at = None;
         self.search_prefetch = None;
         self.browse_prefetch = None;
+        // Волна рейтингов и очередь прогрева относятся к прежнему набору
+        // тайтлов — при смене запроса/раздела они неактуальны (FR-173/174).
+        if let Some(wave) = self.grid_rating_wave.take() {
+            wave.task.abort();
+        }
+        self.grid_rating_prefetch.clear();
     }
 
     /// Какую страницу имеет смысл грузить в фоне прямо сейчас (FR-154).
@@ -1344,6 +1392,7 @@ impl App {
         if self.next_prefetch_target().as_ref() != Some(&target) {
             return;
         }
+        self.enqueue_rating_prefetch(&value);
         let page = PrefetchedPage {
             key: target.key(),
             page: target.page(),
@@ -1352,6 +1401,37 @@ impl App {
         match target {
             PrefetchTarget::Search { .. } => self.search_prefetch = Some(page),
             PrefetchTarget::Browse { .. } => self.browse_prefetch = Some(page),
+        }
+    }
+
+    /// Ставит URL новой страницы в очередь прогрева рейтингов (FR-174).
+    ///
+    /// Прогрев идёт пакетами и только когда видимых недогруженных ячеек нет
+    /// (`[tui].rating_prefetch = false` отключает).
+    fn enqueue_rating_prefetch(&mut self, page: &Value) {
+        if !self.rating_prefetch {
+            return;
+        }
+        let Some(items) = page["results"].as_array() else {
+            return;
+        };
+        for item in items {
+            let Some(url) = item["url"].as_str() else {
+                continue;
+            };
+            if item["rating"].as_f64().is_some() {
+                continue;
+            }
+            if self.grid_ratings.get_by(url).is_some()
+                || self.grid_rating_failures.get_by(url).is_some()
+                || self.grid_rating_prefetch.iter().any(|seen| seen == url)
+            {
+                continue;
+            }
+            self.grid_rating_prefetch.push_back(url.to_string());
+        }
+        while self.grid_rating_prefetch.len() > GRID_RATING_PREFETCH_CAPACITY {
+            self.grid_rating_prefetch.pop_front();
         }
     }
 
@@ -1488,13 +1568,8 @@ enum Msg {
         /// Готовый протокол или ошибка.
         result: Result<StatefulProtocol, String>,
     },
-    /// Рейтинг ячейки сетки.
-    GridRating {
-        /// URL тайтла.
-        url: String,
-        /// Результат или ошибка.
-        result: Result<Value, String>,
-    },
+    /// Ответ пакета `rating_batch` (FR-173): пары URL → результат.
+    GridRatings(Vec<(String, Result<Value, String>)>),
     Title(Result<Value, String>),
     Added(Result<Value, String>),
     Jobs(Result<Value, String>),
@@ -1551,6 +1626,7 @@ pub async fn run(options: TuiOptions) -> Result<(), TuiError> {
     let mut app = App::new(picker);
     app.probe_enabled = options.probe_quality;
     app.rating_concurrency = options.rating_concurrency.max(1);
+    app.rating_prefetch = options.rating_prefetch;
     app.grid_ratings = TtlCache::new(
         GRID_RATING_CACHE_CAPACITY,
         Duration::from_secs(options.rating_cache_ttl_hours.max(1) * 3600),
@@ -1613,7 +1689,7 @@ pub async fn run(options: TuiOptions) -> Result<(), TuiError> {
                         result,
                     } => app.apply_browse(section, page, result),
                     Msg::GridPoster { url, result } => app.apply_grid_poster(url, result),
-                    Msg::GridRating { url, result } => app.apply_grid_rating(url, result),
+                    Msg::GridRatings(results) => app.apply_grid_batch(results),
                     Msg::Title(result) => app.apply_title(result),
                     Msg::Added(result) => app.apply_added(result),
                     Msg::Jobs(result) => {
@@ -3257,50 +3333,101 @@ fn spawn_prefetch(
     app.prefetch_key = Some(id);
 }
 
-/// Догружает рейтинги видимых ячеек сетки.
+/// Догружает рейтинги видимых ячеек сетки пакетами (FR-173).
 ///
 /// Приоритет как у постеров (ADR-0025): выбранная ячейка → видимые по
-/// расстоянию до неё. Не больше [`App::rating_concurrency`] одновременных
-/// загрузок; слот для видимой ячейки освобождается отменой задачи, ушедшей из
-/// видимой области, и только ради этого. Успешные ответы и «рейтинга нет»
-/// кэшируются надолго, ошибки — коротко и отдельно (FR-170).
+/// расстоянию до неё. Работаем волнами: одна команда `rating_batch` на
+/// [`App::rating_concurrency`] URL, пока она в полёте — следующая не стартует.
+/// Если волна целиком ушла с экрана, а видимые ячейки ждут — рвём её ради
+/// видимых. Когда видимых недогруженных нет, добираем очередь прогрева
+/// следующей страницы (FR-174). Успешные ответы и «рейтинга нет» кэшируются
+/// надолго, ошибки — коротко и отдельно (FR-170).
 fn request_grid_ratings(app: &mut App, tx: &mpsc::UnboundedSender<Msg>, socket: &Path) {
     if app.screen != Screen::Browse {
         return;
     }
     let visible = app.visible_rating_urls();
-    if visible.is_empty() {
-        return;
-    }
-    let in_flight: Vec<String> = app.grid_rating_tasks.keys().cloned().collect();
-    // Свежий кэш (успех или недавняя ошибка) повторный запрос не делает.
-    let pending: Vec<String> = visible
-        .iter()
-        .filter(|url| {
-            !in_flight.contains(*url)
-                && app.grid_ratings.get(*url).is_none()
-                && app.grid_rating_failures.get(*url).is_none()
-        })
-        .cloned()
-        .collect();
-    let plan = plan_queue(&visible, pending, &in_flight, app.rating_concurrency);
+    let pending = app.pending_rating_urls();
 
-    for url in plan.cancel {
-        if let Some(task) = app.grid_rating_tasks.remove(&url) {
-            task.abort();
+    // Одна волна за раз.
+    if let Some(wave) = app.grid_rating_wave.take() {
+        let all_offscreen = wave.urls.iter().all(|url| !visible.contains(url));
+        if !pending.is_empty() && all_offscreen {
+            // Слот нужен видимым: отменяем устаревшую волну.
+            wave.task.abort();
+        } else {
+            app.grid_rating_wave = Some(wave);
+            return;
         }
     }
 
-    for url in plan.start {
-        let echo = url.clone();
-        let socket = socket.to_path_buf();
-        let tx = tx.clone();
-        let task = tokio::spawn(async move {
-            let result = call_once(&socket, "rating", json!({ "url": echo })).await;
-            let _ = tx.send(Msg::GridRating { url: echo, result });
-        });
-        app.grid_rating_tasks.insert(url, task);
+    let batch: Vec<String> = if !pending.is_empty() {
+        pending.into_iter().take(app.rating_concurrency).collect()
+    } else if app.rating_prefetch {
+        take_prefetch_batch(app)
+    } else {
+        Vec::new()
+    };
+    if batch.is_empty() {
+        return;
     }
+
+    let wave_urls = batch.clone();
+    let fallback_urls = batch.clone();
+    let socket = socket.to_path_buf();
+    let tx = tx.clone();
+    let task = tokio::spawn(async move {
+        let result = call_once(&socket, "rating_batch", json!({ "urls": batch })).await;
+        let results = match result {
+            Ok(value) => parse_rating_batch(value),
+            Err(error) => fallback_urls
+                .into_iter()
+                .map(|url| (url, Err(error.clone())))
+                .collect(),
+        };
+        let _ = tx.send(Msg::GridRatings(results));
+    });
+    app.grid_rating_wave = Some(GridRatingWave {
+        urls: wave_urls,
+        task,
+    });
+}
+
+/// Набирает волну прогрева из очереди следующей страницы (FR-174).
+///
+/// Пропускает URL, уже лежащие в кэше или недавно упавшие, и не превышает
+/// [`App::rating_concurrency`].
+fn take_prefetch_batch(app: &mut App) -> Vec<String> {
+    let mut batch = Vec::new();
+    while batch.len() < app.rating_concurrency {
+        let Some(url) = app.grid_rating_prefetch.pop_front() else {
+            break;
+        };
+        if app.grid_ratings.get_by(url.as_str()).is_some()
+            || app.grid_rating_failures.get_by(url.as_str()).is_some()
+        {
+            continue;
+        }
+        batch.push(url);
+    }
+    batch
+}
+
+/// Разбирает ответ `rating_batch` в пары URL → результат.
+fn parse_rating_batch(value: Value) -> Vec<(String, Result<Value, String>)> {
+    let mut results = Vec::new();
+    if let Some(ratings) = value["ratings"].as_object() {
+        for (url, rating) in ratings {
+            results.push((url.clone(), Ok(rating.clone())));
+        }
+    }
+    if let Some(failed) = value["failed"].as_object() {
+        for (url, err) in failed {
+            let message = err.as_str().unwrap_or("ошибка рейтинга").to_string();
+            results.push((url.clone(), Err(message)));
+        }
+    }
+    results
 }
 
 /// Сколько постеров сетки грузим одновременно.
@@ -3308,6 +3435,9 @@ const GRID_POSTER_CONCURRENCY: usize = 6;
 
 /// Сколько рейтингов сетки грузим одновременно по умолчанию.
 const GRID_RATING_CONCURRENCY: usize = 6;
+
+/// Ёмкость очереди прогрева рейтингов следующей страницы (FR-174).
+const GRID_RATING_PREFETCH_CAPACITY: usize = 120;
 
 /// Ёмкость кэша рейтингов (значения и ошибки) — ограничивает память.
 const GRID_RATING_CACHE_CAPACITY: usize = 512;
@@ -4473,8 +4603,66 @@ mod tests {
         // Ошибка — отдельно, чтобы короткий TTL не прятал рейтинг надолго.
         assert_eq!(app.grid_ratings.get_by("u3"), None);
         assert_eq!(app.grid_rating_failures.get_by("u3"), Some(()));
-        // Ответ снимает задачу из in-flight.
-        assert!(app.grid_rating_tasks.is_empty());
+        // Пакетный ответ закрывает волну.
+        assert!(app.grid_rating_wave.is_none());
+    }
+
+    #[tokio::test]
+    async fn grid_batch_applies_all_and_closes_wave() {
+        let mut app = App::new(None);
+        app.grid_rating_wave = Some(GridRatingWave {
+            urls: vec!["u1".into(), "u2".into()],
+            task: tokio::spawn(async {}),
+        });
+        app.apply_grid_batch(vec![
+            ("u1".into(), Ok(json!({ "rating": 8.2, "country": "США" }))),
+            ("u2".into(), Err("timeout".into())),
+        ]);
+        assert_eq!(app.grid_ratings.get_by("u1"), Some(Some(8.2)));
+        assert_eq!(
+            app.grid_meta.get_by("u1").unwrap().country.as_deref(),
+            Some("США")
+        );
+        assert_eq!(app.grid_rating_failures.get_by("u2"), Some(()));
+        assert!(app.grid_rating_wave.is_none());
+    }
+
+    #[test]
+    fn pending_rating_urls_skip_cached_and_failed() {
+        let mut app = App::new(None);
+        app.results = (0..4)
+            .map(|index| json!({ "url": format!("u{index}") }))
+            .collect();
+        app.grid_visible = vec![0, 1, 2, 3];
+        app.selected = 0;
+        app.grid_ratings.insert("u0".into(), Some(8.0));
+        app.grid_rating_failures.insert("u2".into(), ());
+        assert_eq!(
+            app.pending_rating_urls(),
+            vec!["u1".to_string(), "u3".to_string()]
+        );
+    }
+
+    #[test]
+    fn rating_prefetch_queue_fills_from_prefetched_page() {
+        let mut app = App::new(None);
+        app.rating_prefetch = true;
+        app.enqueue_rating_prefetch(&json!({ "results": [
+            { "url": "u1" },
+            { "url": "u2", "rating": 8.0 },
+            { "url": "u3" },
+            { "url": "u1" },
+        ]}));
+        let drained: Vec<String> = app.grid_rating_prefetch.drain(..).collect();
+        assert_eq!(drained, vec!["u1".to_string(), "u3".to_string()]);
+    }
+
+    #[test]
+    fn rating_prefetch_disabled_keeps_queue_empty() {
+        let mut app = App::new(None);
+        app.rating_prefetch = false;
+        app.enqueue_rating_prefetch(&json!({ "results": [{ "url": "u1" }] }));
+        assert!(app.grid_rating_prefetch.is_empty());
     }
 
     #[test]
