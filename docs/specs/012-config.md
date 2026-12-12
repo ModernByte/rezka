@@ -80,6 +80,7 @@ fetch_posters = true
 
 [tui]
 posters = "auto"             # auto | off | ascii
+browse_view = "grid"         # grid | list | table (FR-196)
 probe_quality = true         # проверять реальное качество (HEAD + Range)
 rating_concurrency = 6       # одновременных rating-запросов (FR-169)
 rating_cache_ttl_hours = 24  # TTL кэша рейтингов в TUI (FR-170)
@@ -108,6 +109,8 @@ enabled = true               # системные уведомления о за
   - `auto` (по умолчанию) — Sixel/Kitty/iTerm2, иначе полублоки;
   - `off` — не ходит в сеть и не рисует картинку, показывает URL текстом;
   - `ascii` — принудительно полублоки (Unicode), без графических протоколов.
+- `browse_view` — вид каталога/результатов: `grid` (по умолчанию), `list`,
+  `table` (FR-196). Переключается клавишей `v` и сохраняется.
 - `probe_quality` — проверять реальное разрешение выбранного потока
   (FR-006/012/018). `true` стоит одного `HEAD` + 256 КиБ Range-запроса на
   каждый новый выбор в карточке; `false` выключает и запросы, и пометку;

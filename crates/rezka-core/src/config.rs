@@ -267,12 +267,27 @@ impl Default for SearchConfig {
     }
 }
 
+/// Вид отображения каталога и результатов поиска (`[tui].browse_view`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BrowseView {
+    /// Сетка постеров.
+    #[default]
+    Grid,
+    /// Список строк.
+    List,
+    /// Таблица с метаданными (название, страна, жанр, год, рейтинг).
+    Table,
+}
+
 /// Секция `[tui]`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct TuiConfig {
     /// Режим постеров.
     pub posters: PosterMode,
+    /// Вид каталога/результатов: сетка, список или таблица (FR-196).
+    pub browse_view: BrowseView,
     /// Проверять реальное качество выбранного потока (FR-006/012/018).
     ///
     /// Один `probe` стоит `HEAD` + 256 КиБ Range-запроса; при лимитированном
@@ -295,6 +310,7 @@ impl Default for TuiConfig {
     fn default() -> Self {
         Self {
             posters: PosterMode::Auto,
+            browse_view: BrowseView::Grid,
             probe_quality: true,
             rating_concurrency: 6,
             rating_cache_ttl_hours: 24,
@@ -767,6 +783,15 @@ mod tests {
         assert_eq!(resolver.rating_concurrency, 6);
         assert_eq!(resolver.rating_cache_ttl_hours, 168);
         assert_eq!(resolver.rating_cache_capacity, 5000);
+    }
+
+    #[test]
+    fn browse_view_is_parsed_and_defaulted() {
+        assert_eq!(TuiConfig::default().browse_view, BrowseView::Grid);
+        let config = Config::from_toml("[tui]\nbrowse_view = \"table\"\n").unwrap();
+        assert_eq!(config.tui.browse_view, BrowseView::Table);
+        let config = Config::from_toml("[tui]\nbrowse_view = \"list\"\n").unwrap();
+        assert_eq!(config.tui.browse_view, BrowseView::List);
     }
 
     #[test]

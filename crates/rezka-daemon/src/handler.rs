@@ -562,6 +562,8 @@ impl DaemonHandler {
                 json!({
                     "rating": hit.rating,
                     "imdb_rating": hit.imdb_rating,
+                    "country": hit.country,
+                    "genres": hit.genres,
                     "cached": true,
                 }),
             );
@@ -580,15 +582,23 @@ impl DaemonHandler {
         {
             Ok(title) => {
                 if let Some(cache) = &self.rating_cache {
-                    let _ = cache
-                        .lock()
-                        .map(|cache| cache.put(url, title.rating, title.imdb_rating));
+                    let _ = cache.lock().map(|cache| {
+                        cache.put(
+                            url,
+                            title.rating,
+                            title.imdb_rating,
+                            title.country.as_deref(),
+                            &title.genres,
+                        )
+                    });
                 }
                 Response::ok(
                     request.id,
                     json!({
                         "rating": title.rating,
                         "imdb_rating": title.imdb_rating,
+                        "country": title.country,
+                        "genres": title.genres,
                         "cached": false,
                     }),
                 )
@@ -2312,6 +2322,24 @@ mod tests {
         );
         let rating = result["rating"].as_f64().unwrap();
         assert!((rating - 8.7).abs() < 1e-4, "rating={rating}");
+    }
+
+    #[tokio::test]
+    async fn rating_returns_country_and_genres() {
+        let mut title = movie_title();
+        title.country = Some("США".into());
+        title.genres = vec!["боевик".into(), "фантастика".into()];
+        let (handler, _resolver) = handler_with(title);
+        let result = ok_result(
+            call(
+                &handler,
+                "rating",
+                json!({ "url": "https://rezka.ag/films/x" }),
+            )
+            .await,
+        );
+        assert_eq!(result["country"].as_str(), Some("США"));
+        assert_eq!(result["genres"][0].as_str(), Some("боевик"));
     }
 
     #[tokio::test]

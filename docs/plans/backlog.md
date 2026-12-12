@@ -96,6 +96,8 @@
 | FR-015 | Предпросмотр постера в форме | [011](../specs/011-tui.md) | Todo |
 | FR-172 | Персистентный кэш рейтингов (`cache_dir/ratings.db`, TTL/LRU) | [004](../specs/004-resolver.md) | Done |
 | FR-194 | Отдельный пул рейтингов (`[resolver].rating_concurrency`) | [004](../specs/004-resolver.md) | Done |
+| FR-196 | Виды каталога (сетка/список/таблица) + сохранение в `[tui].browse_view` | [011](../specs/011-tui.md) | Done |
+| FR-199 | Старт на «Популярном», возврат из карточки в источник | [011](../specs/011-tui.md) | Done |
 
 ### Phase 2.7 — запуск и уведомления
 
@@ -175,9 +177,11 @@
 | FR-112 | Disk space guard | [005](../specs/005-download-engine.md) | Todo |
 | FR-113 | Пресеты настроек | [011](../specs/011-tui.md) | Todo |
 | FR-114 | Экспорт/импорт очереди и истории | [002](../specs/002-state-store-and-recovery.md) | Todo |
-| FR-172 | Персистентный кэш рейтингов между запусками | [011](../specs/011-tui.md) | Todo |
+| FR-172 | Персистентный кэш рейтингов между запусками | [004](../specs/004-resolver.md) | Done |
 | FR-173 | `rating_batch` в IPC (пачка URL за одним запросом) | [003](../specs/003-ipc-protocol.md) | Todo |
 | FR-174 | Prefetch рейтингов следующей страницы под флагом | [011](../specs/011-tui.md) | Todo |
+| FR-197 | Фоновый прогрев кэша метаданных по первым страницам разделов | [004](../specs/004-resolver.md) | Todo |
+| FR-198 | Умный догрев при подходе к краю кэша (hint TUI о странице) | [004](../specs/004-resolver.md) | Todo |
 | FR-155 | Раздельные кэши + метрики hit/miss в `doctor` | [010](../specs/010-search-and-metadata.md) | Todo |
 | FR-156 | Prefetch соседних карточек результатов | [011](../specs/011-tui.md) | Todo |
 | FR-157 | Prefetch разделов каталога | [011](../specs/011-tui.md) | Todo |

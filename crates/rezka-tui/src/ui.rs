@@ -12,8 +12,8 @@ use serde_json::Value;
 
 use crate::theme;
 use crate::{
-    App, Combo, Focus, GridPoster, LayoutMode, PendingRemove, Screen, SidebarItem, TitleBlock,
-    browse_label, subtitle_choice_label,
+    App, BrowseView, Combo, Focus, GridPoster, LayoutMode, PendingRemove, Screen, SidebarItem,
+    TitleBlock, browse_label, subtitle_choice_label,
 };
 
 /// Рисует текущий экран.
@@ -558,8 +558,17 @@ fn draw_search(frame: &mut Frame<'_>, area: Rect, app: &mut App) {
     }
 }
 
-/// Сетка каталога: адаптивное число колонок, постер + название под ним.
+/// Каталог: сетка, список или таблица (`[tui].browse_view`).
 fn draw_browse(frame: &mut Frame<'_>, area: Rect, app: &mut App) {
+    match app.browse_view {
+        BrowseView::Grid => draw_browse_grid(frame, area, app),
+        BrowseView::List => draw_browse_list(frame, area, app),
+        BrowseView::Table => draw_browse_table(frame, area, app),
+    }
+}
+
+/// Сетка каталога: адаптивное число колонок, постер + название под ним.
+fn draw_browse_grid(frame: &mut Frame<'_>, area: Rect, app: &mut App) {
     let section = app
         .browse_section
         .unwrap_or(rezka_core::BrowseSection::Popular);
@@ -648,6 +657,292 @@ fn draw_browse(frame: &mut Frame<'_>, area: Rect, app: &mut App) {
             draw_grid_cell(frame, cell, &item, rating, is_selected, poster);
         }
     }
+}
+
+/// Заголовок панели каталога.
+fn browse_panel_title(app: &App) -> String {
+    let section = app
+        .browse_section
+        .unwrap_or(rezka_core::BrowseSection::Popular);
+    let more = if app.browse_has_more {
+        " · ещё"
+    } else {
+        ""
+    };
+    format!(" {} · {}{more} ", browse_label(section), app.results.len())
+}
+
+/// Строка списка: название, год, рейтинг.
+fn browse_line(item: &Value, rating: Option<f32>) -> Line<'static> {
+    let mut spans = vec![Span::styled(
+        item["title"].as_str().unwrap_or("?").to_string(),
+        Style::default().fg(theme::TEXT),
+    )];
+    if let Some(year) = item["year"].as_u64() {
+        spans.push(Span::styled(
+            format!("  {year}"),
+            Style::default().fg(theme::MUTED),
+        ));
+    }
+    let rating = rating.or_else(|| item["rating"].as_f64().map(|value| value as f32));
+    if let Some(rating) = rating {
+        spans.push(Span::styled(
+            format!("  \u{f005} {rating:.1}"),
+            Style::default().fg(theme::ACCENT),
+        ));
+    }
+    Line::from(spans)
+}
+
+/// Список каталога: строка на тайтл.
+fn draw_browse_list(frame: &mut Frame<'_>, area: Rect, app: &mut App) {
+    let block = theme::panel(browse_panel_title(app));
+    let inner = block.inner(area);
+    frame.render_widget(block, area);
+
+    app.hits.grid.clear();
+    app.hits.grid_offset = 0;
+    app.grid_visible.clear();
+    app.grid_cols = 1;
+
+    if app.results.is_empty() {
+        app.grid_rows = 1;
+        let text = if app.loading {
+            "загрузка раздела…"
+        } else {
+            "в разделе пока ничего нет"
+        };
+        frame.render_widget(
+            Paragraph::new(Line::from(Span::styled(
+                text,
+                Style::default().fg(theme::MUTED),
+            )))
+            .alignment(Alignment::Center),
+            inner,
+        );
+        return;
+    }
+
+    let len = app.results.len();
+    let rows = (inner.height as usize).max(1);
+    app.grid_rows = rows;
+    let selected = app.selected.min(len - 1);
+    let mut offset = app.grid_row_offset.min(len.saturating_sub(1));
+    if selected < offset {
+        offset = selected;
+    } else if selected >= offset + rows {
+        offset = selected + 1 - rows;
+    }
+    if len <= rows {
+        offset = 0;
+    }
+    app.grid_row_offset = offset;
+    app.hits.grid_offset = offset;
+
+    let mut lines: Vec<Line<'static>> = Vec::with_capacity(rows);
+    for row in 0..rows {
+        let index = offset + row;
+        if index >= len {
+            break;
+        }
+        app.grid_visible.push(index);
+        app.hits.grid.push(Rect {
+            x: inner.x,
+            y: inner.y + row as u16,
+            width: inner.width,
+            height: 1,
+        });
+        let item = &app.results[index];
+        let rating = item["url"]
+            .as_str()
+            .and_then(|url| app.grid_ratings.get_by(url).flatten());
+        let mut line = browse_line(item, rating);
+        if index == selected {
+            line = line.style(
+                Style::default()
+                    .bg(theme::ACCENT_TINT)
+                    .fg(theme::ACCENT)
+                    .add_modifier(Modifier::BOLD),
+            );
+        }
+        lines.push(line);
+    }
+    frame.render_widget(Paragraph::new(Text::from(lines)), inner);
+}
+
+/// Ширины колонок таблицы.
+struct ColWidths {
+    name: usize,
+    country: usize,
+    genres: usize,
+    year: usize,
+    rating: usize,
+}
+
+/// Считает ширины колонок под текущую ширину панели.
+fn table_widths(width: u16) -> ColWidths {
+    let separators = 8; // 4 разделителя "  "
+    let fixed = separators + 14 + 22 + 5 + 7;
+    let name = (width as usize).saturating_sub(fixed).max(8);
+    ColWidths {
+        name,
+        country: 14,
+        genres: 22,
+        year: 5,
+        rating: 7,
+    }
+}
+
+/// Обрезает строку до `width` символов (с многоточием).
+fn clip(text: &str, width: usize) -> String {
+    let mut clipped: String = text.chars().take(width).collect();
+    if text.chars().count() > width && width > 0 {
+        clipped.pop();
+        clipped.push('…');
+    }
+    clipped
+}
+
+fn table_header(widths: &ColWidths) -> Line<'static> {
+    Line::from(Span::styled(
+        format!(
+            "{:<nw$}  {:<cw$}  {:<gw$}  {:>yw$}  {:>rw$}",
+            "Название",
+            "Страна",
+            "Жанр",
+            "Год",
+            "Рейтинг",
+            nw = widths.name,
+            cw = widths.country,
+            gw = widths.genres,
+            yw = widths.year,
+            rw = widths.rating,
+        ),
+        Style::default()
+            .fg(theme::MUTED)
+            .add_modifier(Modifier::BOLD),
+    ))
+}
+
+fn table_row(
+    item: &Value,
+    country: &str,
+    genres: &str,
+    rating: Option<f32>,
+    widths: &ColWidths,
+) -> Line<'static> {
+    let name = item["title"].as_str().unwrap_or("?");
+    let year = item["year"]
+        .as_u64()
+        .map(|value| value.to_string())
+        .unwrap_or_default();
+    let rating = rating
+        .map(|value| format!("{value:.1}"))
+        .unwrap_or_else(|| "—".to_string());
+    Line::from(Span::styled(
+        format!(
+            "{:<nw$}  {:<cw$}  {:<gw$}  {:>yw$}  {:>rw$}",
+            clip(name, widths.name),
+            clip(country, widths.country),
+            clip(genres, widths.genres),
+            year,
+            rating,
+            nw = widths.name,
+            cw = widths.country,
+            gw = widths.genres,
+            yw = widths.year,
+            rw = widths.rating,
+        ),
+        Style::default().fg(theme::TEXT),
+    ))
+}
+
+/// Таблица каталога: название, страна, жанр, год, рейтинг.
+fn draw_browse_table(frame: &mut Frame<'_>, area: Rect, app: &mut App) {
+    let block = theme::panel(browse_panel_title(app));
+    let inner = block.inner(area);
+    frame.render_widget(block, area);
+
+    app.hits.grid.clear();
+    app.hits.grid_offset = 0;
+    app.grid_visible.clear();
+    app.grid_cols = 1;
+
+    if app.results.is_empty() {
+        app.grid_rows = 1;
+        let text = if app.loading {
+            "загрузка раздела…"
+        } else {
+            "в разделе пока ничего нет"
+        };
+        frame.render_widget(
+            Paragraph::new(Line::from(Span::styled(
+                text,
+                Style::default().fg(theme::MUTED),
+            )))
+            .alignment(Alignment::Center),
+            inner,
+        );
+        return;
+    }
+
+    let len = app.results.len();
+    let rows = (inner.height.saturating_sub(1) as usize).max(1);
+    app.grid_rows = rows;
+    let selected = app.selected.min(len - 1);
+    let mut offset = app.grid_row_offset.min(len.saturating_sub(1));
+    if selected < offset {
+        offset = selected;
+    } else if selected >= offset + rows {
+        offset = selected + 1 - rows;
+    }
+    if len <= rows {
+        offset = 0;
+    }
+    app.grid_row_offset = offset;
+    app.hits.grid_offset = offset;
+
+    let widths = table_widths(inner.width);
+    let mut lines: Vec<Line<'static>> = Vec::with_capacity(rows + 1);
+    lines.push(table_header(&widths));
+    for row in 0..rows {
+        let index = offset + row;
+        if index >= len {
+            break;
+        }
+        app.grid_visible.push(index);
+        app.hits.grid.push(Rect {
+            x: inner.x,
+            y: inner.y + 1 + row as u16,
+            width: inner.width,
+            height: 1,
+        });
+        let item = &app.results[index];
+        let url = item["url"].as_str();
+        let rating = url
+            .and_then(|url| app.grid_ratings.get_by(url).flatten())
+            .or_else(|| item["rating"].as_f64().map(|value| value as f32));
+        let meta = url.and_then(|url| app.grid_meta.get_by(url));
+        let country = meta
+            .as_ref()
+            .and_then(|meta| meta.country.clone())
+            .unwrap_or_default();
+        let genres = meta
+            .as_ref()
+            .map(|meta| meta.genres.join(", "))
+            .unwrap_or_default();
+        let mut line = table_row(item, &country, &genres, rating, &widths);
+        if index == selected {
+            line = line.style(
+                Style::default()
+                    .bg(theme::ACCENT_TINT)
+                    .fg(theme::ACCENT)
+                    .add_modifier(Modifier::BOLD),
+            );
+        }
+        lines.push(line);
+    }
+    frame.render_widget(Paragraph::new(Text::from(lines)), inner);
 }
 
 /// Ячейка сетки: постер, название и год/рейтинг.
@@ -1898,8 +2193,9 @@ fn draw_footer(frame: &mut Frame<'_>, area: Rect, app: &App, mode: LayoutMode) {
         ))
     } else if app.screen == Screen::Browse {
         key_hints(&[
-            ("↑↓←→", "Сетка"),
+            ("↑↓←→", "Навигация"),
             ("Enter", "Открыть"),
+            ("v", "Вид"),
             ("n", "Ещё"),
             ("/", "Поиск"),
             ("g", "Очередь"),
