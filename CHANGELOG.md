@@ -3,6 +3,25 @@
 Формат основан на [Keep a Changelog](https://keepachangelog.com/ru/1.1.0/).
 Версионирование — [SemVer](https://semver.org/lang/ru/).
 
+## [0.56.1] - 2026-12-12
+
+### Added
+
+- **`cargo-deny` в CI** (P0-аудит): `deny.toml` с узким списком лицензий,
+  запретом wildcard-зависимостей и неизвестных источников, проверкой
+  advisories. Локально: `cargo deny check`.
+
+### Docs
+
+- **Поведение при Challenge** (P0-аудит): явно зафиксировано в
+  [`security.md`](docs/engineering/security.md) и README — проверки
+  Cloudflare/DDoS-Guard/Anubis **не обходим**, хост ставится на паузу,
+  пользователь видит понятное сообщение и может сменить зеркало.
+
+### Notes
+
+- Тесты — **489**.
+
 ## [0.56.0] - 2026-12-12
 
 ### Added
