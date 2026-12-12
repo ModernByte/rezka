@@ -18,7 +18,7 @@ use rezka_core::{BrowseSection, Priority};
 /// v9: команда `remove` — удаление задач (опционально с файлами).
 /// v10: команда `browse` — разделы каталога (популярное/фильмы/…).
 /// v11: команда `rating` — лёгкий рейтинг тайтла для сетки.
-pub const PROTOCOL_VERSION: u32 = 11;
+pub const PROTOCOL_VERSION: u32 = 12;
 
 /// Входящий запрос от клиента.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -199,6 +199,9 @@ pub struct AddParams {
     /// Скачивать ли субтитры.
     #[serde(default)]
     pub subtitles: bool,
+    /// Языки субтитров (`ru`, `en`); пусто — все доступные.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub subtitle_langs: Vec<String>,
 }
 
 /// Параметры команды `get` (детали задачи).
@@ -406,6 +409,7 @@ mod tests {
         assert_eq!(params.url, "u");
         assert_eq!(params.priority, Priority::Normal);
         assert!(!params.subtitles);
+        assert!(params.subtitle_langs.is_empty());
         assert!(params.voice.is_none());
         assert!(params.from.is_none());
         assert!(params.to.is_none());
@@ -421,6 +425,7 @@ mod tests {
             to: Some("end".into()),
             priority: Priority::High,
             subtitles: true,
+            subtitle_langs: vec!["ru".into()],
         };
         let json = serde_json::to_string(&params).unwrap();
         assert!(json.contains(r#""from":"S01E01""#));

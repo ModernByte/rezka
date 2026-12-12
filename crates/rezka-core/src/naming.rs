@@ -67,6 +67,8 @@ pub struct NamingContext {
     pub episode_title: Option<String>,
     /// Озвучка.
     pub voice: String,
+    /// Язык субтитров.
+    pub lang: String,
     /// Качество.
     pub quality: String,
     /// Расширение без точки.
@@ -90,8 +92,24 @@ impl NamingContext {
             episode: episode.map(|episode| episode.episode),
             episode_title: episode.and_then(|episode| find_episode_title(job, episode)),
             voice: voice.to_string(),
+            lang: String::new(),
             quality: quality.label(),
             ext: extension_for(url),
+        }
+    }
+
+    /// Контекст для файла субтитров.
+    pub fn for_subtitle(
+        job: &DownloadJob,
+        episode: Option<EpisodeRef>,
+        voice: &str,
+        quality: &Quality,
+        url: &str,
+        lang: &str,
+    ) -> Self {
+        Self {
+            lang: lang.to_string(),
+            ..Self::for_file(job, episode, voice, quality, url)
         }
     }
 
@@ -105,6 +123,7 @@ impl NamingContext {
             episode: None,
             episode_title: None,
             voice: voice.to_string(),
+            lang: String::new(),
             quality: quality.label(),
             ext: String::new(),
         }
@@ -146,17 +165,50 @@ pub fn plan_path(
     quality: &Quality,
     url: &str,
 ) -> Result<PlannedPath, NamingError> {
-    let root = download_root(config)?;
-    let dir = folder_path(job, config, voice, quality)?;
-    let dir = dir.unwrap_or_else(|| root.clone());
-
     let context = NamingContext::for_file(job, episode, voice, quality, url);
     let template = if job.title.kind == TitleKind::Series {
         &config.series_template
     } else {
         &config.movie_template
     };
-    let rendered = render(template, &context)?;
+    plan_in(job, config, template, &context, voice, quality)
+}
+
+/// Строит безопасный путь для файла субтитров (FR-044).
+///
+/// Использует `naming.subtitle_template` для сериалов и
+/// `naming.movie_subtitle_template` для фильмов; в шаблоне доступен
+/// `{{lang}}` — код или название языка дорожки.
+pub fn plan_subtitle_path(
+    job: &DownloadJob,
+    config: &NamingConfig,
+    episode: Option<EpisodeRef>,
+    voice: &str,
+    quality: &Quality,
+    url: &str,
+    lang: &str,
+) -> Result<PlannedPath, NamingError> {
+    let context = NamingContext::for_subtitle(job, episode, voice, quality, url, lang);
+    let template = if job.title.kind == TitleKind::Series {
+        &config.subtitle_template
+    } else {
+        &config.movie_subtitle_template
+    };
+    plan_in(job, config, template, &context, voice, quality)
+}
+
+fn plan_in(
+    job: &DownloadJob,
+    config: &NamingConfig,
+    template: &str,
+    context: &NamingContext,
+    voice: &str,
+    quality: &Quality,
+) -> Result<PlannedPath, NamingError> {
+    let root = download_root(config)?;
+    let dir = folder_path(job, config, voice, quality)?.unwrap_or_else(|| root.clone());
+
+    let rendered = render(template, context)?;
     let rendered = if config.replace_spaces {
         rendered.replace(' ', "_")
     } else {
@@ -234,6 +286,7 @@ fn render_token(token: &str, context: &NamingContext) -> Result<String, NamingEr
         "episode" => context.episode.map(|episode| episode.to_string()),
         "episode_title" => context.episode_title.clone(),
         "voice" => Some(context.voice.clone()),
+        "lang" => Some(context.lang.clone()),
         "quality" => Some(context.quality.clone()),
         "ext" => Some(context.ext.clone()),
         other => return Err(NamingError::UnknownVariable(other.to_string())),
@@ -529,6 +582,51 @@ mod tests {
         assert_eq!(
             planned.path,
             dir.path().join("Rezka").join("Матрица_(1999).mp4")
+        );
+    }
+
+    #[test]
+    fn movie_subtitle_path_uses_lang() {
+        let dir = tempfile::tempdir().unwrap();
+        let job = job(TitleKind::Movie);
+        let planned = plan_subtitle_path(
+            &job,
+            &config(dir.path().to_path_buf()),
+            None,
+            "Дубляж",
+            &Quality::Q1080,
+            "https://cdn/subs/ru.vtt",
+            "ru",
+        )
+        .unwrap();
+        assert_eq!(planned.filename, "Матрица_(1999).ru.vtt");
+        assert_eq!(
+            planned.path,
+            dir.path().join("Rezka").join("Матрица_(1999).ru.vtt")
+        );
+    }
+
+    #[test]
+    fn series_subtitle_path_uses_lang_and_episode() {
+        let dir = tempfile::tempdir().unwrap();
+        let job = job(TitleKind::Series);
+        let planned = plan_subtitle_path(
+            &job,
+            &config(dir.path().to_path_buf()),
+            Some(EpisodeRef::new(1, 2)),
+            "LostFilm",
+            &Quality::Q720,
+            "https://cdn/subs/en.vtt",
+            "en",
+        )
+        .unwrap();
+        assert_eq!(planned.filename, "Матрица_S01E02.en.vtt");
+        assert_eq!(
+            planned.path,
+            dir.path()
+                .join("Rezka")
+                .join("Матрица")
+                .join("Матрица_S01E02.en.vtt")
         );
     }
 

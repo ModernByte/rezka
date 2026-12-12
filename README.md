@@ -29,15 +29,20 @@
 - **Восстановление** — после падения или перезапуска задачи не теряются,
   загрузка продолжается с места обрыва (resume по `Range`).
 - **Скачивание** — прогрессивный MP4 (по умолчанию) или HLS; имена файлов по
-  шаблонам, папка тайтла (сериал — по умолчанию, фильм — опционально).
+  шаблонам, папка тайтла (сериал — по умолчанию, фильм — опционально);
+  видео и субтитры отдельными артефактами.
+- **Субтитры** — `--subtitles` и `--subtitle-lang ru,en`; политики «нет
+  субтитров» и «ошибка субтитров» настраиваются.
+- **Умные defaults** — предпочитаемое качество и упорядоченный список озвучек
+  (`[download].preferred_quality`, `[resolver].preferred_voices`).
 - **Настройки** — обычный `config.toml`, чтение и изменение через CLI.
 - **Диагностика** — `rezka doctor` показывает версию, пути и состояние демона.
 
 ## Что появится дальше
 
-- субтитры и политики для них;
 - подпись DEB/RPM/xbps/AppImage;
-- property-based и e2e-тесты, `cargo-deny`, coverage;
+- last-used озвучка/качество и остальные улучшения Phase 4;
+- property-based и e2e-тесты, coverage;
 - метрики/статистика загрузок.
 
 Порядок работ — в [roadmap](docs/plans/roadmap.md).
@@ -208,7 +213,8 @@ AppImage и curl-установщик. Полный список каналов,
 ```
 
 Для сериала можно указать диапазон серий: `--from S01E01 --to end` (или
-`--to S02E05`). `--voice` принимает id или название озвучки, `--json` —
+`--to S02E05`), субтитры — `--subtitles` (все дорожки) или
+`--subtitle-lang ru,en`. `--voice` принимает id или название озвучки, `--json` —
 машиночитаемый вывод.
 
 Запуск `rezka` без команды открывает TUI: `/` — поиск, `Enter` — карточка,
@@ -227,6 +233,10 @@ max_concurrent_downloads = 4   # сколько файлов качать одн
 max_attempts = 5               # попыток на файл
 retry_delay_secs = 5           # пауза перед повтором
 protocol = "auto"              # auto | mp4 | hls
+preferred_quality = "1080p"    # авто-выбор не выше; пусто — без потолка
+
+[resolver]
+preferred_voices = ["Дубляж"]  # порядок предпочтений; [] — озвучка сайта
 
 [naming]
 per_series_folder = true
@@ -234,6 +244,8 @@ series_folder_template = "{{title}}"  # папка сериала
 movie_folder_template = ""            # пусто — фильм в корне загрузок
 movie_template = "{{title}} ({{year}}).{{ext}}"
 series_template = "{{title}}_S{{season:02}}E{{episode:02}}.{{ext}}"
+subtitle_template = "{{title}}_S{{season:02}}E{{episode:02}}.{{lang}}.{{ext}}"
+movie_subtitle_template = "{{title}} ({{year}}).{{lang}}.{{ext}}"
 ```
 
 Читать и менять значения можно через CLI:

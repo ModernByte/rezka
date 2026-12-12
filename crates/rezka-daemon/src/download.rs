@@ -14,13 +14,16 @@ use std::time::{Duration, Instant};
 
 use futures_util::StreamExt;
 use rezka_core::{
-    ArtifactId, ArtifactKind, ArtifactStatus, Config, DomainEvent, DownloadJob, EpisodeFailAction,
-    EpisodeRange, EpisodeRef, ErrorCategory, FailurePolicy, FileArtifact, JobError, JobId,
-    JobStatus, MissingQualityAction, NamingConfig, NamingError, Quality, RangeEnd, Store,
-    StoreError, StreamProtocol, TitleKind, download_root, plan_path,
+    ArtifactId, ArtifactKind, ArtifactStatus, Config, DomainEvent, DownloadJob, DownloadOrder,
+    EpisodeFailAction, EpisodeRange, EpisodeRef, ErrorCategory, FailurePolicy, FileArtifact,
+    JobError, JobId, JobStatus, MissingQualityAction, MissingSubsAction, NamingConfig, NamingError,
+    Quality, RangeEnd, Store, StoreError, StreamProtocol, SubFailAction, TitleKind, download_root,
+    plan_path, plan_subtitle_path,
 };
 use rezka_downloader::{DownloadOutcome, DownloadRequest, Downloader, ProgressSink};
-use rezka_resolver::{ResolveError, ResolveOpts, ResolvedFile, ResolvedTitle, Resolver, Selection};
+use rezka_resolver::{
+    ResolveError, ResolveOpts, ResolvedFile, ResolvedTitle, Resolver, Selection, SubtitleSelection,
+};
 use tokio::sync::{Notify, watch};
 use tokio::task::JoinSet;
 
@@ -41,6 +44,8 @@ pub struct RunnerConfig {
     pub poll_interval: Duration,
     /// Какой протокол потока предпочитать (ADR-0022).
     pub protocol: StreamProtocol,
+    /// Что качать первым внутри задачи: видео или субтитры (FR-021).
+    pub download_order: DownloadOrder,
 }
 
 impl RunnerConfig {
@@ -55,19 +60,38 @@ impl RunnerConfig {
             progress_interval: Duration::from_secs(1),
             poll_interval: Duration::from_secs(1),
             protocol: config.download.protocol,
+            download_order: config.download.priority,
         })
     }
 }
 
 /// Решение по одной серии при resolve.
 enum EpisodePlan {
-    /// Файл готов к скачиванию.
+    /// Файлы серии готовы к скачиванию (видео + субтитры).
     File {
-        file: ResolvedFile,
+        video: Box<ResolvedFile>,
+        subtitles: Vec<ResolvedFile>,
         downgraded: Option<(Quality, Quality)>,
     },
     /// Серия пропущена по политике сбоев.
     Skipped { reason: String },
+}
+
+/// Разделяет результат resolve на видео и дорожки субтитров.
+fn split_files(files: Vec<ResolvedFile>) -> (Option<ResolvedFile>, Vec<ResolvedFile>) {
+    let mut video = None;
+    let mut subtitles = Vec::new();
+    for file in files {
+        match file.kind {
+            ArtifactKind::Video => {
+                if video.is_none() {
+                    video = Some(file);
+                }
+            }
+            ArtifactKind::Subtitle => subtitles.push(file),
+        }
+    }
+    (video, subtitles)
 }
 
 /// Канал управления активными задачами.
@@ -347,14 +371,24 @@ impl JobExecutor {
     /// Серии разрешаются по одной, чтобы `FailurePolicy` могла понизить
     /// качество или пропустить конкретную серию, не срывая всю задачу.
     async fn resolve_into(&self, job: &Arc<Mutex<DownloadJob>>) -> Result<(), JobError> {
-        let (url, voice_id, quality, range, policy) = {
+        let (url, voice_id, quality, range, policy, subtitles) = {
             let job = lock_job(job)?;
+            let subtitles = if job.download_subtitles {
+                if job.subtitle_langs.is_empty() {
+                    SubtitleSelection::All
+                } else {
+                    SubtitleSelection::Languages(job.subtitle_langs.clone())
+                }
+            } else {
+                SubtitleSelection::None
+            };
             (
                 job.title.url.clone(),
                 job.selected_voice.clone(),
                 job.selected_quality.clone(),
                 job.episode_range,
                 job.failure_policy,
+                subtitles,
             )
         };
 
@@ -395,13 +429,16 @@ impl JobExecutor {
                         Some(episode),
                         &policy,
                         &opts,
+                        &subtitles,
                     )
                     .await?;
                 plans.push((Some(episode), plan));
             }
         } else {
             let plan = self
-                .resolve_episode(&resolved, &voice_id, &quality, None, &policy, &opts)
+                .resolve_episode(
+                    &resolved, &voice_id, &quality, None, &policy, &opts, &subtitles,
+                )
                 .await?;
             plans.push((None, plan));
         }
@@ -423,8 +460,12 @@ impl JobExecutor {
                         });
                     }
                 }
-                EpisodePlan::File { file, downgraded } => {
-                    let artifact = self.build_artifact(&snapshot, &voice_name, file)?;
+                EpisodePlan::File {
+                    video,
+                    subtitles,
+                    downgraded,
+                } => {
+                    let artifact = self.build_artifact(&snapshot, &voice_name, *video)?;
                     if let Some((from, to)) = downgraded {
                         events.push(DomainEvent::QualityDowngraded {
                             job_id: snapshot.id.clone(),
@@ -434,6 +475,9 @@ impl JobExecutor {
                         });
                     }
                     artifacts.push(artifact);
+                    for subtitle in subtitles {
+                        artifacts.push(self.build_artifact(&snapshot, &voice_name, subtitle)?);
+                    }
                 }
             }
         }
@@ -456,26 +500,57 @@ impl JobExecutor {
         voice: &str,
         file: ResolvedFile,
     ) -> Result<FileArtifact, JobError> {
-        let planned = plan_path(
-            job,
-            &self.config.naming,
-            file.episode,
-            voice,
-            &file.quality,
-            &file.url,
-        )
-        .map_err(map_naming)?;
+        let quality = file
+            .quality
+            .clone()
+            .unwrap_or_else(|| job.selected_quality.clone());
+        let (planned, language) = if file.kind == ArtifactKind::Subtitle {
+            let subtitle = file
+                .subtitle
+                .as_ref()
+                .ok_or_else(|| internal_error("у артефакта субтитров нет языка"))?;
+            let lang = if subtitle.code.is_empty() {
+                subtitle.lang.clone()
+            } else {
+                subtitle.code.clone()
+            };
+            let planned = plan_subtitle_path(
+                job,
+                &self.config.naming,
+                file.episode,
+                voice,
+                &quality,
+                &file.url,
+                &lang,
+            )
+            .map_err(map_naming)?;
+            (planned, Some(lang))
+        } else {
+            let planned = plan_path(
+                job,
+                &self.config.naming,
+                file.episode,
+                voice,
+                &quality,
+                &file.url,
+            )
+            .map_err(map_naming)?;
+            (planned, None)
+        };
         let mut artifact = FileArtifact::new(
             ArtifactId::new(uuid::Uuid::new_v4().to_string()),
             job.id.clone(),
-            ArtifactKind::Video,
+            file.kind,
         );
         artifact.season = file.episode.map(|episode| episode.season);
         artifact.episode = file.episode.map(|episode| episode.episode);
         artifact.filename = planned.filename;
         artifact.target_path = planned.path;
         artifact.source_url = Some(file.url);
-        artifact.declared_quality = Some(file.quality);
+        artifact.language = language;
+        if file.kind == ArtifactKind::Video {
+            artifact.declared_quality = Some(quality);
+        }
         artifact.size_bytes = file.size_bytes;
         artifact
             .transition(ArtifactStatus::ResolvingUrl)
@@ -495,6 +570,7 @@ impl JobExecutor {
     }
 
     /// Разрешает одну серию (или фильм) с учётом `on_missing_quality`.
+    #[allow(clippy::too_many_arguments)]
     async fn resolve_episode(
         &self,
         title: &ResolvedTitle,
@@ -503,6 +579,7 @@ impl JobExecutor {
         episode: Option<EpisodeRef>,
         policy: &FailurePolicy,
         opts: &ResolveOpts,
+        subtitles: &SubtitleSelection,
     ) -> Result<EpisodePlan, JobError> {
         let range = match episode {
             Some(episode) => Some(
@@ -514,50 +591,54 @@ impl JobExecutor {
         let selection = Selection {
             voice_id: Some(voice_id.clone()),
             quality: Some(quality.clone()),
+            max_quality: None,
             range,
+            subtitles: subtitles.clone(),
         };
         match self.resolver.resolve_files(title, &selection, opts).await {
-            Ok(files) => {
-                let file = files
-                    .into_iter()
-                    .next()
-                    .ok_or_else(|| no_match_error("resolver не вернул файл"))?;
-                Ok(EpisodePlan::File {
-                    file,
-                    downgraded: None,
-                })
-            }
+            Ok(files) => self.episode_from_files(files, episode, policy, subtitles),
             Err(ResolveError::NoMatch(message)) => match policy.on_missing_quality {
                 MissingQualityAction::Downgrade => {
                     let selection = Selection {
                         voice_id: Some(voice_id.clone()),
                         quality: None,
+                        max_quality: None,
                         range,
+                        subtitles: subtitles.clone(),
                     };
                     let files = self
                         .resolver
                         .resolve_files(title, &selection, opts)
                         .await
                         .map_err(map_resolve)?;
-                    let file = files
-                        .into_iter()
-                        .next()
-                        .ok_or_else(|| no_match_error("нет доступного качества"))?;
-                    if file.quality.rank() > quality.rank() {
+                    let (video, subtitles_found) = split_files(files);
+                    let video = video.ok_or_else(|| no_match_error("нет доступного качества"))?;
+                    let available = video
+                        .quality
+                        .as_ref()
+                        .ok_or_else(|| no_match_error("resolver не вернул качество видео"))?;
+                    if available.rank() > quality.rank() {
                         return Err(job_error(
                             "quality_missing",
                             format!(
                                 "нет качества не выше {} (доступно {})",
                                 quality.label(),
-                                file.quality.label()
+                                available.label()
                             ),
                             ErrorCategory::Permanent,
                             false,
                         ));
                     }
-                    let downgraded = (file.quality.rank() < quality.rank())
-                        .then(|| (quality.clone(), file.quality.clone()));
-                    Ok(EpisodePlan::File { file, downgraded })
+                    let downgraded = (available.rank() < quality.rank())
+                        .then(|| (quality.clone(), available.clone()));
+                    self.episode_with_subtitles(
+                        video,
+                        subtitles_found,
+                        episode,
+                        policy,
+                        subtitles,
+                        downgraded,
+                    )
                 }
                 MissingQualityAction::SkipEpisode => {
                     if episode.is_none() {
@@ -581,29 +662,87 @@ impl JobExecutor {
         }
     }
 
+    fn episode_from_files(
+        &self,
+        files: Vec<ResolvedFile>,
+        episode: Option<EpisodeRef>,
+        policy: &FailurePolicy,
+        wanted: &SubtitleSelection,
+    ) -> Result<EpisodePlan, JobError> {
+        let (video, subtitles) = split_files(files);
+        let video = video.ok_or_else(|| no_match_error("resolver не вернул файл"))?;
+        self.episode_with_subtitles(video, subtitles, episode, policy, wanted, None)
+    }
+
+    /// Применяет `on_missing_subtitles` и собирает план серии.
+    fn episode_with_subtitles(
+        &self,
+        video: ResolvedFile,
+        subtitles: Vec<ResolvedFile>,
+        episode: Option<EpisodeRef>,
+        policy: &FailurePolicy,
+        wanted: &SubtitleSelection,
+        downgraded: Option<(Quality, Quality)>,
+    ) -> Result<EpisodePlan, JobError> {
+        let missing = *wanted != SubtitleSelection::None && subtitles.is_empty();
+        if missing
+            && policy.on_missing_subtitles == MissingSubsAction::SkipEpisode
+            && episode.is_some()
+        {
+            return Ok(EpisodePlan::Skipped {
+                reason: "нет выбранных субтитров".to_string(),
+            });
+        }
+        Ok(EpisodePlan::File {
+            video: Box::new(video),
+            subtitles,
+            downgraded,
+        })
+    }
+
     async fn download_all(&self, job: &Arc<Mutex<DownloadJob>>) -> Result<(), JobError> {
-        let total = lock_job(job)?.artifacts.len();
-        let (kind, policy) = {
+        let (kinds, kind, policy) = {
             let job = lock_job(job)?;
-            (job.title.kind, job.failure_policy)
+            (
+                job.artifacts
+                    .iter()
+                    .map(|artifact| artifact.kind)
+                    .collect::<Vec<_>>(),
+                job.title.kind,
+                job.failure_policy,
+            )
         };
         let limit = self.config.max_concurrent_artifacts.max(1);
-        let mut stream = futures_util::stream::iter(0..total)
-            .map(|index| async move { self.download_one(job, index, kind, policy).await })
-            .buffer_unordered(limit);
-
-        let mut first_error = None;
-        while let Some(result) = stream.next().await {
-            if let Err(error) = result
-                && first_error.is_none()
-            {
-                first_error = Some(error);
+        let mut videos = Vec::new();
+        let mut subtitles = Vec::new();
+        for (index, artifact_kind) in kinds.into_iter().enumerate() {
+            match artifact_kind {
+                ArtifactKind::Video => videos.push(index),
+                ArtifactKind::Subtitle => subtitles.push(index),
             }
         }
-        match first_error {
-            Some(error) => Err(error),
-            None => Ok(()),
+        let groups = match self.config.download_order {
+            DownloadOrder::Video => [videos, subtitles],
+            DownloadOrder::Subtitles => [subtitles, videos],
+        };
+
+        for group in groups {
+            let mut stream = futures_util::stream::iter(group)
+                .map(|index| async move { self.download_one(job, index, kind, policy).await })
+                .buffer_unordered(limit);
+            let mut first_error = None;
+            while let Some(result) = stream.next().await {
+                if let Err(error) = result
+                    && first_error.is_none()
+                {
+                    first_error = Some(error);
+                }
+            }
+            if let Some(error) = first_error {
+                return Err(error);
+            }
         }
+        Ok(())
     }
 
     /// Скачивает один артефакт с учётом его текущего статуса и политики сбоев.
@@ -617,15 +756,25 @@ impl JobExecutor {
         if self.controlled(job)? {
             return Ok(());
         }
-        let status = lock_job(job)?
-            .artifacts
-            .get(index)
-            .map(|artifact| artifact.status)
-            .ok_or_else(|| internal_error("артефакт исчез из задачи"))?;
+        let (status, artifact_kind) = {
+            let job = lock_job(job)?;
+            let artifact = job
+                .artifacts
+                .get(index)
+                .ok_or_else(|| internal_error("артефакт исчез из задачи"))?;
+            (artifact.status, artifact.kind)
+        };
         match status {
             ArtifactStatus::Completed | ArtifactStatus::Skipped => return Ok(()),
             ArtifactStatus::Failed => {
-                if kind == TitleKind::Series
+                if artifact_kind == ArtifactKind::Subtitle
+                    && policy.on_subtitle_fail == SubFailAction::SkipSubs
+                {
+                    self.skip_artifact(job, index, None)?;
+                    return Ok(());
+                }
+                if artifact_kind == ArtifactKind::Video
+                    && kind == TitleKind::Series
                     && policy.on_episode_fail == EpisodeFailAction::SkipEpisode
                 {
                     self.skip_artifact(job, index, None)?;
@@ -651,6 +800,26 @@ impl JobExecutor {
             Err(error) if error.category == ErrorCategory::Disk => {
                 self.fail_artifact(job, index, error.clone())?;
                 Err(error)
+            }
+            Err(error) if artifact_kind == ArtifactKind::Subtitle => {
+                match policy.on_subtitle_fail {
+                    SubFailAction::SkipSubs => {
+                        self.skip_artifact(job, index, Some(error))?;
+                        Ok(())
+                    }
+                    SubFailAction::Retry => match self.download_with_backoff(job, index).await {
+                        Ok(Some(outcome)) => self.complete_artifact(job, index, outcome),
+                        Ok(None) => Ok(()),
+                        Err(second) => {
+                            self.fail_artifact(job, index, second.clone())?;
+                            Err(second)
+                        }
+                    },
+                    SubFailAction::FailJob => {
+                        self.fail_artifact(job, index, error.clone())?;
+                        Err(error)
+                    }
+                }
             }
             Err(error) => match policy.on_episode_fail {
                 EpisodeFailAction::SkipEpisode if kind == TitleKind::Series => {
@@ -760,9 +929,20 @@ impl JobExecutor {
             .await
             .map_err(map_resolve)?;
         let plan = self
-            .resolve_episode(&resolved, &voice_id, &quality, episode, &policy, &opts)
+            .resolve_episode(
+                &resolved,
+                &voice_id,
+                &quality,
+                episode,
+                &policy,
+                &opts,
+                &SubtitleSelection::None,
+            )
             .await?;
-        let EpisodePlan::File { file, downgraded } = plan else {
+        let EpisodePlan::File {
+            video, downgraded, ..
+        } = plan
+        else {
             return Err(job_error(
                 "quality_missing",
                 "серия больше недоступна в выбранном качестве",
@@ -777,10 +957,10 @@ impl JobExecutor {
                 .artifacts
                 .get_mut(index)
                 .ok_or_else(|| internal_error("артефакт исчез из задачи"))?;
-            artifact.source_url = Some(file.url);
-            artifact.declared_quality = Some(file.quality.clone());
-            if file.size_bytes.is_some() {
-                artifact.size_bytes = file.size_bytes;
+            artifact.source_url = Some(video.url);
+            artifact.declared_quality = video.quality.clone();
+            if video.size_bytes.is_some() {
+                artifact.size_bytes = video.size_bytes;
             }
             let event = downgraded.map(|(from, to)| DomainEvent::QualityDowngraded {
                 job_id,
@@ -820,16 +1000,28 @@ impl JobExecutor {
             // иначе после завершения задачи на диске остаются «битые» файлы.
             remove_partial_files(&artifact.target_path);
             let mut events = Vec::new();
-            if let (Some(season), Some(episode)) = (artifact.season, artifact.episode) {
-                events.push(DomainEvent::EpisodeSkipped {
-                    job_id,
-                    season,
-                    episode,
-                    reason: error
-                        .as_ref()
-                        .map(|error| error.message.clone())
-                        .unwrap_or_else(|| "файл был пропущен ранее".to_string()),
-                });
+            let reason = error
+                .as_ref()
+                .map(|error| error.message.clone())
+                .unwrap_or_else(|| "файл был пропущен ранее".to_string());
+            match artifact.kind {
+                ArtifactKind::Video => {
+                    if let (Some(season), Some(episode)) = (artifact.season, artifact.episode) {
+                        events.push(DomainEvent::EpisodeSkipped {
+                            job_id,
+                            season,
+                            episode,
+                            reason,
+                        });
+                    }
+                }
+                ArtifactKind::Subtitle => {
+                    events.push(DomainEvent::SubtitleSkipped {
+                        job_id,
+                        artifact_id: artifact.id.clone(),
+                        reason,
+                    });
+                }
             }
             recompute_progress(&mut job);
             (job.clone(), events)
@@ -1524,9 +1716,12 @@ mod tests {
     use async_trait::async_trait;
     use rezka_core::{
         DomainEvent, Episode, EpisodeFailAction, EpisodeRange, EpisodeRef, FailurePolicy,
-        JobProgress, MissingQualityAction, Quality, RangeEnd, Season, Source, TitleKind,
+        JobProgress, MissingQualityAction, MissingSubsAction, Quality, RangeEnd, Season, Source,
+        SubFailAction, TitleKind,
     };
-    use rezka_resolver::{ResolvedFile, ResolvedTitle, ResolvedVoice};
+    use rezka_resolver::{
+        ResolvedFile, ResolvedSubtitle, ResolvedTitle, ResolvedVoice, SubtitleSelection,
+    };
     use std::sync::atomic::{AtomicUsize, Ordering};
     use tempfile::TempDir;
 
@@ -1567,19 +1762,23 @@ mod tests {
                         "https://cdn.example/s{:02}e{:02}.mp4",
                         episode.season, episode.episode
                     ),
-                    quality: quality.clone(),
+                    quality: Some(quality.clone()),
                     voice_id: voice.clone(),
                     episode: Some(episode),
                     size_bytes: None,
+                    kind: ArtifactKind::Video,
+                    subtitle: None,
                 })
                 .collect());
         }
         Ok(vec![ResolvedFile {
             url: "https://cdn.example/movie.mp4".into(),
-            quality,
+            quality: Some(quality),
             voice_id: voice,
             episode: None,
             size_bytes: None,
+            kind: ArtifactKind::Video,
+            subtitle: None,
         }])
     }
 
@@ -1784,6 +1983,7 @@ mod tests {
             progress_interval: Duration::from_millis(50),
             poll_interval: Duration::from_millis(20),
             protocol: StreamProtocol::Auto,
+            download_order: DownloadOrder::Video,
         }
     }
 
@@ -1856,13 +2056,15 @@ mod tests {
         ) -> Result<Vec<ResolvedFile>, ResolveError> {
             Ok(vec![ResolvedFile {
                 url: "https://cdn.example/movie.mp4:hls:manifest.m3u8".into(),
-                quality: selection.quality.clone().unwrap_or(Quality::Q1080),
+                quality: Some(selection.quality.clone().unwrap_or(Quality::Q1080)),
                 voice_id: selection
                     .voice_id
                     .clone()
                     .unwrap_or_else(|| rezka_core::VoiceId::new("3")),
                 episode: None,
                 size_bytes: None,
+                kind: ArtifactKind::Video,
+                subtitle: None,
             }])
         }
     }
@@ -2320,13 +2522,15 @@ mod tests {
                     "https://cdn.example/s{:02}e{:02}.mp4",
                     episode.season, episode.episode
                 ),
-                quality,
+                quality: Some(quality),
                 voice_id: selection
                     .voice_id
                     .clone()
                     .unwrap_or_else(|| rezka_core::VoiceId::new("3")),
                 episode: Some(episode),
                 size_bytes: None,
+                kind: ArtifactKind::Video,
+                subtitle: None,
             }])
         }
     }
@@ -2390,10 +2594,12 @@ mod tests {
             let host = if call == 0 { "bad" } else { "good" };
             Ok(vec![ResolvedFile {
                 url: format!("https://cdn.example/{host}.mp4"),
-                quality: Quality::Q1080,
+                quality: Some(Quality::Q1080),
                 voice_id: rezka_core::VoiceId::new("3"),
                 episode: selection.range.map(|range| range.from),
                 size_bytes: None,
+                kind: ArtifactKind::Video,
+                subtitle: None,
             }])
         }
     }
@@ -2804,5 +3010,245 @@ mod tests {
         assert_eq!(stored.status, JobStatus::Completed);
         assert_eq!(stored.artifacts.len(), 2);
         assert_eq!(max.load(Ordering::SeqCst), 2);
+    }
+
+    struct SubtitleResolver {
+        langs: Vec<(&'static str, &'static str)>,
+    }
+
+    impl SubtitleResolver {
+        fn new(langs: Vec<(&'static str, &'static str)>) -> Self {
+            Self { langs }
+        }
+    }
+
+    #[async_trait]
+    impl Resolver for SubtitleResolver {
+        async fn resolve(
+            &self,
+            _url: &str,
+            _opts: &ResolveOpts,
+        ) -> Result<ResolvedTitle, ResolveError> {
+            Ok(movie_title())
+        }
+
+        async fn resolve_files(
+            &self,
+            _title: &ResolvedTitle,
+            selection: &Selection,
+            _opts: &ResolveOpts,
+        ) -> Result<Vec<ResolvedFile>, ResolveError> {
+            let quality = selection.quality.clone().unwrap_or(Quality::Q1080);
+            let mut files = vec![ResolvedFile {
+                url: "https://cdn.example/movie.mp4".into(),
+                quality: Some(quality.clone()),
+                voice_id: rezka_core::VoiceId::new("3"),
+                episode: None,
+                size_bytes: None,
+                kind: ArtifactKind::Video,
+                subtitle: None,
+            }];
+            if selection.subtitles != SubtitleSelection::None {
+                for (lang, code) in &self.langs {
+                    if selection.subtitles.wants(&ResolvedSubtitle {
+                        url: "https://cdn.example/x.vtt".into(),
+                        lang: (*lang).to_string(),
+                        code: (*code).to_string(),
+                        is_default: false,
+                    }) {
+                        files.push(ResolvedFile {
+                            url: format!("https://cdn.example/subs/{code}.vtt"),
+                            quality: None,
+                            voice_id: rezka_core::VoiceId::new("3"),
+                            episode: None,
+                            size_bytes: None,
+                            kind: ArtifactKind::Subtitle,
+                            subtitle: Some(ResolvedSubtitle {
+                                url: format!("https://cdn.example/subs/{code}.vtt"),
+                                lang: (*lang).to_string(),
+                                code: (*code).to_string(),
+                                is_default: false,
+                            }),
+                        });
+                    }
+                }
+            }
+            Ok(files)
+        }
+    }
+
+    #[tokio::test]
+    async fn resolves_subtitles_as_separate_artifacts() {
+        let dir = TempDir::new().unwrap();
+        let store = store();
+        let mut job = job(&movie_title());
+        job.download_subtitles = true;
+        let resolver = Arc::new(SubtitleResolver::new(vec![
+            ("Русский", "ru"),
+            ("English", "en"),
+        ]));
+        let executor = executor(
+            store.clone(),
+            resolver,
+            Arc::new(FakeDownloader::ok()),
+            &dir,
+        );
+
+        executor.execute(job.clone()).await.unwrap();
+
+        let stored = stored(&store, &job);
+        assert_eq!(stored.status, JobStatus::Completed);
+        assert_eq!(stored.artifacts.len(), 3);
+        let subtitles: Vec<_> = stored
+            .artifacts
+            .iter()
+            .filter(|artifact| artifact.kind == ArtifactKind::Subtitle)
+            .collect();
+        assert_eq!(subtitles.len(), 2);
+        assert_eq!(subtitles[0].language.as_deref(), Some("ru"));
+        assert_eq!(subtitles[0].filename, "Матрица_(1999).ru.vtt");
+        assert_eq!(subtitles[1].filename, "Матрица_(1999).en.vtt");
+        assert!(
+            subtitles
+                .iter()
+                .all(|artifact| artifact.status == ArtifactStatus::Completed)
+        );
+    }
+
+    #[tokio::test]
+    async fn subtitle_language_filter_limits_artifacts() {
+        let dir = TempDir::new().unwrap();
+        let store = store();
+        let mut job = job(&movie_title());
+        job.download_subtitles = true;
+        job.subtitle_langs = vec!["en".into()];
+        let resolver = Arc::new(SubtitleResolver::new(vec![
+            ("Русский", "ru"),
+            ("English", "en"),
+        ]));
+        let executor = executor(
+            store.clone(),
+            resolver,
+            Arc::new(FakeDownloader::ok()),
+            &dir,
+        );
+
+        executor.execute(job.clone()).await.unwrap();
+
+        let stored = stored(&store, &job);
+        let subtitles: Vec<_> = stored
+            .artifacts
+            .iter()
+            .filter(|artifact| artifact.kind == ArtifactKind::Subtitle)
+            .collect();
+        assert_eq!(subtitles.len(), 1);
+        assert_eq!(subtitles[0].language.as_deref(), Some("en"));
+    }
+
+    #[tokio::test]
+    async fn failed_subtitle_is_skipped_by_default_policy() {
+        let dir = TempDir::new().unwrap();
+        let store = store();
+        let mut job = job(&movie_title());
+        job.status = JobStatus::Ready;
+        let mut video = FileArtifact::new(
+            ArtifactId::new("video"),
+            job.id.clone(),
+            ArtifactKind::Video,
+        );
+        video.filename = "movie.mp4".into();
+        video.target_path = dir.path().join("movie.mp4");
+        video.transition(ArtifactStatus::ResolvingUrl).unwrap();
+        video.transition(ArtifactStatus::Queued).unwrap();
+        video.transition(ArtifactStatus::Downloading).unwrap();
+        video.transition(ArtifactStatus::Verifying).unwrap();
+        video.transition(ArtifactStatus::Completed).unwrap();
+        let mut subtitle = FileArtifact::new(
+            ArtifactId::new("sub"),
+            job.id.clone(),
+            ArtifactKind::Subtitle,
+        );
+        subtitle.filename = "movie.ru.vtt".into();
+        subtitle.target_path = dir.path().join("movie.ru.vtt");
+        subtitle.language = Some("ru".into());
+        subtitle.transition(ArtifactStatus::ResolvingUrl).unwrap();
+        subtitle.transition(ArtifactStatus::Queued).unwrap();
+        subtitle.transition(ArtifactStatus::Downloading).unwrap();
+        subtitle.transition(ArtifactStatus::Failed).unwrap();
+        job.artifacts = vec![video, subtitle];
+        let executor = executor(
+            store.clone(),
+            Arc::new(MovieResolver::new()),
+            Arc::new(FakeDownloader::failing()),
+            &dir,
+        );
+
+        executor.execute(job.clone()).await.unwrap();
+
+        let stored = stored(&store, &job);
+        assert_eq!(stored.status, JobStatus::Completed);
+        assert_eq!(stored.artifacts[1].status, ArtifactStatus::Skipped);
+        assert!(
+            stored_events(&store)
+                .iter()
+                .any(|event| matches!(event, DomainEvent::SubtitleSkipped { .. }))
+        );
+    }
+
+    #[tokio::test]
+    async fn subtitle_failure_can_fail_job() {
+        let dir = TempDir::new().unwrap();
+        let store = store();
+        let policy = FailurePolicy {
+            on_subtitle_fail: SubFailAction::FailJob,
+            ..FailurePolicy::default()
+        };
+        let mut job = job(&movie_title());
+        job.download_subtitles = true;
+        job.failure_policy = policy;
+        let resolver = Arc::new(SubtitleResolver::new(vec![("English", "en")]));
+        let executor = executor(
+            store.clone(),
+            resolver,
+            Arc::new(SelectiveDownloader {
+                fail_fragments: vec![".vtt"],
+            }),
+            &dir,
+        );
+
+        let error = executor.execute(job.clone()).await.unwrap_err();
+        assert_eq!(error.code, "download_transient");
+        assert_eq!(stored(&store, &job).status, JobStatus::Failed);
+    }
+
+    #[tokio::test]
+    async fn missing_subtitles_skip_episode_policy() {
+        let dir = TempDir::new().unwrap();
+        let store = store();
+        let policy = FailurePolicy {
+            on_missing_subtitles: MissingSubsAction::SkipEpisode,
+            ..FailurePolicy::default()
+        };
+        let mut job = policy_series_job(exact_range(), policy);
+        job.download_subtitles = true;
+        let executor = executor(
+            store.clone(),
+            Arc::new(QualityResolver::new(vec![(
+                EpisodeRef::new(1, 1),
+                vec![Quality::Q1080],
+            )])),
+            Arc::new(FakeDownloader::ok()),
+            &dir,
+        );
+
+        executor.execute(job.clone()).await.unwrap();
+
+        let stored = stored(&store, &job);
+        assert_eq!(stored.status, JobStatus::Completed);
+        assert!(stored.artifacts.is_empty());
+        assert!(stored_events(&store).iter().any(|event| matches!(
+            event,
+            DomainEvent::EpisodeSkipped { reason, .. } if reason.contains("субтитр")
+        )));
     }
 }

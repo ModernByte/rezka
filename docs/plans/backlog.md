@@ -56,15 +56,15 @@
 | FR-014 | Failover по зеркалам / Cloudflare | [004](../specs/004-resolver.md) | Todo |
 | FR-017 | Размер качества в форме добавления | [011](../specs/011-tui.md) | Todo |
 | FR-018 | Реальное качество (probe) | [004](../specs/004-resolver.md) | Done |
-| FR-021 | Приоритет видео / субтитры | [007](../specs/007-failure-policies.md) | Todo |
+| FR-021 | Приоритет видео / субтитры | [007](../specs/007-failure-policies.md) | Done |
 | FR-022 | Макс. одновременных загрузок | [005](../specs/005-download-engine.md) | Done |
 | FR-023 | Макс. одновременных серий на сериал | [005](../specs/005-download-engine.md) | Done |
 | FR-024 | Макс. попыток | [005](../specs/005-download-engine.md) | Done |
 | FR-025 | Задержка между попытками | [005](../specs/005-download-engine.md) | Done |
 | FR-026 | Таймаут до старта | [005](../specs/005-download-engine.md) | Done |
 | FR-030 | Нет качества → downgrade/skip/fail | [007](../specs/007-failure-policies.md) | Done |
-| FR-031 | Нет субтитров → ignore/skip | [007](../specs/007-failure-policies.md) | Todo |
-| FR-032 | Ошибка субтитров → skip/retry/fail | [007](../specs/007-failure-policies.md) | Todo |
+| FR-031 | Нет субтитров → ignore/skip | [007](../specs/007-failure-policies.md) | Done |
+| FR-032 | Ошибка субтитров → skip/retry/fail | [007](../specs/007-failure-policies.md) | Done |
 | FR-033 | Ошибка серии → skip/retry/fail | [007](../specs/007-failure-policies.md) | Done |
 | FR-040 | Папка расширения в загрузках | [006](../specs/006-naming-and-filesystem.md) | Done |
 | FR-041 | Отдельная папка на сериал | [006](../specs/006-naming-and-filesystem.md) | Done |
@@ -173,10 +173,10 @@
 | FR-016 | Умный диапазон «новые серии» | [001](../specs/001-domain-model.md) | Todo |
 | FR-029 | Adaptive concurrency | [005](../specs/005-download-engine.md) | Todo |
 | FR-034 | Карантин проблемных эпизодов | [007](../specs/007-failure-policies.md) | Todo |
-| FR-044 | Шаблон субтитров | [006](../specs/006-naming-and-filesystem.md) | Todo |
+| FR-044 | Шаблон субтитров | [006](../specs/006-naming-and-filesystem.md) | Done |
 | FR-046 | MiniJinja-условия/фильтры | [006](../specs/006-naming-and-filesystem.md) | Todo |
-| FR-047 | Preferred quality / voices | [006](../specs/006-naming-and-filesystem.md) | Todo |
-| FR-048 | Авто-выбор качества ≤ preferred | [004](../specs/004-resolver.md) | Todo |
+| FR-047 | Preferred quality / voices | [006](../specs/006-naming-and-filesystem.md) | Done |
+| FR-048 | Авто-выбор качества ≤ preferred | [004](../specs/004-resolver.md) | Done |
 | FR-049 | Компактный/подробный режим | [011](../specs/011-tui.md) | Todo |
 | FR-058 | Pause/resume/priority в runtime | [005](../specs/005-download-engine.md) | Todo |
 | FR-098 | Экспорт логов | [008](../specs/008-cli.md) | Todo |
@@ -222,7 +222,7 @@
 | P1 | Coverage для `rezka-core` и `rezka-downloader` | Todo |
 | P1 | E2E «add → download → crash → resume» | Todo |
 | P1 | `rezka-bin` + подпись бинарных артефактов | Todo |
-| P2 | Субтитры (FR-031/032, FR-044) | Todo |
+| P2 | Субтитры (FR-031/032, FR-044) | Done (0.57.0) |
 | P2 | aria2c backend (FR-110) | Todo |
 | P2 | Метрики/статистика загрузок (FR-104) | Todo |
 | P3 | Headless fallback только как опция и в изоляции | Todo |

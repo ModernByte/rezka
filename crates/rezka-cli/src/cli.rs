@@ -101,6 +101,9 @@ pub enum Command {
         /// Скачивать субтитры.
         #[arg(long)]
         subtitles: bool,
+        /// Языки субтитров (можно несколько, через запятую).
+        #[arg(long = "subtitle-lang", value_name = "CODE", value_delimiter = ',')]
+        subtitle_lang: Vec<String>,
         /// Приоритет задачи.
         #[arg(long, value_enum, default_value = "normal")]
         priority: PriorityArg,

@@ -1,6 +1,6 @@
 # SPEC 005: Движок скачивания
 
-- **Статус:** accepted (pure-Rust backend — v0.17.0; runner — v0.20.0; failure-политики — v0.21.0; лимиты/start_timeout — v0.23.0; HLS — v0.35.0; aria2 — следующий шаг)
+- **Статус:** accepted (pure-Rust backend — v0.17.0; runner — v0.20.0; failure-политики — v0.21.0; лимиты/start_timeout — v0.23.0; HLS — v0.35.0; субтитры — v0.57.0; aria2 — следующий шаг)
 - **Дата:** 2026-12-03
 - **Требования:** FR-020, FR-030, FR-031, FR-032, FR-033
 - **Связанные:** ADR-0005, [`../engineering/performance.md`](../engineering/performance.md), [`../engineering/reliability.md`](../engineering/reliability.md)
@@ -197,6 +197,19 @@ backend = "rust"              # rust | aria2
   `mp4` (ADR-0022).
 - Тесты: разбор (TS/fMP4/byterange/шифрование/live/master), сквозная загрузка
   на локальном сервере, resume с середины, fMP4.
+
+## Субтитры (v0.57)
+
+- Resolver возвращает видео и дорожки субтитров одним списком
+  (`ResolvedFile.kind`); `JobExecutor::split_files` раскладывает их по группам.
+- Артефакт субтитров получает `kind = Subtitle`, `language` (код/название) и
+  путь по `naming.subtitle_template` / `movie_subtitle_template`
+  (SPEC 006).
+- Порядок групп внутри задачи — `[download].priority`
+  (`video`/`subtitles`, FR-021); внутри группы — обычный лимит
+  `max_concurrent_*`.
+- Политики `on_missing_subtitles` / `on_subtitle_fail` применяются как в
+  SPEC 007; пропуск дорожки даёт событие `subtitle.skipped`.
 
 ## Запуск в демоне (v0.20)
 

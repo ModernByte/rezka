@@ -192,6 +192,8 @@ pub async fn run(options: DaemonOptions) -> Result<(), DaemonError> {
         spawn_notifications(&events, store.clone());
     }
     let search = build_search(&config);
+    let preferred_quality = (!config.download.preferred_quality.trim().is_empty())
+        .then(|| rezka_core::Quality::parse(&config.download.preferred_quality));
     let handler = Arc::new({
         let mut handler = DaemonHandler::with_control(
             store.clone(),
@@ -206,6 +208,8 @@ pub async fn run(options: DaemonOptions) -> Result<(), DaemonError> {
         .with_posters(posters)
         .with_prober(prober)
         .with_protocol(config.download.protocol)
+        .with_preferred_voices(config.resolver.preferred_voices.clone())
+        .with_preferred_quality(preferred_quality)
         .with_events(events.clone());
         if let Some(cache) = rating_cache.clone() {
             handler = handler.with_rating_cache(cache);

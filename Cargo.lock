@@ -2539,7 +2539,7 @@ dependencies = [
 
 [[package]]
 name = "rezka-cli"
-version = "0.56.1"
+version = "0.57.0"
 dependencies = [
  "clap",
  "rezka-core",
@@ -2555,7 +2555,7 @@ dependencies = [
 
 [[package]]
 name = "rezka-core"
-version = "0.56.1"
+version = "0.57.0"
 dependencies = [
  "rusqlite",
  "serde",
@@ -2568,7 +2568,7 @@ dependencies = [
 
 [[package]]
 name = "rezka-daemon"
-version = "0.56.1"
+version = "0.57.0"
 dependencies = [
  "async-trait",
  "futures-util",
@@ -2591,7 +2591,7 @@ dependencies = [
 
 [[package]]
 name = "rezka-downloader"
-version = "0.56.1"
+version = "0.57.0"
 dependencies = [
  "async-trait",
  "rezka-core",
@@ -2606,7 +2606,7 @@ dependencies = [
 
 [[package]]
 name = "rezka-ipc"
-version = "0.56.1"
+version = "0.57.0"
 dependencies = [
  "async-trait",
  "futures-util",
@@ -2621,7 +2621,7 @@ dependencies = [
 
 [[package]]
 name = "rezka-net"
-version = "0.56.1"
+version = "0.57.0"
 dependencies = [
  "reqwest",
  "serde_json",
@@ -2632,13 +2632,14 @@ dependencies = [
 
 [[package]]
 name = "rezka-resolver"
-version = "0.56.1"
+version = "0.57.0"
 dependencies = [
  "async-trait",
  "rezka-core",
  "rezka-net",
  "scraper",
  "serde",
+ "serde_json",
  "thiserror 2.0.21",
  "tokio",
  "url",
@@ -2646,7 +2647,7 @@ dependencies = [
 
 [[package]]
 name = "rezka-search"
-version = "0.56.1"
+version = "0.57.0"
 dependencies = [
  "async-trait",
  "rezka-core",
@@ -2659,7 +2660,7 @@ dependencies = [
 
 [[package]]
 name = "rezka-tui"
-version = "0.56.1"
+version = "0.57.0"
 dependencies = [
  "crossterm",
  "image",

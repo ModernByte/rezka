@@ -25,7 +25,7 @@ mod resolver;
 mod types;
 
 pub use error::ResolveError;
-pub use parser::{StreamEntry, parse_streams, parse_title_page};
+pub use parser::{StreamEntry, parse_streams, parse_subtitles, parse_title_page};
 mod limit;
 
 pub use limit::LimitedResolver;
@@ -35,5 +35,6 @@ pub use resolver::{
 };
 pub use rezka_net::HttpOptions;
 pub use types::{
-    ResolveOpts, ResolvedFile, ResolvedQuality, ResolvedTitle, ResolvedVoice, Selection,
+    ResolveOpts, ResolvedFile, ResolvedQuality, ResolvedSubtitle, ResolvedTitle, ResolvedVoice,
+    Selection, SubtitleSelection,
 };

@@ -3,6 +3,36 @@
 Формат основан на [Keep a Changelog](https://keepachangelog.com/ru/1.1.0/).
 Версионирование — [SemVer](https://semver.org/lang/ru/).
 
+## [0.57.0] - 2026-12-12
+
+### Added
+
+- **Субтитры (FR-021/031/032/044)**: resolver достаёт дорожки из CDN
+  (`subtitle`, `subtitle_lns`, `subtitle_def`), демон качает их отдельными
+  артефактами (`language`, событие `subtitle.skipped`), CLI — `--subtitle-lang`
+  (можно повторять), TUI отправляет выбранные языки. Политики
+  `on_missing_subtitles` (`ignore`/`skip`) и `on_subtitle_fail`
+  (`skip`/`retry`/`fail`) теперь применяются; порядок групп — `[download].priority`
+  (`video`/`subtitles`).
+- **Шаблоны субтитров (FR-044)**: `{{lang}}`, `naming.subtitle_template` для
+  сериалов и `naming.movie_subtitle_template` для фильмов
+  (`Матрица_S01E02.ru.vtt`, `Матрица (1999).ru.vtt`).
+- **Умные defaults (FR-047/048)**: `[download].preferred_quality` — авто-выбор
+  лучшего качества не выше потолка; `[resolver].preferred_voices` —
+  упорядоченный список озвучек. Применяются в `add` и при открытии карточки
+  TUI; явные `--quality`/`--voice` их перекрывают.
+
+### Changed
+
+- IPC **protocol v12**: `add.subtitle_langs`, `subtitle_langs` и `language`
+  в ответах `add`/`get`.
+- `ResolvedFile.quality` стал `Option` (у субтитров качества нет), добавлены
+  `kind` и `subtitle`; `Selection.max_quality` (FR-048).
+
+### Notes
+
+- Тесты — **506**.
+
 ## [0.56.1] - 2026-12-12
 
 ### Added

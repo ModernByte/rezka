@@ -5,13 +5,14 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use async_trait::async_trait;
 use url::Url;
 
-use rezka_core::{EpisodeRef, Quality, RangeEnd, Season, StreamProtocol};
+use rezka_core::{ArtifactKind, EpisodeRef, Quality, RangeEnd, Season, StreamProtocol};
 use rezka_net::{HttpClient, HttpOptions};
 
 use crate::error::ResolveError;
-use crate::parser::{StreamEntry, parse_streams, parse_title_page};
+use crate::parser::{StreamEntry, parse_streams, parse_subtitles, parse_title_page};
 use crate::types::{
-    ResolveOpts, ResolvedFile, ResolvedQuality, ResolvedTitle, ResolvedVoice, Selection,
+    ResolveOpts, ResolvedFile, ResolvedQuality, ResolvedSubtitle, ResolvedTitle, ResolvedVoice,
+    Selection, SubtitleSelection,
 };
 
 /// Базовый URL сайта по умолчанию.
@@ -65,12 +66,12 @@ impl RezkaHttpResolver {
         &self.base_url
     }
 
-    async fn fetch_streams(
+    async fn fetch_cdn(
         &self,
         title: &ResolvedTitle,
         voice: &ResolvedVoice,
         episode: Option<EpisodeRef>,
-    ) -> Result<Vec<StreamEntry>, ResolveError> {
+    ) -> Result<CdnPayload, ResolveError> {
         let url = self.ajax_url()?;
         let id = title.item_id.as_str();
         let translator = voice.id.as_str();
@@ -131,7 +132,10 @@ impl RezkaHttpResolver {
         if streams.is_empty() {
             return Err(ResolveError::Parse("пустой список потоков".into()));
         }
-        Ok(streams)
+        Ok(CdnPayload {
+            streams,
+            subtitles: subtitles_from_json(&json),
+        })
     }
 
     /// Дополняет карточку списком качеств по потокам озвучки по умолчанию.
@@ -151,7 +155,7 @@ impl RezkaHttpResolver {
         } else {
             None
         };
-        let streams = self.fetch_streams(title, &voice, episode).await?;
+        let streams = self.fetch_cdn(title, &voice, episode).await?.streams;
         let entries = ordered_quality_entries(streams, opts.protocol);
 
         let sizes = if opts.probe_sizes {
@@ -251,8 +255,12 @@ impl Resolver for RezkaHttpResolver {
 
         let mut files = Vec::with_capacity(episodes.len());
         for episode in episodes {
-            let streams = self.fetch_streams(title, voice, episode).await?;
-            let stream = pick_quality(&streams, selection.quality.as_ref())?;
+            let payload = self.fetch_cdn(title, voice, episode).await?;
+            let stream = pick_quality(
+                &payload.streams,
+                selection.quality.as_ref(),
+                selection.max_quality.as_ref(),
+            )?;
             let url = stream.select(opts.protocol).ok_or_else(|| {
                 ResolveError::NoMatch(format!(
                     "для качества {} нет подходящего потока ({:?})",
@@ -262,15 +270,37 @@ impl Resolver for RezkaHttpResolver {
             })?;
             files.push(ResolvedFile {
                 url: url.to_string(),
-                quality: stream.quality.clone(),
+                quality: Some(stream.quality.clone()),
                 voice_id: voice.id.clone(),
                 episode,
                 size_bytes: None,
+                kind: ArtifactKind::Video,
+                subtitle: None,
             });
+            if selection.subtitles != SubtitleSelection::None {
+                for subtitle in payload
+                    .subtitles
+                    .into_iter()
+                    .filter(|subtitle| selection.subtitles.wants(subtitle))
+                {
+                    files.push(ResolvedFile {
+                        url: subtitle.url.clone(),
+                        quality: None,
+                        voice_id: voice.id.clone(),
+                        episode,
+                        size_bytes: None,
+                        kind: ArtifactKind::Subtitle,
+                        subtitle: Some(subtitle),
+                    });
+                }
+            }
         }
 
         if opts.probe_sizes {
             for file in &mut files {
+                if file.kind != ArtifactKind::Video {
+                    continue;
+                }
                 let Ok(url) = Url::parse(&file.url) else {
                     continue;
                 };
@@ -282,6 +312,32 @@ impl Resolver for RezkaHttpResolver {
 
         Ok(files)
     }
+}
+
+/// Ответ CDN: потоки и доступные дорожки субтитров.
+struct CdnPayload {
+    streams: Vec<StreamEntry>,
+    subtitles: Vec<ResolvedSubtitle>,
+}
+
+/// Достаёт субтитры из JSON CDN и обогащает их кодами языков.
+fn subtitles_from_json(json: &serde_json::Value) -> Vec<ResolvedSubtitle> {
+    let Some(raw) = json.get("subtitle").and_then(|value| value.as_str()) else {
+        return Vec::new();
+    };
+    let mut subtitles = parse_subtitles(raw);
+    let languages = json.get("subtitle_lns").and_then(|value| value.as_object());
+    let default = json.get("subtitle_def").and_then(|value| value.as_str());
+    for subtitle in &mut subtitles {
+        if let Some(code) = languages
+            .and_then(|languages| languages.get(&subtitle.lang))
+            .and_then(|value| value.as_str())
+        {
+            subtitle.code = code.to_string();
+        }
+        subtitle.is_default = default == Some(subtitle.lang.as_str());
+    }
+    subtitles
 }
 
 /// Обёртка с failover по списку зеркал.
@@ -390,6 +446,7 @@ fn now_millis() -> u128 {
 fn pick_quality<'a>(
     streams: &'a [StreamEntry],
     wanted: Option<&Quality>,
+    max_quality: Option<&Quality>,
 ) -> Result<&'a StreamEntry, ResolveError> {
     match wanted {
         Some(quality) => streams
@@ -406,10 +463,19 @@ fn pick_quality<'a>(
                     quality.label()
                 ))
             }),
-        None => streams
-            .iter()
-            .max_by_key(|stream| stream.quality.rank())
-            .ok_or_else(|| ResolveError::Parse("нет доступных качеств".into())),
+        None => {
+            let ceiling = max_quality.map(Quality::rank);
+            streams
+                .iter()
+                .filter(|stream| ceiling.is_none_or(|ceiling| stream.quality.rank() <= ceiling))
+                .max_by_key(|stream| stream.quality.rank())
+                .or_else(|| {
+                    // Потолок ниже всех доступных — берём лучшее доступное,
+                    // иначе задача не скачается вовсе.
+                    streams.iter().max_by_key(|stream| stream.quality.rank())
+                })
+                .ok_or_else(|| ResolveError::Parse("нет доступных качеств".into()))
+        }
     }
 }
 
@@ -660,16 +726,63 @@ mod tests {
     }
 
     #[test]
+    fn subtitles_json_enriches_codes_and_default() {
+        let json = serde_json::json!({
+            "subtitle": "[Русский]https://x/ru.vtt,[English]https://x/en.vtt",
+            "subtitle_lns": { "Русский": "ru", "English": "en" },
+            "subtitle_def": "Русский"
+        });
+        let tracks = subtitles_from_json(&json);
+        assert_eq!(tracks.len(), 2);
+        assert_eq!(tracks[0].code, "ru");
+        assert!(tracks[0].is_default);
+        assert_eq!(tracks[1].code, "en");
+        assert!(!tracks[1].is_default);
+    }
+
+    #[test]
+    fn subtitle_selection_matches_code_or_name() {
+        let track = ResolvedSubtitle {
+            url: "https://x/ru.vtt".into(),
+            lang: "Русский".into(),
+            code: "ru".into(),
+            is_default: false,
+        };
+        assert!(!SubtitleSelection::None.wants(&track));
+        assert!(SubtitleSelection::All.wants(&track));
+        assert!(SubtitleSelection::Languages(vec!["ru".into()]).wants(&track));
+        assert!(
+            SubtitleSelection::Languages(vec!["русский".into()]).wants(&track),
+            "сравнение без регистра по названию"
+        );
+        assert!(!SubtitleSelection::Languages(vec!["en".into()]).wants(&track));
+    }
+
+    #[test]
     fn pick_best_quality_by_default() {
         let streams = streams();
-        let stream = pick_quality(&streams, None).unwrap();
+        let stream = pick_quality(&streams, None, None).unwrap();
+        assert_eq!(stream.quality, Quality::Q1080);
+    }
+
+    #[test]
+    fn pick_best_quality_below_preferred() {
+        let streams = streams();
+        let stream = pick_quality(&streams, None, Some(&Quality::Q720)).unwrap();
+        assert_eq!(stream.quality, Quality::Q720);
+    }
+
+    #[test]
+    fn pick_preferred_falls_back_when_all_above() {
+        let streams = streams();
+        let stream = pick_quality(&streams, None, Some(&Quality::Q360)).unwrap();
         assert_eq!(stream.quality, Quality::Q1080);
     }
 
     #[test]
     fn pick_requested_quality() {
         let streams = streams();
-        let stream = pick_quality(&streams, Some(&Quality::Q720)).unwrap();
+        let stream = pick_quality(&streams, Some(&Quality::Q720), None).unwrap();
         assert_eq!(stream.urls, ["https://x/720.mp4"]);
     }
 
@@ -677,7 +790,7 @@ mod tests {
     fn missing_quality_is_no_match() {
         let streams = streams();
         assert!(matches!(
-            pick_quality(&streams, Some(&Quality::Q2160)),
+            pick_quality(&streams, Some(&Quality::Q2160), None),
             Err(ResolveError::NoMatch(_))
         ));
     }

@@ -1,8 +1,8 @@
 # SPEC 006: Именование файлов и файловая структура
 
-- **Статус:** accepted (реализовано в v0.20.0)
+- **Статус:** accepted (реализовано в v0.20.0; субтитры — v0.57.0)
 - **Дата:** 2026-12-03
-- **Требования:** FR-040, FR-041, FR-042, FR-043
+- **Требования:** FR-040, FR-041, FR-042, FR-043, FR-044
 - **Связанные:** ADR-0016, [`../product/features.md`](../product/features.md), [`../engineering/security.md`](../engineering/security.md)
 
 ## Назначение
@@ -21,7 +21,7 @@
 struct NamingContext {
     title, original_title, year,
     season: Option<u32>, episode: Option<u32>, episode_title: Option<String>,
-    voice, quality, ext,
+    voice, lang, quality, ext,
 }
 fn render(template: &str, ctx: &NamingContext) -> Result<String>;
 fn plan_paths(job: &DownloadJob, cfg: &NamingConfig) -> Result<Vec<PlannedPath>>;
@@ -33,7 +33,8 @@ fn plan_paths(job: &DownloadJob, cfg: &NamingConfig) -> Result<Vec<PlannedPath>>
 ### Переменные (минимум)
 
 `title`, `original_title`, `year`, `season`, `episode`, `episode_title`,
-`voice`, `quality`, `ext`. Отдельный шаблон для субтитров.
+`voice`, `lang`, `quality`, `ext`. Отдельные шаблоны для субтитров сериала и
+фильма.
 
 ### Шаблоны папок
 
@@ -61,7 +62,8 @@ movie_folder_template = ""     # пусто — фильм лежит прямо
 replace_spaces = true
 movie_template  = "{{title}} ({{year}}).{{ext}}"
 series_template = "{{title}}_S{{season:02}}E{{episode:02}}.{{ext}}"
-subtitle_template = "{{title}}_S{{season:02}}E{{episode:02}}.{{voice}}.{{ext}}"
+subtitle_template = "{{title}}_S{{season:02}}E{{episode:02}}.{{lang}}.{{ext}}"
+movie_subtitle_template = "{{title}} ({{year}}).{{lang}}.{{ext}}"
 ```
 
 ## Безопасность путей
@@ -94,7 +96,7 @@ subtitle_template = "{{title}}_S{{season:02}}E{{episode:02}}.{{voice}}.{{ext}}"
 - [x] `../` и абсолютные пути в шаблоне не выводят за `download_root`.
 - [x] Коллизия имён разрешается суффиксом, данные не теряются.
 - [x] Отдельная папка тайтла рендерится по шаблону; пустой шаблон — без папки.
-- [ ] Отдельный шаблон субтитров работает (ждёт артефактов субтитров).
+- [x] Отдельный шаблон субтитров работает (ждёт артефактов субтитров).
 
 ## Реализация (v0.20)
 
@@ -118,6 +120,10 @@ subtitle_template = "{{title}}_S{{season:02}}E{{episode:02}}.{{voice}}.{{ext}}"
   проверяется на выход за корень так же, как имя файла (v0.38).
 - Тесты: 17 unit в `rezka-core::naming` (рендер, форматирование, ошибки,
   санитизация, коллизии, пути фильма/сериала).
+- Субтитры (v0.57.0): `plan_subtitle_path`, переменная `{{lang}}` (код языка
+  или название дорожки), `subtitle_template` для сериалов и
+  `movie_subtitle_template` для фильмов; имена вида
+  `Матрица_S01E02.ru.vtt` / `Матрица (1999).ru.vtt`.
 
 ## Открытые вопросы
 
