@@ -1,6 +1,6 @@
 # SPEC 003: IPC-протокол
 
-- **Статус:** accepted (v0.58.0, protocol v13)
+- **Статус:** accepted (v0.60.0, protocol v14)
 - **Дата:** 2026-12-03
 - **Требования:** FR-070, FR-071, FR-072
 - **Связанные:** ADR-0002, ADR-0014, [`../architecture/ipc-protocol.md`](../architecture/ipc-protocol.md)
@@ -64,6 +64,8 @@
 | `probe` | реальное качество выбранного потока |
 | `list` | список job'ов (фильтры) |
 | `get` | детали job |
+| `history` | история завершённых задач (FR-100) |
+| `history_clear` | очистить историю (FR-095) |
 | `pause` / `resume` | приостановить / возобновить |
 | `cancel` | отменить |
 | `retry` | повторить failed |
@@ -73,10 +75,10 @@
 | `subscribe` | подписка на поток событий |
 | `doctor` | диагностика |
 
-> **Реализация v0.34:** работают `hello`, `ping`, `add`, `search`, `resolve`,
+> **Реализация v0.60:** работают `hello`, `ping`, `add`, `search`, `resolve`,
 > `poster`, `probe`, `browse`, `rating`, `rating_batch`, `list`, `get`,
-> `pause`, `resume`, `cancel`, `retry`, `remove`, `set_priority`, `subscribe`,
-> `doctor`;
+> `history`, `history_clear`, `pause`, `resume`, `cancel`, `retry`, `remove`,
+> `set_priority`, `subscribe`, `doctor`;
 > загрузчик в демоне обновляет статусы и прогресс, `get` отдаёт `files`.
 > Остальные команды — контракт на будущее.
 
@@ -133,6 +135,29 @@
 - Пустой список, больше 64 URL или пустые после нормализации → `bad_request`.
 - Команда нужна TUI для обновления группы ячеек одним ответом (FR-173);
   пейсинг ADR-0033 не меняется.
+
+### История загрузок (`history` / `history_clear`)
+
+```json
+{ "id": "h1", "cmd": "history", "params": { "limit": 50 } }
+```
+
+Ответ:
+
+```json
+{ "items": [
+    { "job_id": "j1", "title": "Матрица", "kind": "movie", "status": "completed",
+      "voice": "Дубляж", "quality": "1080p", "bytes": 1234567,
+      "target_path": "/home/u/Downloads/Rezka", "error": null,
+      "finished_at": "2026-12-13T01:02:03Z" }
+  ],
+  "total": 42 }
+```
+
+- `limit` — 1…500 (по умолчанию 50); свежие записи сверху.
+- В историю попадают завершённые задачи (`completed`/`failed`/`cancelled`); она
+  переживает удаление из очереди и очищается `history_clear`
+  (`{ "removed": 42 }`).
 
 ### Карточка тайтла (`resolve`)
 
@@ -381,7 +406,7 @@
 Первое сообщение соединения:
 
 ```json
-{ "cmd": "hello", "params": { "protocol_version": 13, "client": "noctalia-plugin/0.1" } }
+{ "cmd": "hello", "params": { "protocol_version": 14, "client": "noctalia-plugin/0.1" } }
 ```
 
 Сервер отвечает поддерживаемой версией и списком capabilities. Несовместимость
@@ -399,7 +424,7 @@ v9 — команда `remove` (удаление задач вместе с фа
 v10 — команда `browse` (разделы каталога); v11 — команда `rating`
 (рейтинг для сетки); v12 — `add.subtitle_langs` и языки субтитров в
 ответе (`files[].language`, FR-031/044); v13 — команда `rating_batch`
-(FR-173).
+(FR-173); v14 — команды `history`/`history_clear` (FR-100/095).
 
 ## Ошибки
 

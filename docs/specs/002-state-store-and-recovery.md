@@ -1,8 +1,8 @@
 # SPEC 002: Хранилище состояния и recovery
 
-- **Статус:** draft
+- **Статус:** accepted (v0.60.0, схема v2 — история задач)
 - **Дата:** 2026-12-03
-- **Требования:** FR-080, FR-081, FR-082, FR-083
+- **Требования:** FR-080, FR-081, FR-082, FR-083, FR-095, FR-100
 - **Связанные:** ADR-0003, [`../engineering/reliability.md`](../engineering/reliability.md)
 
 ## Назначение
@@ -57,6 +57,21 @@ CREATE INDEX idx_events_kind ON events(kind);
 
 -- Последний успешный snapshot: seq, до которого состояние агрегировано
 CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+
+-- История завершённых задач (FR-100), схема v2
+CREATE TABLE history (
+    job_id      TEXT PRIMARY KEY,
+    title       TEXT NOT NULL,
+    kind        TEXT NOT NULL,
+    status      TEXT NOT NULL,
+    voice       TEXT,
+    quality     TEXT,
+    bytes       INTEGER NOT NULL DEFAULT 0,
+    target_path TEXT,
+    error       TEXT,
+    finished_at TEXT NOT NULL
+);
+CREATE INDEX idx_history_finished ON history(finished_at);
 ```
 
 ## Поведение
@@ -70,6 +85,15 @@ CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
   фиксируется не чаще 1 раза в ~500 мс или при значимом изменении.
 - Транзакции коммитятся на критических точках (смена статуса job). SQLite
   работает в WAL с `synchronous=NORMAL`.
+
+### История (FR-100)
+
+- При сохранении задачи в статусе `completed`/`failed`/`cancelled` в таблицу
+  `history` upsert-ится компактная запись по `job_id` (без полного payload).
+- История живёт **отдельно** от `jobs`: `clear`/`remove` очереди её не трогают,
+  она переживает перезапуск. `rezka history clear` очищает её целиком.
+- `target_path` — папка загрузок (для «открыть папку»), `error` — причина
+  сбоя, `finished_at` — момент завершения.
 
 ### Snapshot и compaction
 
@@ -122,6 +146,8 @@ snapshot_max_events = 100000
 - [ ] Event log корректно доигрывается: состояние = сумма snapshot + событий.
 - [ ] Compaction не теряет незавершённые job'ы.
 - [ ] `PRAGMA integrity_check` проходится в integration-тесте.
+- [x] История хранит завершённые задачи (FR-100), переживает удаление из
+  очереди и очищается `rezka history clear` (FR-095).
 
 ## Открытые вопросы
 

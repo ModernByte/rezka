@@ -11,7 +11,7 @@ use rezka_core::{
     RangeEnd, SearchQuery, Source, Store, StreamProtocol, TitleKind, VoiceId,
 };
 use rezka_ipc::{
-    AddParams, BrowseParams, ErrorBody, ErrorCode, GetParams, Handler, JobCmdParams,
+    AddParams, BrowseParams, ErrorBody, ErrorCode, GetParams, Handler, HistoryParams, JobCmdParams,
     MAX_RATING_BATCH, PosterParams, ProbeParams, RatingBatchParams, RatingParams, RemoveParams,
     Request, ResolveParams, Response, SearchParams, SetPriorityParams,
 };
@@ -58,6 +58,12 @@ impl JobAction {
 /// Обработчик команд демона.
 /// Сколько локальных результатов отдавать до падения на сайт (FR-205).
 const LOCAL_SEARCH_LIMIT: usize = 30;
+
+/// Сколько записей истории отдавать по умолчанию (FR-100).
+const DEFAULT_HISTORY_LIMIT: u32 = 50;
+
+/// Максимум записей истории за один запрос.
+const MAX_HISTORY_LIMIT: u32 = 500;
 
 pub struct DaemonHandler {
     store: Arc<Mutex<Store>>,
@@ -601,6 +607,50 @@ impl DaemonHandler {
                     request.id,
                     ErrorBody::new(ErrorCode::SearchFailed, err.to_string(), retryable),
                 )
+            }
+        }
+    }
+
+    /// `history`: история завершённых задач (FR-100).
+    ///
+    /// Отдаёт свежие записи сверху; `limit` по умолчанию
+    /// [`DEFAULT_HISTORY_LIMIT`], максимум [`MAX_HISTORY_LIMIT`].
+    fn history(&self, request: Request) -> Response {
+        let params: HistoryParams = match serde_json::from_value(request.params.clone()) {
+            Ok(params) => params,
+            Err(err) => {
+                return bad_request(request.id, format!("некорректные параметры: {err}"));
+            }
+        };
+        let limit = params
+            .limit
+            .unwrap_or(DEFAULT_HISTORY_LIMIT)
+            .clamp(1, MAX_HISTORY_LIMIT) as usize;
+        let store = match self.store.lock() {
+            Ok(store) => store,
+            Err(_) => return internal_error(request.id),
+        };
+        let total = store.history_count().unwrap_or(0);
+        match store.history(limit) {
+            Ok(items) => Response::ok(request.id, json!({ "items": items, "total": total })),
+            Err(err) => {
+                tracing::warn!(error = %err, "не удалось прочитать историю");
+                internal_error(request.id)
+            }
+        }
+    }
+
+    /// `history_clear`: очищает историю завершённых задач (FR-095).
+    fn history_clear(&self, request: Request) -> Response {
+        let store = match self.store.lock() {
+            Ok(store) => store,
+            Err(_) => return internal_error(request.id),
+        };
+        match store.clear_history() {
+            Ok(removed) => Response::ok(request.id, json!({ "removed": removed })),
+            Err(err) => {
+                tracing::warn!(error = %err, "не удалось очистить историю");
+                internal_error(request.id)
             }
         }
     }
@@ -1176,6 +1226,8 @@ impl Handler for DaemonHandler {
         match cmd.as_str() {
             "list" => self.list(request),
             "get" => self.get(request),
+            "history" => self.history(request),
+            "history_clear" => self.history_clear(request),
             "add" => self.add(request).await,
             "search" => self.search(request).await,
             "browse" => self.browse(request).await,
@@ -2863,6 +2915,34 @@ mod tests {
         let oversized = call(&handler, "rating_batch", json!({ "urls": urls })).await;
         assert!(!oversized.ok);
         assert_eq!(oversized.error.unwrap().code, "bad_request");
+    }
+
+    #[tokio::test]
+    async fn history_lists_terminal_jobs_and_clears() {
+        let store = Store::open_in_memory().unwrap();
+        let mut job = DownloadJob::new(
+            JobId::new("j1"),
+            movie_title().to_title(Source::Rezka),
+            VoiceId::new("v1"),
+            Quality::Q1080,
+        );
+        job.transition(JobStatus::Resolving).unwrap();
+        job.transition(JobStatus::Ready).unwrap();
+        job.transition(JobStatus::Downloading).unwrap();
+        job.transition(JobStatus::Completed).unwrap();
+        store.save_job(&job).unwrap();
+        let resolver = Arc::new(FakeResolver::new(movie_title()));
+        let handler = DaemonHandler::new(store, resolver);
+
+        let result = ok_result(call(&handler, "history", json!({ "limit": 10 })).await);
+        assert_eq!(result["total"], 1);
+        assert_eq!(result["items"][0]["job_id"], "j1");
+        assert_eq!(result["items"][0]["status"], "completed");
+
+        let cleared = ok_result(call(&handler, "history_clear", Value::Null).await);
+        assert_eq!(cleared["removed"], 1);
+        let empty = ok_result(call(&handler, "history", json!({})).await);
+        assert_eq!(empty["total"], 0);
     }
 
     #[tokio::test]

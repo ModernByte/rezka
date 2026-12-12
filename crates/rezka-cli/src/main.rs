@@ -11,7 +11,7 @@ use rezka_daemon::DaemonOptions;
 use rezka_ipc::{AddParams, Client, ProbeParams, Request};
 use serde_json::{Value, json};
 
-use cli::{CacheCmd, Cli, Command, ConfigCmd, PriorityArg, exit_code};
+use cli::{CacheCmd, Cli, Command, ConfigCmd, HistoryCmd, PriorityArg, exit_code};
 
 #[tokio::main]
 async fn main() -> ExitCode {
@@ -140,6 +140,10 @@ async fn main() -> ExitCode {
         Command::FactoryReset { yes } => {
             run_factory_reset(&socket, &config_path, &data_dir, &cache_dir, yes).await
         }
+        Command::History { cmd, limit, json } => match cmd {
+            Some(HistoryCmd::Clear) => client_history_clear(&socket, json).await,
+            None => client_history(&socket, limit, json).await,
+        },
         Command::Priority { id, priority, json } => {
             client_set_priority(&socket, id, priority, json).await
         }
@@ -440,6 +444,54 @@ async fn client_list(socket: &Path, status: Option<&str>, json: bool) -> ExitCod
             job["title"].as_str().unwrap_or("")
         );
     }
+    ExitCode::from(exit_code::OK)
+}
+
+async fn client_history(socket: &Path, limit: u32, json: bool) -> ExitCode {
+    let mut client = match connect_client(socket).await {
+        Ok(client) => client,
+        Err(code) => return code,
+    };
+    let result = match call_json(&mut client, "history", json!({ "limit": limit })).await {
+        Ok(result) => result,
+        Err(code) => return code,
+    };
+    let items: Vec<Value> = result["items"].as_array().cloned().unwrap_or_default();
+    if json {
+        return print_json(&result);
+    }
+    if items.is_empty() {
+        println!("история пуста");
+        return ExitCode::from(exit_code::OK);
+    }
+    for item in &items {
+        println!(
+            "{:<20}  {:<10}  {:>9}  {}",
+            item["finished_at"].as_str().unwrap_or("?"),
+            item["status"].as_str().unwrap_or("?"),
+            format_bytes(item["bytes"].as_u64().unwrap_or(0)),
+            item["title"].as_str().unwrap_or("")
+        );
+    }
+    ExitCode::from(exit_code::OK)
+}
+
+async fn client_history_clear(socket: &Path, json: bool) -> ExitCode {
+    let mut client = match connect_client(socket).await {
+        Ok(client) => client,
+        Err(code) => return code,
+    };
+    let result = match call_json(&mut client, "history_clear", Value::Null).await {
+        Ok(result) => result,
+        Err(code) => return code,
+    };
+    if json {
+        return print_json(&result);
+    }
+    println!(
+        "удалено записей: {}",
+        result["removed"].as_u64().unwrap_or(0)
+    );
     ExitCode::from(exit_code::OK)
 }
 

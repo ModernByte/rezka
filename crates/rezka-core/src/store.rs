@@ -22,7 +22,7 @@ use crate::job::DownloadJob;
 use crate::status::{ArtifactStatus, ArtifactTransitionError, JobStatus, JobTransitionError};
 
 /// Текущая версия схемы БД.
-pub const CURRENT_SCHEMA_VERSION: i64 = 1;
+pub const CURRENT_SCHEMA_VERSION: i64 = 2;
 
 /// Политика восстановления после прерывания.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -47,6 +47,33 @@ pub struct RecoveryReport {
     pub resumed: usize,
     /// Сколько поставлено на паузу.
     pub paused: usize,
+}
+
+/// Запись истории завершённой задачи (FR-100).
+///
+/// Хранится отдельно от `jobs`: `clear`/`remove` очереди историю не трогают.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct HistoryEntry {
+    /// Идентификатор задачи.
+    pub job_id: String,
+    /// Название тайтла.
+    pub title: String,
+    /// Тип тайтла (фильм/сериал).
+    pub kind: crate::value::TitleKind,
+    /// Итоговый статус (`completed`/`failed`/`cancelled`).
+    pub status: JobStatus,
+    /// Озвучка.
+    pub voice: Option<String>,
+    /// Качество.
+    pub quality: Option<String>,
+    /// Скачано байт.
+    pub bytes: u64,
+    /// Папка загрузок (для «открыть папку»).
+    pub target_path: Option<String>,
+    /// Ошибка, если задача не удалась.
+    pub error: Option<String>,
+    /// Когда задача завершилась (RFC3339 UTC).
+    pub finished_at: String,
 }
 
 /// Ошибки хранилища.
@@ -131,12 +158,18 @@ impl Store {
                 supported: CURRENT_SCHEMA_VERSION,
             });
         }
-        if version < 1 {
-            let tx = self.conn.unchecked_transaction()?;
-            tx.execute_batch(SCHEMA_V1)?;
-            tx.execute_batch(&format!("PRAGMA user_version = {CURRENT_SCHEMA_VERSION};"))?;
-            tx.commit()?;
+        if version >= CURRENT_SCHEMA_VERSION {
+            return Ok(());
         }
+        let tx = self.conn.unchecked_transaction()?;
+        if version < 1 {
+            tx.execute_batch(SCHEMA_V1)?;
+        }
+        if version < 2 {
+            tx.execute_batch(SCHEMA_V2)?;
+        }
+        tx.execute_batch(&format!("PRAGMA user_version = {CURRENT_SCHEMA_VERSION};"))?;
+        tx.commit()?;
         Ok(())
     }
 
@@ -301,6 +334,51 @@ impl Store {
         Ok(removed > 0)
     }
 
+    // ---- История (FR-100) ----
+
+    /// Записи истории, свежие сверху; `limit` ограничивает выборку.
+    pub fn history(&self, limit: usize) -> Result<Vec<HistoryEntry>, StoreError> {
+        let limit = limit.max(1) as i64;
+        let mut stmt = self.conn.prepare(
+            "SELECT job_id, title, kind, status, voice, quality, bytes,
+                    target_path, error, finished_at
+             FROM history
+             ORDER BY finished_at DESC, job_id DESC
+             LIMIT ?1",
+        )?;
+        let rows = stmt.query_map([limit], |row| {
+            Ok(HistoryEntry {
+                job_id: row.get(0)?,
+                title: row.get(1)?,
+                kind: from_json_str(row.get(2)?)?,
+                status: from_json_str(row.get(3)?)?,
+                voice: row.get(4)?,
+                quality: row.get(5)?,
+                bytes: row.get::<_, i64>(6)?.max(0) as u64,
+                target_path: row.get(7)?,
+                error: row.get(8)?,
+                finished_at: row.get(9)?,
+            })
+        })?;
+        let mut entries = Vec::new();
+        for row in rows {
+            entries.push(row?);
+        }
+        Ok(entries)
+    }
+
+    /// Число записей истории.
+    pub fn history_count(&self) -> Result<i64, StoreError> {
+        Ok(self
+            .conn
+            .query_row("SELECT COUNT(*) FROM history", [], |row| row.get(0))?)
+    }
+
+    /// Очищает историю. Возвращает число удалённых записей.
+    pub fn clear_history(&self) -> Result<usize, StoreError> {
+        Ok(self.conn.execute("DELETE FROM history", [])?)
+    }
+
     // ---- Recovery ----
 
     /// Восстанавливает состояние после рестарта.
@@ -456,6 +534,71 @@ fn upsert_job(conn: &Connection, job: &DownloadJob) -> Result<(), StoreError> {
         )?;
     }
 
+    upsert_history(conn, job)?;
+
+    Ok(())
+}
+
+/// Разбирает значение enum, сохранённое как JSON-строка без кавычек.
+fn from_json_str<T: serde::de::DeserializeOwned>(raw: String) -> rusqlite::Result<T> {
+    serde_json::from_value(serde_json::Value::String(raw)).map_err(|err| {
+        rusqlite::Error::FromSqlConversionFailure(0, rusqlite::types::Type::Text, Box::new(err))
+    })
+}
+
+/// Upsert записи истории для завершённой задачи (FR-100).
+///
+/// В историю попадают `completed`, `failed` и `cancelled`; активные и
+/// `interrupted` — нет (они ещё в очереди).
+fn upsert_history(conn: &Connection, job: &DownloadJob) -> Result<(), StoreError> {
+    if !matches!(
+        job.status,
+        JobStatus::Completed | JobStatus::Failed | JobStatus::Cancelled
+    ) {
+        return Ok(());
+    }
+    let kind = serde_json::to_value(job.title.kind)?
+        .as_str()
+        .unwrap_or("movie")
+        .to_string();
+    let target_path = job
+        .artifacts
+        .iter()
+        .find(|artifact| artifact.kind == crate::artifact::ArtifactKind::Video)
+        .or_else(|| job.artifacts.first())
+        .and_then(|artifact| {
+            artifact
+                .target_path
+                .parent()
+                .map(|dir| dir.to_string_lossy().to_string())
+        });
+    conn.execute(
+        "INSERT INTO history (job_id, title, kind, status, voice, quality, bytes,
+                              target_path, error, finished_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
+         ON CONFLICT(job_id) DO UPDATE SET
+           title = excluded.title,
+           kind = excluded.kind,
+           status = excluded.status,
+           voice = excluded.voice,
+           quality = excluded.quality,
+           bytes = excluded.bytes,
+           target_path = excluded.target_path,
+           error = excluded.error,
+           finished_at = excluded.finished_at",
+        params![
+            job.id.as_str(),
+            job.title.title,
+            kind,
+            job.status.as_str(),
+            job.selected_voice.as_str(),
+            job.selected_quality.label(),
+            i64::try_from(job.progress.downloaded_bytes).unwrap_or(i64::MAX),
+            target_path,
+            job.error.as_ref().map(|error| error.message.clone()),
+            crate::clock::rfc3339(job.updated_at),
+        ],
+    )?;
     Ok(())
 }
 
@@ -497,6 +640,27 @@ CREATE TABLE meta (
     key   TEXT PRIMARY KEY,
     value TEXT NOT NULL
 );
+"#;
+
+/// Схема v2: история завершённых задач (FR-100).
+///
+/// История живёт отдельно от `jobs`, чтобы `clear`/`remove` очереди её не
+/// стирали, и переживает перезапуск. Запись — компактный снимок терминальной
+/// задачи (`target_path` — папка загрузок).
+const SCHEMA_V2: &str = r#"
+CREATE TABLE history (
+    job_id      TEXT PRIMARY KEY,
+    title       TEXT NOT NULL,
+    kind        TEXT NOT NULL,
+    status      TEXT NOT NULL,
+    voice       TEXT,
+    quality     TEXT,
+    bytes       INTEGER NOT NULL DEFAULT 0,
+    target_path TEXT,
+    error       TEXT,
+    finished_at TEXT NOT NULL
+);
+CREATE INDEX idx_history_finished ON history(finished_at);
 "#;
 
 #[cfg(test)]
@@ -555,6 +719,73 @@ mod tests {
         let store = Store::open_in_memory().unwrap();
         assert_eq!(store.schema_version().unwrap(), CURRENT_SCHEMA_VERSION);
         assert!(store.integrity_check().is_ok());
+    }
+
+    #[test]
+    fn history_records_only_terminal_jobs() {
+        let store = Store::open_in_memory().unwrap();
+        let mut job = downloading_job();
+        store.save_job(&job).unwrap();
+        assert_eq!(
+            store.history_count().unwrap(),
+            0,
+            "активная задача в историю не пишется"
+        );
+
+        job.transition(JobStatus::Completed).unwrap();
+        store.save_job(&job).unwrap();
+        let items = store.history(10).unwrap();
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].job_id, "j1");
+        assert_eq!(items[0].status, JobStatus::Completed);
+        assert_eq!(items[0].title, "Film");
+        assert_eq!(items[0].kind, TitleKind::Movie);
+        assert_eq!(items[0].quality.as_deref(), Some("1080p"));
+    }
+
+    #[test]
+    fn history_survives_queue_removal_and_clears() {
+        let store = Store::open_in_memory().unwrap();
+        let mut job = downloading_job();
+        job.fail(crate::job::JobError {
+            code: "boom".into(),
+            message: "сеть".into(),
+            category: crate::job::ErrorCategory::Permanent,
+            retryable: false,
+        })
+        .unwrap();
+        store.save_job(&job).unwrap();
+        store.delete_job(&job.id).unwrap();
+
+        let items = store.history(10).unwrap();
+        assert_eq!(items.len(), 1, "история переживает удаление из очереди");
+        assert_eq!(items[0].status, JobStatus::Failed);
+        assert_eq!(items[0].error.as_deref(), Some("сеть"));
+        assert_eq!(store.clear_history().unwrap(), 1);
+        assert!(store.history(10).unwrap().is_empty());
+    }
+
+    #[test]
+    fn history_is_ordered_newest_first_and_limited() {
+        let store = Store::open_in_memory().unwrap();
+        for (index, offset_minutes) in [(0u32, 0i64), (1, 10), (2, 5)] {
+            let mut job = DownloadJob::new(
+                JobId::new(format!("j{index}")),
+                title(),
+                VoiceId::new("v1"),
+                Quality::Q1080,
+            );
+            job.transition(JobStatus::Resolving).unwrap();
+            job.transition(JobStatus::Ready).unwrap();
+            job.transition(JobStatus::Downloading).unwrap();
+            job.transition(JobStatus::Completed).unwrap();
+            job.updated_at = crate::clock::now() + time::Duration::minutes(offset_minutes);
+            store.save_job(&job).unwrap();
+        }
+        let items = store.history(2).unwrap();
+        assert_eq!(items.len(), 2, "limit ограничивает выборку");
+        assert_eq!(items[0].job_id, "j1", "свежие сверху");
+        assert_eq!(items[1].job_id, "j2");
     }
 
     #[test]
