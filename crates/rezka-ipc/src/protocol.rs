@@ -21,7 +21,8 @@ use rezka_core::{BrowseSection, Priority};
 /// v13: команда `rating_batch` — пачка лёгких рейтингов одним запросом.
 /// v14: команды `history`/`history_clear` — история загрузок (FR-100/095).
 /// v15: команда `stats` — агрегированная статистика (FR-104).
-pub const PROTOCOL_VERSION: u32 = 15;
+/// v16: команды `config_get`/`config_set`/`config_reset` — конфиг через демон.
+pub const PROTOCOL_VERSION: u32 = 16;
 
 /// Входящий запрос от клиента.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -244,6 +245,22 @@ pub struct HistoryParams {
     /// Сколько записей вернуть (по умолчанию 50, максимум 500).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub limit: Option<u32>,
+}
+
+/// Параметры команды `config_get`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ConfigGetParams {
+    /// Ключ (например, `download.max_attempts`).
+    pub key: String,
+}
+
+/// Параметры команды `config_set`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ConfigSetParams {
+    /// Ключ (например, `download.max_attempts`).
+    pub key: String,
+    /// Значение (TOML-литерал или строка).
+    pub value: String,
 }
 
 /// Наибольшее число URL в одной пачке `rating_batch` (FR-173).
@@ -540,6 +557,17 @@ mod tests {
         assert_eq!(params.limit, Some(7));
         let default: HistoryParams = serde_json::from_str("{}").unwrap();
         assert_eq!(default.limit, None);
+    }
+
+    #[test]
+    fn config_params_parse() {
+        let get: ConfigGetParams =
+            serde_json::from_str(r#"{"key":"download.max_attempts"}"#).unwrap();
+        assert_eq!(get.key, "download.max_attempts");
+        let set: ConfigSetParams =
+            serde_json::from_str(r#"{"key":"download.max_attempts","value":"7"}"#).unwrap();
+        assert_eq!(set.key, "download.max_attempts");
+        assert_eq!(set.value, "7");
     }
 
     #[test]

@@ -210,7 +210,8 @@ pub async fn run(options: DaemonOptions) -> Result<(), DaemonError> {
         .with_protocol(config.download.protocol)
         .with_preferred_voices(config.resolver.preferred_voices.clone())
         .with_preferred_quality(preferred_quality)
-        .with_events(events.clone());
+        .with_events(events.clone())
+        .with_config_path(options.config_path.clone());
         if let Some(cache) = rating_cache.clone() {
             handler = handler.with_rating_cache(cache);
         }
@@ -257,6 +258,9 @@ pub async fn run(options: DaemonOptions) -> Result<(), DaemonError> {
             "history".to_string(),
             "history_clear".to_string(),
             "stats".to_string(),
+            "config_get".to_string(),
+            "config_set".to_string(),
+            "config_reset".to_string(),
             "resolve".to_string(),
             "pause".to_string(),
             "resume".to_string(),
