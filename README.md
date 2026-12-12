@@ -111,30 +111,6 @@ systemctl --user enable --now rezka.service
 `--uninstall` удаляет бинарник и юнит, не трогая конфиг и данные;
 `--version vX.Y.Z` — конкретная версия, `--prefix DIR` — другой префикс.
 
-### Ubuntu 22.04+
-
-```bash
-sudo apt install ./rezka_X.Y.Z_amd64.deb
-```
-
-Пакет требует glibc ≥ 2.34. User-юнит устанавливается, но не включается:
-`systemctl --user enable --now rezka.service`.
-
-Debian, Linux Mint, Pop!_OS и elementary используют тот же `.deb`, но пока не
-входят в релизную матрицу (см. [отложенные каналы](#отложенные-каналы)).
-
-### Fedora
-
-```bash
-sudo dnf install ./rezka-X.Y.Z-1.x86_64.rpm
-```
-
-User-юнит ставится, но не включается:
-`systemctl --user enable --now rezka.service`.
-
-RHEL/EL, openSUSE и Bazzite используют тот же `.rpm`, но пока не входят в
-релизную матрицу.
-
 ### AppImage
 
 ```bash
@@ -145,23 +121,23 @@ chmod +x rezka-X.Y.Z-x86_64.AppImage
 AppImage не ставит systemd-юнит — демон запускается вручную
 (`rezka-X.Y.Z-x86_64.AppImage daemon`) или пакетом дистрибутива.
 
-### Flatpak
-
-```bash
-flatpak install ./rezka-X.Y.Z.flatpak
-flatpak run io.github.ModernByte.rezka tui
-```
-
-Flatpak — песочница: демон должен работать на хосте (пакет дистрибутива или
-curl-установщик), приложение подключается к его сокету.
-
 ### Отложенные каналы
 
-Готовые скрипты для Debian/EL/openSUSE (`.deb`/`.rpm` без отдельной проверки),
-Void (`.xbps` + `repodata`), Gentoo (ebuild + `Manifest`), NixOS (`flake.nix`)
-и Homebrew лежат в `packaging/` и `nix/`, но в текущую релизную матрицу не
-входят. Порядок включения и критерии — в
-[плане дистрибуции](docs/plans/distribution.md).
+Скрипты и шаблоны для нативных пакетов и форматов уже лежат в репозитории, но в
+текущую релизную матрицу не входят — их включат после smoke-тестов на реальных
+системах:
+
+- `.deb` — Ubuntu 22.04+, Debian / Mint / Pop!_OS / elementary
+  (`sudo apt install ./rezka_X.Y.Z_amd64.deb`);
+- `.rpm` — Fedora / Bazzite, RHEL / EL, openSUSE
+  (`sudo dnf install ./rezka-X.Y.Z-1.x86_64.rpm`);
+- Flatpak (`flatpak install ./rezka-X.Y.Z.flatpak`);
+- Void (`.xbps` + `repodata`), Gentoo (ebuild + `Manifest`), NixOS
+  (`flake.nix`), Homebrew.
+
+Порядок включения и критерии — в
+[плане дистрибуции](docs/plans/distribution.md); контракт артефактов — в
+[SPEC 014](docs/specs/014-multi-distro-artifacts.md).
 
 ### Arch Linux / CachyOS — сборка из тега
 
@@ -199,9 +175,9 @@ cargo install --git https://github.com/ModernByte/rezka.git --locked --bin rezka
 
 ### Что дальше
 
-Релизная матрица сейчас: Arch/CachyOS, Fedora, Ubuntu, AppImage, Flatpak,
-curl-установщик и собственный pacman-репозиторий. Полный список каналов,
-артефактов и ограничений — в [SPEC 014](docs/specs/014-multi-distro-artifacts.md)
+Релизная матрица сейчас: Arch/CachyOS (собственный pacman-репозиторий),
+AppImage и curl-установщик. Полный список каналов, артефактов и ограничений —
+в [SPEC 014](docs/specs/014-multi-distro-artifacts.md)
 и [`packaging/README.md`](packaging/README.md); отложенные каналы — в
 [плане дистрибуции](docs/plans/distribution.md). AUR (регистрация там сейчас
 закрыта), Chaotic-AUR и CachyOS — там же. Windows и macOS (Intel/ARM) —

@@ -262,10 +262,10 @@
 | ID | Фича | Тип | Приоритет | Спека |
 |----|------|-----|-----------|-------|
 | FR-179 | Портируемый Linux-бинарник `x86_64` (glibc 2.34) на каждый релиз | Обязательно | P2 | [014](../specs/014-multi-distro-artifacts.md) |
-| FR-180 | `.deb` для Ubuntu 22.04+ | Обязательно | P2 | [014](../specs/014-multi-distro-artifacts.md) |
-| FR-181 | `.rpm` для Fedora | Обязательно | P2 | [014](../specs/014-multi-distro-artifacts.md) |
+| FR-180 | `.deb` для Ubuntu 22.04+/Debian | Улучшение | Future | [014](../specs/014-multi-distro-artifacts.md) |
+| FR-181 | `.rpm` для Fedora/EL/openSUSE | Улучшение | Future | [014](../specs/014-multi-distro-artifacts.md) |
 | FR-182 | `.xbps` для Void Linux (glibc) | Улучшение | Future | [014](../specs/014-multi-distro-artifacts.md) |
-| FR-183 | AppImage и Flatpak | Обязательно | P2 | [014](../specs/014-multi-distro-artifacts.md) |
+| FR-183 | AppImage (Flatpak — отложен) | Обязательно | P2 | [014](../specs/014-multi-distro-artifacts.md) |
 | FR-184 | Установка одной командой `curl` и через `cargo install` | Обязательно | P2 | [014](../specs/014-multi-distro-artifacts.md) |
 | FR-185 | Homebrew (Linuxbrew) | Улучшение | Future | [014](../specs/014-multi-distro-artifacts.md) |
 | FR-186 | Gentoo `-bin` ebuild + `Manifest` | Улучшение | Future | [014](../specs/014-multi-distro-artifacts.md) |

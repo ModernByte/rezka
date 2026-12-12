@@ -31,10 +31,7 @@
 | Семейство | Артефакт | Установка |
 |-----------|----------|-----------|
 | Arch / CachyOS / Manjaro / EndeavourOS | `rezka`, `rezka-bin` (pacman) | `pacman -S rezka` / `rezka-bin` |
-| Fedora | `.rpm` | `dnf install ./rezka-*.rpm` |
-| Ubuntu 22.04+ | `.deb` | `apt install ./rezka_*.deb` |
 | Универсально | AppImage | `./rezka-*.AppImage` |
-| Универсально | Flatpak | `flatpak install ./rezka-*.flatpak` |
 | Любой Linux x86_64 | `.tar.gz` + `install.sh` | `curl -fsSL …/install.sh \| sh` |
 | Разработчики | `cargo install` из git | `cargo install --git … --bin rezka` |
 
@@ -42,9 +39,12 @@
 
 | Семейство | Артефакт | Установка |
 |-----------|----------|-----------|
-| Debian / Mint / Pop!_OS / elementary | `.deb` (тот же файл, нужна проверка) | `apt install ./rezka_*.deb` |
+| Fedora / Bazzite | `.rpm` | `dnf install ./rezka-*.rpm` |
+| RHEL / CentOS Stream / Rocky / AlmaLinux | `.rpm` (тот же файл) | `dnf` / `rpm-ostree` |
 | openSUSE Leap / Tumbleweed | `.rpm` (тот же файл) | `zypper install ./rezka-*.rpm` |
-| RHEL / CentOS Stream / Rocky / AlmaLinux / Bazzite | `.rpm` (тот же файл) | `dnf` / `rpm-ostree` |
+| Ubuntu 22.04+ | `.deb` | `apt install ./rezka_*.deb` |
+| Debian / Mint / Pop!_OS / elementary | `.deb` (тот же файл) | `apt install ./rezka_*.deb` |
+| Универсально | Flatpak | `flatpak install ./rezka-*.flatpak` |
 | Void Linux (glibc) | `.xbps` + `x86_64-repodata` | `xbps-install -R <url> rezka` |
 | Gentoo | `-bin` ebuild + `Manifest` | локальный overlay, `emerge rezka-bin` |
 | NixOS | `flake.nix` (сборка из исходников) | `nix run github:ModernByte/rezka` |
@@ -65,15 +65,13 @@
 ```text
 rezka-X.Y.Z-x86_64-linux.tar.gz          # портируемый бинарник + unit + docs
 rezka-X.Y.Z-x86_64-linux.tar.gz.sha256
-rezka_X.Y.Z_amd64.deb
-rezka-X.Y.Z-1.x86_64.rpm
 rezka-X.Y.Z-x86_64.AppImage
-rezka-X.Y.Z.flatpak
 install.sh                               # curl-установщик последней версии
 ```
 
-Отложенные артефакты (`.xbps`, `repodata`, `.rb`, ebuild + `Manifest`) будут
-добавлены к релизу после включения соответствующих job'ов.
+Отложенные артефакты (`.deb`, `.rpm`, `.flatpak`, `.xbps`, `repodata`, `.rb`,
+ebuild + `Manifest`) будут добавлены к релизу после включения соответствующих
+job'ов.
 
 Arch-пакеты (`rezka`, `rezka-bin`) по-прежнему публикуются в `pacman-repo`
 (SPEC 013), а `rezka-bin` собирается из того же портируемого архива.
@@ -132,13 +130,8 @@ cargo install --git https://github.com/ModernByte/rezka.git --locked --bin rezka
 | `portable` | `rockylinux:9` | портируемый бинарник + архив + `.sha256`, проверка glibc ≤ 2.34 |
 | `arch` | `archlinux` | `rezka` из исходников, `namcap`, smoke-install |
 | `arch-bin` | `archlinux` | `rezka-bin` из портируемого архива |
-| `deb` | `ubuntu:24.04` | `.deb` + установка |
-| `deb-install` | `ubuntu:22.04`, `ubuntu:24.04` | установка `.deb` |
-| `rpm` | `rockylinux:9` | `.rpm` + установка (сборочное окружение) |
-| `rpm-install` | `fedora:latest` | установка `.rpm` |
 | `appimage` | `ubuntu:24.04` | AppImage + запуск |
 | `installer` | `ubuntu-latest` | `install.sh`: установка, `--service`, `--uninstall` по локальному URL |
-| `flatpak` | `ubuntu-latest` | `.flatpak`, установка и запуск |
 | `publish` | `archlinux` | подпись Arch-пакетов, загрузка всех ассетов в `vX.Y.Z` |
 
 PR-сборки ничего не публикуют. Каждый job проверяет артефакт (запуск
@@ -147,19 +140,18 @@ PR-сборки ничего не публикуют. Каждый job пров�
 ## Критерии приёмки
 
 - [x] На каждый тег собираются артефакты релизной матрицы: портируемый
-      `.tar.gz` + `.sha256`, `.deb`, `.rpm`, AppImage, Flatpak, `install.sh`,
-      Arch `rezka`/`rezka-bin` в `pacman-repo`.
+      `.tar.gz` + `.sha256`, AppImage, `install.sh`, Arch `rezka`/`rezka-bin`
+      в `pacman-repo`.
 - [x] Портируемый бинарник требует glibc ≤ 2.34 и запускается на Rocky 9,
       Ubuntu 22.04/24.04, Fedora, Arch.
-- [x] `.deb` ставится на Ubuntu 22.04 и 24.04; `rezka --version` работает.
-- [x] `.rpm` ставится на Fedora; `rezka --version` работает.
-- [x] AppImage запускается без установки; Flatpak ставится и запускается.
+- [x] AppImage запускается без установки.
 - [x] `install.sh` ставит последнюю версию без root и проверяет sha256.
 - [x] `cargo install --git … --bin rezka` собирает и ставит бинарник.
 - [x] Инструкции в README и `packaging/README.md` покрывают релизную матрицу
       и отдельно перечисляют отложенные каналы.
-- [ ] Отложенные каналы (FR-182, FR-185…188) включены после smoke-тестов на
-      реальных системах.
+- [ ] Отложенные каналы (`.deb` FR-180, `.rpm` FR-181, Flatpak FR-183,
+      `.xbps`/Homebrew/Gentoo/NixOS FR-182, FR-185…188) включены после
+      smoke-тестов на реальных системах.
 
 ## Открытые вопросы
 

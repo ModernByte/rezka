@@ -3,6 +3,33 @@
 Формат основан на [Keep a Changelog](https://keepachangelog.com/ru/1.1.0/).
 Версионирование — [SemVer](https://semver.org/lang/ru/).
 
+## [0.47.1] - 2026-12-12
+
+### Fixed
+
+- CI: job `portable` (`rockylinux:9`) падал с `exit 127` —
+  `OCI runtime exec failed: … "sh": executable file not found in $PATH`.
+  Образ не задаёт `PATH` в ENV, и после записи в `$GITHUB_PATH` базовые
+  каталоги терялись; теперь системные каталоги возвращаются явно. Из-за этого
+  релиз `v0.47.0` не получил ассетов.
+
+### Changed
+
+- **Релизная матрица сужена** до проверенного минимума: собственный
+  pacman-репозиторий (`rezka`, `rezka-bin`), AppImage и `install.sh`
+  (`curl | sh`, всегда последняя версия). `.deb`, `.rpm` и Flatpak перенесены
+  в отложенные каналы — скрипты остаются в `packaging/`, но CI их пока не
+  собирает и не публикует ([ADR-0029](docs/adr/0029-portable-linux-artifacts.md),
+  [SPEC 014](docs/specs/014-multi-distro-artifacts.md),
+  [план дистрибуции](docs/plans/distribution.md)).
+- README, roadmap, backlog, features и `packaging/README.md` приведены к
+  сужённой матрице.
+
+### Notes
+
+- Rust-код не менялся; тесты — **447**. IPC и `protocol_version` (11) не
+  менялись.
+
 ## [0.47.0] - 2026-12-12
 
 ### Added

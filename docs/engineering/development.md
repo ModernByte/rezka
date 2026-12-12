@@ -13,10 +13,10 @@
 - TUI — заглушка, появится в Phase 2.
 - Phase 2.5: дистрибуция (PKGBUILD, подпись, собственный pacman-репозиторий,
   `rezka-bin`) — сделана.
-- Phase 2.6: мультидистрибутивные артефакты — в релизе `0.47.0`: `.deb`
-  (Ubuntu 22.04+), `.rpm` (Fedora), AppImage, Flatpak, `curl`-установщик;
-  скрипты Debian/EL/openSUSE, Void, Homebrew, Gentoo и NixOS готовы, но
-  отложены. См. [distribution](../plans/distribution.md),
+- Phase 2.6: мультидистрибутивные артефакты — в релизе `0.47.1`: AppImage,
+  `curl`-установщик и пакеты Arch (`rezka`, `rezka-bin`). `.deb`, `.rpm`,
+  Flatpak, Void, Homebrew, Gentoo и NixOS готовы, но отложены. См.
+  [distribution](../plans/distribution.md),
   [SPEC 014](../specs/014-multi-distro-artifacts.md).
 
 Актуальный статус — в [STATUS.md](../../STATUS.md), план — в
