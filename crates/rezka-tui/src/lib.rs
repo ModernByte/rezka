@@ -52,11 +52,56 @@ pub enum PosterMode {
     Ascii,
 }
 
+/// Вид отображения каталога/результатов (`[tui].browse_view`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum BrowseView {
+    /// Сетка постеров.
+    #[default]
+    Grid,
+    /// Список строк.
+    List,
+    /// Таблица: название, страна, жанр, год, рейтинг.
+    Table,
+}
+
+impl BrowseView {
+    /// Следующий вид по кругу.
+    fn next(self) -> Self {
+        match self {
+            BrowseView::Grid => BrowseView::List,
+            BrowseView::List => BrowseView::Table,
+            BrowseView::Table => BrowseView::Grid,
+        }
+    }
+
+    /// Значение для конфига.
+    fn as_str(self) -> &'static str {
+        match self {
+            BrowseView::Grid => "grid",
+            BrowseView::List => "list",
+            BrowseView::Table => "table",
+        }
+    }
+
+    /// Подпись для статуса.
+    fn label(self) -> &'static str {
+        match self {
+            BrowseView::Grid => "сетка",
+            BrowseView::List => "список",
+            BrowseView::Table => "таблица",
+        }
+    }
+}
+
 /// Параметры запуска TUI.
 #[derive(Debug, Clone)]
 pub struct TuiOptions {
     /// Путь к IPC-сокету демона.
     pub socket: PathBuf,
+    /// Путь к конфигу (для сохранения вида).
+    pub config_path: PathBuf,
+    /// Вид каталога/результатов.
+    pub browse_view: BrowseView,
     /// Режим постеров.
     pub posters: PosterMode,
     /// Проверять реальное качество выбранного потока (`[tui].probe_quality`).
@@ -72,6 +117,8 @@ impl TuiOptions {
     pub fn new(socket: PathBuf) -> Self {
         Self {
             socket,
+            config_path: rezka_core::Config::config_path(),
+            browse_view: BrowseView::Grid,
             posters: PosterMode::Auto,
             probe_quality: true,
             rating_concurrency: 6,
@@ -224,6 +271,14 @@ pub(crate) enum SidebarItem {
 }
 
 impl SidebarItem {
+    /// Индекс пункта в списке отображения.
+    pub(crate) fn index(self) -> usize {
+        SidebarItem::all()
+            .iter()
+            .position(|item| *item == self)
+            .unwrap_or(0)
+    }
+
     /// Отображаемая метка (без иконки: иконки рисуются отдельно).
     pub(crate) fn label(self) -> &'static str {
         self.label_text()
@@ -328,6 +383,15 @@ pub(crate) enum GridPoster {
 /// сбой не прятал рейтинг на весь TTL (FR-170).
 pub(crate) type GridRating = Option<f32>;
 
+/// Ленивые метаданные ячейки (страна/жанры) для списка и таблицы.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub(crate) struct GridMeta {
+    /// Страна производства.
+    pub country: Option<String>,
+    /// Жанры.
+    pub genres: Vec<String>,
+}
+
 /// Заблаговременно загруженная страница поиска или раздела (FR-154).
 struct PrefetchedPage {
     /// Ключ: запрос поиска или раздел каталога.
@@ -402,6 +466,12 @@ fn browse_prefetch_key(section: BrowseSection) -> String {
 pub(crate) struct App {
     /// Какая центральная область показана.
     pub(crate) screen: Screen,
+    /// Вид каталога/результатов (сетка/список/таблица).
+    pub(crate) browse_view: BrowseView,
+    /// Откуда открыта карточка (куда вернуться по Esc).
+    pub(crate) return_screen: Screen,
+    /// Путь к конфигу (для сохранения вида).
+    pub(crate) config_path: PathBuf,
     /// Куда направлен фокус ввода.
     pub(crate) focus: Focus,
     /// Блок карточки в фокусе (экран Title).
@@ -464,6 +534,8 @@ pub(crate) struct App {
     pub(crate) browse_inflight: bool,
     /// Рейтинги ячеек сетки по URL: TTL/LRU-кэш (FR-170).
     pub(crate) grid_ratings: TtlCache<String, GridRating>,
+    /// Метаданные ячеек (страна/жанры) для списка/таблицы.
+    pub(crate) grid_meta: TtlCache<String, GridMeta>,
     /// Неудачные запросы рейтинга: короткий TTL, чтобы повторять позже.
     pub(crate) grid_rating_failures: TtlCache<String, ()>,
     /// Идущие загрузки рейтингов: URL → задача (отмена ради слота видимой).
@@ -543,6 +615,9 @@ impl App {
     fn new(picker: Option<Picker>) -> Self {
         Self {
             screen: Screen::Search,
+            browse_view: BrowseView::Grid,
+            return_screen: Screen::Search,
+            config_path: PathBuf::new(),
             focus: Focus::Content,
             title_block: TitleBlock::Quality,
             subtitle_selected: 0,
@@ -573,6 +648,10 @@ impl App {
             browse_has_more: false,
             browse_inflight: false,
             grid_ratings: TtlCache::new(
+                GRID_RATING_CACHE_CAPACITY,
+                Duration::from_secs(GRID_RATING_CACHE_TTL_HOURS * 3600),
+            ),
+            grid_meta: TtlCache::new(
                 GRID_RATING_CACHE_CAPACITY,
                 Duration::from_secs(GRID_RATING_CACHE_TTL_HOURS * 3600),
             ),
@@ -1131,8 +1210,21 @@ impl App {
                     .as_f64()
                     .map(|rating| rating as f32)
                     .or_else(|| value["imdb_rating"].as_f64().map(|rating| rating as f32));
+                let meta = GridMeta {
+                    country: value["country"].as_str().map(str::to_string),
+                    genres: value["genres"]
+                        .as_array()
+                        .map(|genres| {
+                            genres
+                                .iter()
+                                .filter_map(|genre| genre.as_str().map(str::to_string))
+                                .collect()
+                        })
+                        .unwrap_or_default(),
+                };
                 // Успех (в том числе «рейтинга нет») кэшируем по URL независимо
                 // от текущего экрана: при возврате к разделу запрос не нужен.
+                self.grid_meta.insert(url.clone(), meta);
                 self.grid_ratings.insert(url, rating);
             }
             Err(_) => {
@@ -1404,6 +1496,12 @@ pub async fn run(options: TuiOptions) -> Result<(), TuiError> {
         GRID_RATING_CACHE_CAPACITY,
         Duration::from_secs(options.rating_cache_ttl_hours.max(1) * 3600),
     );
+    app.grid_meta = TtlCache::new(
+        GRID_RATING_CACHE_CAPACITY,
+        Duration::from_secs(options.rating_cache_ttl_hours.max(1) * 3600),
+    );
+    app.browse_view = options.browse_view;
+    app.config_path = options.config_path;
     if app.rating_concurrency > 8 {
         app.status = format!(
             "tui.rating_concurrency={} > 8: выше риск 429/Cloudflare",
@@ -1419,6 +1517,10 @@ pub async fn run(options: TuiOptions) -> Result<(), TuiError> {
     let mut live_timer = tokio::time::interval(Duration::from_millis(50));
     let mut last_query = app.query.clone();
     let mut last_edit = Instant::now();
+
+    // Стартуем сразу на «Популярном» и загружаем его.
+    app.sidebar_selected = SidebarItem::index(SidebarItem::Popular);
+    request_browse(&mut app, &tx, &socket, BrowseSection::Popular);
 
     loop {
         terminal.draw(|frame| ui::draw(frame, &mut app))?;
@@ -2242,6 +2344,7 @@ fn handle_browse_key(key: KeyEvent, app: &mut App, tx: &mpsc::UnboundedSender<Ms
             app.focus = Focus::Content;
             app.browse_section = None;
         }
+        KeyCode::Char('v') => cycle_browse_view(app),
         KeyCode::Char('/') | KeyCode::Char('i') => {
             app.screen = Screen::Search;
             app.focus = Focus::Content;
@@ -2289,6 +2392,22 @@ fn handle_browse_key(key: KeyEvent, app: &mut App, tx: &mpsc::UnboundedSender<Ms
     }
 }
 
+/// Переключает вид каталога (сетка → список → таблица) и сохраняет выбор.
+fn cycle_browse_view(app: &mut App) {
+    app.browse_view = app.browse_view.next();
+    app.grid_row_offset = 0;
+    app.grid_visible.clear();
+    if !app.config_path.as_os_str().is_empty() {
+        let value = format!("\"{}\"", app.browse_view.as_str());
+        let _ = rezka_core::Config::set_value(
+            &app.config_path,
+            "tui.browse_view",
+            rezka_core::Config::parse_cli_value(&value),
+        );
+    }
+    app.status = format!("вид: {}", app.browse_view.label());
+}
+
 fn open_title(app: &mut App, tx: &mpsc::UnboundedSender<Msg>, socket: &Path) {
     let Some(url) = app
         .results
@@ -2299,6 +2418,7 @@ fn open_title(app: &mut App, tx: &mpsc::UnboundedSender<Msg>, socket: &Path) {
         app.status = "сначала выберите результат поиска".to_string();
         return;
     };
+    app.return_screen = app.screen;
     app.loading = true;
     spawn_call(
         socket,
@@ -2314,7 +2434,7 @@ fn handle_title_key(key: KeyEvent, app: &mut App, tx: &mpsc::UnboundedSender<Msg
         KeyCode::Char('q') => app.quit = true,
         KeyCode::Char('?') => app.help = true,
         KeyCode::Esc => {
-            app.screen = Screen::Search;
+            app.screen = app.return_screen;
             app.focus = Focus::Content;
         }
         KeyCode::Left | KeyCode::Char('h') => cycle_title_block(app, -1),
@@ -3120,7 +3240,10 @@ fn plan_grid_posters(
 /// [`GRID_POSTER_CONCURRENCY`] одновременных загрузок; слот для видимой ячейки
 /// освобождается отменой загрузки, ушедшей из видимой области.
 fn request_grid_posters(app: &mut App, tx: &mpsc::UnboundedSender<Msg>, socket: &Path) {
-    let visible = if app.screen == Screen::Browse && app.picker.is_some() {
+    let visible = if app.screen == Screen::Browse
+        && app.browse_view == BrowseView::Grid
+        && app.picker.is_some()
+    {
         app.visible_poster_urls()
     } else {
         Vec::new()
@@ -3214,6 +3337,37 @@ mod tests {
             build_picker(PosterMode::Ascii).map(|p| p.protocol_type()),
             Some(ProtocolType::Halfblocks)
         );
+    }
+
+    #[test]
+    fn browse_view_cycles_grid_list_table() {
+        let mut app = App::new(None);
+        app.config_path = PathBuf::new();
+        assert_eq!(app.browse_view, BrowseView::Grid);
+        cycle_browse_view(&mut app);
+        assert_eq!(app.browse_view, BrowseView::List);
+        cycle_browse_view(&mut app);
+        assert_eq!(app.browse_view, BrowseView::Table);
+        cycle_browse_view(&mut app);
+        assert_eq!(app.browse_view, BrowseView::Grid);
+    }
+
+    #[test]
+    fn title_escape_returns_to_originating_screen() {
+        let (tx, _rx) = mpsc::unbounded_channel();
+        let socket = PathBuf::from("/tmp/rezka-test.sock");
+        let press = |code| KeyEvent::new(code, KeyModifiers::NONE);
+
+        let mut app = App::new(None);
+        app.screen = Screen::Title;
+        app.return_screen = Screen::Browse;
+        handle_title_key(press(KeyCode::Esc), &mut app, &tx, &socket);
+        assert_eq!(app.screen, Screen::Browse);
+
+        app.screen = Screen::Title;
+        app.return_screen = Screen::Search;
+        handle_title_key(press(KeyCode::Esc), &mut app, &tx, &socket);
+        assert_eq!(app.screen, Screen::Search);
     }
 
     #[test]

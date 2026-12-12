@@ -41,6 +41,12 @@ async fn main() -> ExitCode {
             let config = Config::load_or_default(&config_path).unwrap_or_default();
             let options = rezka_tui::TuiOptions {
                 socket: socket.clone(),
+                config_path: config_path.clone(),
+                browse_view: match config.tui.browse_view {
+                    rezka_core::BrowseView::Grid => rezka_tui::BrowseView::Grid,
+                    rezka_core::BrowseView::List => rezka_tui::BrowseView::List,
+                    rezka_core::BrowseView::Table => rezka_tui::BrowseView::Table,
+                },
                 posters: poster_mode(config.tui.posters),
                 probe_quality: config.tui.probe_quality,
                 rating_concurrency: config.tui.rating_concurrency,
