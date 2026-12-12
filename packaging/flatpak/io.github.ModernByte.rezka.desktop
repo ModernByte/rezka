@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Rezka
+GenericName=Media Downloader
+Comment=Download movies and series from HDrezka
+Exec=rezka tui
+Icon=io.github.ModernByte.rezka
+Terminal=true
+Categories=Network;FileTransfer;
+Keywords=rezka;hdrezka;download;video;
+StartupNotify=false

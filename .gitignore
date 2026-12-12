@@ -16,6 +16,12 @@
 .idea/
 .vscode/
 
+# Packaging / Nix
+/dist/
+/rendered/
+/result
+/.flatpak-builder/
+
 # Env / secrets
 .env
 *.local

@@ -257,6 +257,32 @@
 
 ---
 
+## 14. Мультидистрибутивные артефакты
+
+| ID | Фича | Тип | Приоритет | Спека |
+|----|------|-----|-----------|-------|
+| FR-179 | Портируемый Linux-бинарник `x86_64` (glibc 2.34) на каждый релиз | Обязательно | P2 | [014](../specs/014-multi-distro-artifacts.md) |
+| FR-180 | `.deb` для Ubuntu 22.04+ | Обязательно | P2 | [014](../specs/014-multi-distro-artifacts.md) |
+| FR-181 | `.rpm` для Fedora | Обязательно | P2 | [014](../specs/014-multi-distro-artifacts.md) |
+| FR-182 | `.xbps` для Void Linux (glibc) | Улучшение | Future | [014](../specs/014-multi-distro-artifacts.md) |
+| FR-183 | AppImage и Flatpak | Обязательно | P2 | [014](../specs/014-multi-distro-artifacts.md) |
+| FR-184 | Установка одной командой `curl` и через `cargo install` | Обязательно | P2 | [014](../specs/014-multi-distro-artifacts.md) |
+| FR-185 | Homebrew (Linuxbrew) | Улучшение | Future | [014](../specs/014-multi-distro-artifacts.md) |
+| FR-186 | Gentoo `-bin` ebuild + `Manifest` | Улучшение | Future | [014](../specs/014-multi-distro-artifacts.md) |
+| FR-187 | NixOS `flake.nix` (сборка из исходников) | Улучшение | Future | [014](../specs/014-multi-distro-artifacts.md) |
+| FR-188 | Debian/Mint/Pop, RHEL/EL/openSUSE/Bazzite: проверка того же `.deb`/`.rpm` | Улучшение | Future | [014](../specs/014-multi-distro-artifacts.md) |
+
+## 15. Кроссплатформенность (после 1.0.0)
+
+| ID | Фича | Тип | Приоритет | Спека |
+|----|------|-----|-----------|-------|
+| FR-175 | Windows `x86_64` (демон/CLI/TUI) | Улучшение | Future | [014](../specs/014-multi-distro-artifacts.md) |
+| FR-176 | Windows `aarch64` | Улучшение | Future | [014](../specs/014-multi-distro-artifacts.md) |
+| FR-177 | macOS Intel (`x86_64`) через Homebrew | Улучшение | Future | [014](../specs/014-multi-distro-artifacts.md) |
+| FR-178 | macOS Apple Silicon (`aarch64`) через Homebrew | Улучшение | Future | [014](../specs/014-multi-distro-artifacts.md) |
+
+---
+
 ## Критерий готовности MVP
 
 MVP = **Phase 0 + 1 + 2** ([roadmap](../plans/roadmap.md)):

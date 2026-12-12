@@ -11,8 +11,13 @@
 - CLI: работают `daemon`, `ping`, `ls`, `status`, `add`, `config`, `doctor`;
   `search`, `pause`/`resume`/`cancel`/`retry` — заглушки.
 - TUI — заглушка, появится в Phase 2.
-- Phase 2.5: дистрибуция (PKGBUILD, подпись, собственный pacman-репозиторий) —
-  запланирована, см. [distribution](../plans/distribution.md).
+- Phase 2.5: дистрибуция (PKGBUILD, подпись, собственный pacman-репозиторий,
+  `rezka-bin`) — сделана.
+- Phase 2.6: мультидистрибутивные артефакты — в релизе `0.47.0`: `.deb`
+  (Ubuntu 22.04+), `.rpm` (Fedora), AppImage, Flatpak, `curl`-установщик;
+  скрипты Debian/EL/openSUSE, Void, Homebrew, Gentoo и NixOS готовы, но
+  отложены. См. [distribution](../plans/distribution.md),
+  [SPEC 014](../specs/014-multi-distro-artifacts.md).
 
 Актуальный статус — в [STATUS.md](../../STATUS.md), план — в
 [roadmap](../plans/roadmap.md).
@@ -102,6 +107,12 @@ rezka --socket /tmp/test.sock --data-dir /tmp/rezka-data daemon
 - Arch/CachyOS — `PKGBUILD`, собственный pacman-репозиторий с подписанными
   пакетами, затем AUR через доверенного мейнтейнера. План и критерии —
   [distribution](../plans/distribution.md), [SPEC 013](../specs/013-distribution.md).
+- Остальные дистрибутивы — один портируемый бинарник (glibc 2.34). В релизе
+  сейчас: `.deb` (Ubuntu 22.04+), `.rpm` (Fedora), AppImage, Flatpak.
+  `.xbps`, Homebrew, Gentoo ebuild + `Manifest` и NixOS-флейк готовы, но
+  отложены ([план](../plans/distribution.md)). Контракт —
+  [SPEC 014](../specs/014-multi-distro-artifacts.md),
+  [packaging/README.md](../../packaging/README.md).
 - При несовместимом изменении IPC — поднять `protocol_version`.
 
 ## Смежный репозиторий: плагин

@@ -108,6 +108,36 @@
 
 ---
 
+## Phase 2.6 — Мультидистрибутивные артефакты · P2
+
+Цель: бинарники и пакеты для всех заявленных дистрибутивов и способов
+установки. Один портируемый бинарник (`rockylinux:9`, glibc **2.34**) и
+тонкие нативные обёртки — [ADR-0029](../adr/0029-portable-linux-artifacts.md),
+[SPEC 014](../specs/014-multi-distro-artifacts.md),
+[план](../plans/distribution.md).
+
+В релиз `0.47.0` включена проверенная матрица; остальные каналы (скрипты
+готовы) отложены, чтобы не растягивать релиз.
+
+- [x] Портируемый `tar.gz` + `install.sh` (curl, `sha256`, без root) —
+  FR-179/184
+- [x] `.deb` — Ubuntu 22.04+ — FR-180
+- [x] `.rpm` — Fedora — FR-181
+- [x] AppImage, Flatpak — FR-183
+- [x] `cargo install --git … --locked --bin rezka` — FR-184
+- [ ] Debian/Mint/Pop, RHEL/EL/openSUSE/Bazzite — проверка того же
+  `.deb`/`.rpm` — FR-188 (отложено)
+- [ ] `.xbps` + `repodata` — Void (glibc) — FR-182 (скрипт готов, отложено)
+- [ ] Homebrew (Linux) — FR-185, Gentoo ebuild + `Manifest` — FR-186,
+  `flake.nix` для NixOS — FR-187 (скрипты/флейк готовы, отложено)
+- [ ] Windows и macOS (Intel/ARM) — FR-175…178, **после `1.0.0`**
+
+**Exit criteria:** на чистой системе каждого семейства ставится релизный
+артефакт, `rezka --version` и `rezka doctor` работают; все ассеты
+публикуются автоматически на тег `vX.Y.Z`.
+
+---
+
 ## Phase 3 — Полный паритет + надёжность · P2
 
 - [ ] aria2c backend — FR-110, [ADR-0005](../adr/0005-downloader-backends.md)
@@ -154,6 +184,8 @@
 
 - **Noctalia-плагин** — в отдельном репозитории `ModernByte/rezka-noctalia`
   (тонкий фронтенд). Здесь — только IPC-контракт.
+- **Windows `x86_64`/`aarch64` и macOS Intel/ARM** — после `1.0.0`
+  (FR-175…178, [SPEC 014](../specs/014-multi-distro-artifacts.md)).
 - Headless fallback для жёсткого Cloudflare
 - Простой web-UI на localhost
 - Плагинная система резолверов

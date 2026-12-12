@@ -36,7 +36,7 @@
 ## Что появится дальше
 
 - субтитры и политики для них;
-- `rezka-bin` + подпись бинарных артефактов;
+- подпись DEB/RPM/xbps/AppImage;
 - property-based и e2e-тесты, `cargo-deny`, coverage;
 - метрики/статистика загрузок.
 
@@ -69,6 +69,12 @@ sudo pacman -Syu             # обновление
 sudo pacman -R rezka         # удаление (конфиг и данные остаются)
 ```
 
+Юнит сам не включается — запустите демон:
+
+```bash
+systemctl --user enable --now rezka.service
+```
+
 Также доступен `rezka-bin` — пакет с готовым бинарным архивом релиза
 (`provides`/`conflicts` с `rezka`, одновременно не ставятся):
 
@@ -88,6 +94,75 @@ sudo pacman -S rezka-bin
 > `rezka doctor`: он перечисляет все бинарники `rezka` в `PATH` и говорит,
 > какой запускается первым.
 
+### Одна команда — любой Linux x86_64
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/ModernByte/rezka/main/packaging/install.sh | sh
+```
+
+Ставит последний релиз в `~/.local/bin` **без root**, проверяет `sha256`,
+по флагу `--service` ставит user-юнит:
+
+```bash
+curl -fsSL …/install.sh | sh -s -- --service
+systemctl --user enable --now rezka.service
+```
+
+`--uninstall` удаляет бинарник и юнит, не трогая конфиг и данные;
+`--version vX.Y.Z` — конкретная версия, `--prefix DIR` — другой префикс.
+
+### Ubuntu 22.04+
+
+```bash
+sudo apt install ./rezka_X.Y.Z_amd64.deb
+```
+
+Пакет требует glibc ≥ 2.34. User-юнит устанавливается, но не включается:
+`systemctl --user enable --now rezka.service`.
+
+Debian, Linux Mint, Pop!_OS и elementary используют тот же `.deb`, но пока не
+входят в релизную матрицу (см. [отложенные каналы](#отложенные-каналы)).
+
+### Fedora
+
+```bash
+sudo dnf install ./rezka-X.Y.Z-1.x86_64.rpm
+```
+
+User-юнит ставится, но не включается:
+`systemctl --user enable --now rezka.service`.
+
+RHEL/EL, openSUSE и Bazzite используют тот же `.rpm`, но пока не входят в
+релизную матрицу.
+
+### AppImage
+
+```bash
+chmod +x rezka-X.Y.Z-x86_64.AppImage
+./rezka-X.Y.Z-x86_64.AppImage tui
+```
+
+AppImage не ставит systemd-юнит — демон запускается вручную
+(`rezka-X.Y.Z-x86_64.AppImage daemon`) или пакетом дистрибутива.
+
+### Flatpak
+
+```bash
+flatpak install ./rezka-X.Y.Z.flatpak
+flatpak run io.github.ModernByte.rezka tui
+```
+
+Flatpak — песочница: демон должен работать на хосте (пакет дистрибутива или
+curl-установщик), приложение подключается к его сокету.
+
+### Отложенные каналы
+
+Готовые скрипты для Debian/EL/openSUSE (`.deb`/`.rpm` без отдельной проверки),
+Void (`.xbps` + `repodata`), Gentoo (ebuild + `Manifest`), NixOS (`flake.nix`)
+и Homebrew лежат в `packaging/` и `nix/`, но в текущую релизную матрицу не
+входят. Порядок включения и критерии — в
+[плане дистрибуции](docs/plans/distribution.md).
+
 ### Arch Linux / CachyOS — сборка из тега
 
 ```bash
@@ -106,7 +181,7 @@ systemctl --user enable --now rezka.service
 Конфиг и данные (`~/.config/rezka`, `~/.local/share/rezka`) в пакет не входят
 и при `pacman -R rezka` не удаляются.
 
-### Из исходников
+### Из исходников и `cargo install`
 
 Нужен [Rust](https://rustup.rs/) 1.89 или новее и Linux.
 
@@ -116,14 +191,21 @@ cd rezka
 cargo build --release
 ```
 
-Готовый бинарник — `target/release/rezka`.
+Готовый бинарник — `target/release/rezka`. Установка в `~/.cargo/bin`:
+
+```bash
+cargo install --git https://github.com/ModernByte/rezka.git --locked --bin rezka
+```
 
 ### Что дальше
 
-Готовится собственный pacman-репозиторий с подписанными пакетами и
-`rezka-bin` (установка без компиляции), затем AUR (регистрация там сейчас
-закрыта) и Chaotic-AUR/CachyOS. Подробности и порядок работ — в
-[плане дистрибуции](docs/plans/distribution.md).
+Релизная матрица сейчас: Arch/CachyOS, Fedora, Ubuntu, AppImage, Flatpak,
+curl-установщик и собственный pacman-репозиторий. Полный список каналов,
+артефактов и ограничений — в [SPEC 014](docs/specs/014-multi-distro-artifacts.md)
+и [`packaging/README.md`](packaging/README.md); отложенные каналы — в
+[плане дистрибуции](docs/plans/distribution.md). AUR (регистрация там сейчас
+закрыта), Chaotic-AUR и CachyOS — там же. Windows и macOS (Intel/ARM) —
+после `1.0.0` ([roadmap](docs/plans/roadmap.md)).
 
 ## Быстрый старт
 

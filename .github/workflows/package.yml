@@ -1,16 +1,24 @@
 name: Package
 
-# Сборка пакетов Arch, подпись и публикация в pacman-репозиторий (FR-142/143).
+# Релизные артефакты Rezka (SPEC 014, ADR-0029).
 #
-# Собираются два пакета:
-#   * `rezka` — из исходников тега (`makepkg`);
-#   * `rezka-bin` — из готового бинарного архива `rezka-$ver-x86_64.tar.gz`,
-#     который этот же workflow прикладывает к релизу `v$ver` (SPEC 013,
-#     ADR-0028). PKGBUILD для него рендерится из `PKGBUILD.in` с настоящим
-#     sha256 архива — в репозитории замороженный PKGBUILD не хранится.
+# Текущая релизная матрица:
+#   * `rezka` и `rezka-bin` (pacman, подписанный `pacman-repo`);
+#   * `.deb` (Ubuntu 22.04+);
+#   * `.rpm` (Fedora);
+#   * AppImage, Flatpak;
+#   * портируемый tar.gz + `sha256` + `install.sh` (curl, всегда последний
+#     релиз).
 #
-# Запуск: по тегу `v*`, вручную (workflow_dispatch) и из workflow Release
-# (reusable workflow — публикация после нового релиза). PR ничего не публикует.
+# Один портируемый бинарник собирается в `rockylinux:9` (glibc 2.34) и
+# упаковывается во все перечисленные форматы.
+#
+# Отложено (скрипты есть в `packaging/`, в релиз пока не входят): Debian,
+# openSUSE/EL, Void (xbps), Gentoo, NixOS, Homebrew. См.
+# `docs/plans/distribution.md`.
+#
+# Запуск: по тегу `v*`, вручную и из workflow Release (reusable).
+# PR ничего не публикует.
 on:
   push:
     tags: ["v*"]
@@ -24,8 +32,43 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
-  build:
-    name: build (arch)
+  portable:
+    name: portable (rocky 9, glibc 2.34)
+    runs-on: ubuntu-latest
+    container: rockylinux:9
+    steps:
+      - uses: actions/checkout@v4
+      - name: Зависимости сборки
+        run: |
+          set -euo pipefail
+          dnf install -y -q gcc gcc-c++ make cmake perl pkgconf-pkg-config \
+            git tar gzip which ca-certificates
+          curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs |
+            sh -s -- -y --profile minimal --no-modify-path
+          echo "$HOME/.cargo/bin" >>"$GITHUB_PATH"
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: ". -> target"
+      - name: Версия тега совпадает с Cargo.toml
+        if: startsWith(github.ref, 'refs/tags/v')
+        run: |
+          set -euo pipefail
+          tag="${GITHUB_REF_NAME#v}"
+          version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n1)
+          [ "$tag" = "$version" ] || { echo "тег $tag ≠ версия $version" >&2; exit 1; }
+      - name: Портируемый бинарник и архив
+        run: sh packaging/portable/build.sh dist
+      - uses: actions/upload-artifact@v4
+        with:
+          name: portable
+          path: |
+            dist/rezka-*-x86_64-linux.tar.gz
+            dist/rezka-*-x86_64-linux.tar.gz.sha256
+          retention-days: 30
+          if-no-files-found: error
+
+  arch:
+    name: arch (source package)
     runs-on: ubuntu-latest
     container: archlinux:latest
     steps:
@@ -34,13 +77,6 @@ jobs:
         run: |
           pacman -Syu --noconfirm --needed base-devel rust git cmake namcap
           useradd -m builder
-      - name: Версия тега совпадает с pkgver
-        if: startsWith(github.ref, 'refs/tags/v')
-        run: |
-          set -euo pipefail
-          tag="${GITHUB_REF_NAME#v}"
-          pkgver=$(sed -n 's/^pkgver=\(.*\)$/\1/p' PKGBUILD | head -n1)
-          [ "$tag" = "$pkgver" ] || { echo "тег $tag ≠ pkgver $pkgver" >&2; exit 1; }
       - name: makepkg
         run: |
           set -euo pipefail
@@ -58,36 +94,15 @@ jobs:
           rezka --version
           rezka doctor
           pacman -R --noconfirm rezka
-      - name: Бинарный архив для rezka-bin
-        run: |
-          set -euo pipefail
-          version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n1)
-          binary=$(find src -path '*/target/release/rezka' -type f | head -n1)
-          [ -n "$binary" ] || { echo "не найден release-бинарник в src/" >&2; exit 1; }
-          name="rezka-$version-x86_64"
-          stage="$GITHUB_WORKSPACE/dist/$name"
-          mkdir -p "$stage"
-          install -m755 "$binary" "$stage/rezka"
-          strip "$stage/rezka" || true
-          install -m644 systemd/rezka.service LICENSE README.md CHANGELOG.md \
-            rezka.install "$stage/"
-          tar -C "$GITHUB_WORKSPACE/dist" -czf "$GITHUB_WORKSPACE/dist/$name.tar.gz" "$name"
-          (cd "$GITHUB_WORKSPACE/dist" && sha256sum "$name.tar.gz" > "$name.tar.gz.sha256")
-          cat "$GITHUB_WORKSPACE/dist/$name.tar.gz.sha256"
       - uses: actions/upload-artifact@v4
         with:
-          name: packages
+          name: arch
           path: "*.pkg.tar.zst"
           retention-days: 30
-      - uses: actions/upload-artifact@v4
-        with:
-          name: bin-dist
-          path: dist/*
-          retention-days: 30
 
-  bin:
-    name: rezka-bin (arch)
-    needs: build
+  arch-bin:
+    name: arch-bin (rezka-bin)
+    needs: portable
     runs-on: ubuntu-latest
     container: archlinux:latest
     steps:
@@ -98,13 +113,13 @@ jobs:
           useradd -m builder
       - uses: actions/download-artifact@v4
         with:
-          name: bin-dist
+          name: portable
           path: dist
       - name: PKGBUILD из шаблона (версия + sha256)
         run: |
           set -euo pipefail
           version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n1)
-          sha256=$(cut -d' ' -f1 "dist/rezka-$version-x86_64.tar.gz.sha256")
+          sha256=$(cut -d' ' -f1 "dist/rezka-$version-x86_64-linux.tar.gz.sha256")
           sh packaging/arch/rezka-bin/render.sh "$version" "$sha256" rendered
           chown -R builder "$GITHUB_WORKSPACE"
           su builder -c "cd '$GITHUB_WORKSPACE/rendered' && makepkg --printsrcinfo > .SRCINFO"
@@ -131,26 +146,211 @@ jobs:
           rezka doctor
           pacman -R --noconfirm rezka-bin
           test ! -e /usr/bin/rezka
-      - name: Ассеты релиза
+      - uses: actions/upload-artifact@v4
+        with:
+          name: arch-bin
+          path: |
+            rendered/*.pkg.tar.zst
+            rendered/PKGBUILD
+            rendered/.SRCINFO
+          retention-days: 30
+          if-no-files-found: error
+          include-hidden-files: true
+
+  deb:
+    name: deb (ubuntu 24.04)
+    needs: portable
+    runs-on: ubuntu-latest
+    container: ubuntu:24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Инструменты
+        run: |
+          apt-get update -qq
+          DEBIAN_FRONTEND=noninteractive apt-get install -y -qq dpkg-dev file ca-certificates >/dev/null
+      - uses: actions/download-artifact@v4
+        with:
+          name: portable
+          path: dist
+      - name: Сборка .deb
+        run: sh packaging/deb/build.sh dist/rezka-*-x86_64-linux.tar.gz dist
+      - name: Установка в чистом контейнере
+        run: |
+          set -euo pipefail
+          DEBIAN_FRONTEND=noninteractive apt-get install -y -qq ./dist/rezka_*.deb >/dev/null
+          rezka --version
+          test -f /usr/lib/systemd/user/rezka.service
+          dpkg -r rezka >/dev/null
+          test ! -e /usr/bin/rezka
+      - uses: actions/upload-artifact@v4
+        with:
+          name: deb
+          path: dist/*.deb
+          retention-days: 30
+
+  deb-install:
+    name: deb install (${{ matrix.image }})
+    needs: deb
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        image: ["ubuntu:22.04", "ubuntu:24.04"]
+    container: ${{ matrix.image }}
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: deb
+          path: dist
+      - name: apt install
+        run: |
+          set -euo pipefail
+          apt-get update -qq
+          DEBIAN_FRONTEND=noninteractive apt-get install -y -qq ./dist/rezka_*.deb >/dev/null
+          rezka --version
+
+  rpm:
+    name: rpm (rocky 9 build, fedora target)
+    needs: portable
+    runs-on: ubuntu-latest
+    container: rockylinux:9
+    steps:
+      - uses: actions/checkout@v4
+      - name: Инструменты
+        run: dnf install -y -q rpm-build tar gzip
+      - uses: actions/download-artifact@v4
+        with:
+          name: portable
+          path: dist
+      - name: Сборка .rpm
+        run: sh packaging/rpm/build.sh dist/rezka-*-x86_64-linux.tar.gz dist
+      - name: Установка в чистом контейнере
+        run: |
+          set -euo pipefail
+          dnf install -y -q ./dist/rezka-*.rpm
+          rezka --version
+          test -f /usr/lib/systemd/user/rezka.service
+          rpm -e rezka
+          test ! -e /usr/bin/rezka
+      - uses: actions/upload-artifact@v4
+        with:
+          name: rpm
+          path: dist/*.rpm
+          retention-days: 30
+
+  rpm-install:
+    name: rpm install (fedora)
+    needs: rpm
+    runs-on: ubuntu-latest
+    container: fedora:latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: rpm
+          path: dist
+      - name: dnf install
+        run: |
+          set -euo pipefail
+          dnf install -y -q ./dist/rezka-*.rpm
+          rezka --version
+
+  appimage:
+    name: appimage
+    needs: portable
+    runs-on: ubuntu-latest
+    container: ubuntu:24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Инструменты
+        run: |
+          apt-get update -qq
+          DEBIAN_FRONTEND=noninteractive apt-get install -y -qq curl file ca-certificates >/dev/null
+          curl -fsSL -o /usr/local/bin/appimagetool \
+            https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage
+          chmod 755 /usr/local/bin/appimagetool
+          /usr/local/bin/appimagetool --appimage-extract-and-run --version >/dev/null
+      - uses: actions/download-artifact@v4
+        with:
+          name: portable
+          path: dist
+      - name: Сборка AppImage
+        env:
+          APPIMAGETOOL: /usr/local/bin/appimagetool
+        run: sh packaging/appimage/build.sh dist/rezka-*-x86_64-linux.tar.gz dist
+      - uses: actions/upload-artifact@v4
+        with:
+          name: appimage
+          path: dist/*.AppImage
+          retention-days: 30
+
+  installer:
+    name: install.sh (curl)
+    needs: portable
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: portable
+          path: dist
+      - name: Установка, сервис и удаление
         run: |
           set -euo pipefail
           version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n1)
-          mkdir -p release
-          cp "dist/rezka-$version-x86_64.tar.gz" release/
-          cp "dist/rezka-$version-x86_64.tar.gz.sha256" release/
-          cp rendered/PKGBUILD "release/rezka-bin-$version-PKGBUILD"
-          cp rendered/.SRCINFO "release/rezka-bin-$version.SRCINFO"
-          cp rendered/*.pkg.tar.zst release/
-          ls -l release
+          export REZKA_BASE_URL="file://$PWD/dist"
+          sh packaging/install.sh --version "v$version" \
+            --prefix "$PWD/prefix" --service
+          "$PWD/prefix/bin/rezka" --version
+          test -f "$HOME/.config/systemd/user/rezka.service"
+          sh packaging/install.sh --version "v$version" \
+            --prefix "$PWD/prefix" --uninstall
+          test ! -e "$PWD/prefix/bin/rezka"
+          test ! -e "$HOME/.config/systemd/user/rezka.service"
+
+  flatpak:
+    name: flatpak
+    needs: portable
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Инструменты и runtime
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq flatpak flatpak-builder >/dev/null
+          flatpak remote-add --user --if-not-exists flathub https://flathub.org/repo/flathub.flatpakrepo
+          flatpak install --user -y --noninteractive flathub \
+            org.freedesktop.Platform//24.08 org.freedesktop.Sdk//24.08
+      - uses: actions/download-artifact@v4
+        with:
+          name: portable
+          path: dist
+      - name: Сборка Flatpak
+        run: sh packaging/flatpak/build.sh dist/rezka-*-x86_64-linux.tar.gz dist
+      - name: Установка и запуск
+        run: |
+          set -euo pipefail
+          flatpak install --user -y --noninteractive ./dist/rezka-*.flatpak
+          flatpak run --command=rezka io.github.ModernByte.rezka --version
       - uses: actions/upload-artifact@v4
         with:
-          name: bin-release
-          path: release/*
+          name: flatpak
+          path: dist/*.flatpak
           retention-days: 30
 
   publish:
     name: sign + publish
-    needs: [build, bin]
+    needs:
+      - portable
+      - arch
+      - arch-bin
+      - deb
+      - deb-install
+      - rpm
+      - rpm-install
+      - appimage
+      - installer
+      - flatpak
     runs-on: ubuntu-latest
     container: archlinux:latest
     env:
@@ -159,14 +359,18 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
         with:
-          name: packages
+          name: arch
           path: ${{ github.workspace }}/packages
       - uses: actions/download-artifact@v4
         with:
-          name: bin-release
+          name: arch-bin
           path: ${{ github.workspace }}/bin-release
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: "{portable,deb,rpm,appimage,flatpak}"
+          path: ${{ github.workspace }}/assorted
+          merge-multiple: true
       - name: Инструменты
-        # git нужен `gh` (даже для работы с релизами).
         run: pacman -Syu --noconfirm --needed gnupg github-cli git
       - name: Импорт ключа подписи
         env:
@@ -183,13 +387,14 @@ jobs:
         run: |
           set -euo pipefail
           cd "$GITHUB_WORKSPACE"
-          echo "cwd=$(pwd)"; ls -la "$GITHUB_WORKSPACE"/packages | head -5
           mkdir -p repo
-          # `--repo` — чтобы `gh` не искал git-репозиторий по рабочему каталогу
-          # (в job-контейнере он может быть не найден).
           if ! gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
             gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --title "pacman repo" \
+              --prerelease \
               --notes "Подписанный pacman-репозиторий Rezka. Установка — packaging/arch/README.md"
+          else
+            # Служебный релиз не должен считаться «последним» для install.sh.
+            gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --prerelease
           fi
           gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --dir repo --clobber || true
       - name: Подпись, база, обрезка старых версий
@@ -202,22 +407,20 @@ jobs:
           cp "$GITHUB_WORKSPACE"/bin-release/*.pkg.tar.zst "$GITHUB_WORKSPACE/packages-all/"
           sh "$GITHUB_WORKSPACE/packaging/arch/publish-repo.sh" \
             "$GITHUB_WORKSPACE/packages-all" "$GITHUB_WORKSPACE/repo" | tee "$GITHUB_WORKSPACE/publish.log"
-      - name: Публикация репозитория
+      - name: Публикация pacman-репозитория
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -euo pipefail
           cd "$GITHUB_WORKSPACE"
-          # Публичный ключ — ассетом, чтобы инструкция `curl … rezka-signing-key.asc` работала.
           cp packaging/arch/keys/rezka-signing-key.asc repo/
           gh release upload "$TAG" "$GITHUB_WORKSPACE"/repo/* --repo "$GITHUB_REPOSITORY" --clobber
-          # `grep` без совпадений возвращает 1 — под `set -e` это валило шаг.
           sed -n 's/^removed: //p' "$GITHUB_WORKSPACE/publish.log" | while IFS= read -r name; do
             [ -n "$name" ] || continue
             gh release delete-asset "$TAG" "$name" --repo "$GITHUB_REPOSITORY" --yes || true
           done
           echo "опубликовано: $(ls -1 repo/*.pkg.tar.zst | wc -l) пакетов"
-      - name: Бинарные артефакты релиза
+      - name: Артефакты релиза
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
@@ -225,14 +428,20 @@ jobs:
           cd "$GITHUB_WORKSPACE"
           version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n1)
           tag="v$version"
+
+          # Имена ассетов без путей: релиз GitHub — плоское хранилище.
+          mkdir -p upload
+          cp assorted/rezka-*-x86_64-linux.tar.gz assorted/rezka-*-x86_64-linux.tar.gz.sha256 upload/
+          cp assorted/*.deb assorted/*.rpm upload/
+          cp assorted/*.AppImage assorted/*.flatpak upload/
+          cp bin-release/PKGBUILD "upload/rezka-bin-$version-PKGBUILD"
+          cp bin-release/.SRCINFO "upload/rezka-bin-$version.SRCINFO"
+          cp packaging/install.sh upload/install.sh
+
           if ! gh release view "$tag" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
             gh release create "$tag" --repo "$GITHUB_REPOSITORY" --title "$tag" \
               --generate-notes --target "$GITHUB_SHA"
           fi
-          gh release upload "$tag" \
-            "$GITHUB_WORKSPACE"/bin-release/rezka-*-x86_64.tar.gz \
-            "$GITHUB_WORKSPACE"/bin-release/rezka-*-x86_64.tar.gz.sha256 \
-            "$GITHUB_WORKSPACE"/bin-release/rezka-bin-*-PKGBUILD \
-            "$GITHUB_WORKSPACE"/bin-release/rezka-bin-*.SRCINFO \
-            --repo "$GITHUB_REPOSITORY" --clobber
-          echo "бинарные артефакты опубликованы в $tag"
+          gh release upload "$tag" upload/* --repo "$GITHUB_REPOSITORY" --clobber
+          echo "артефакты опубликованы в $tag:"
+          ls -1 upload

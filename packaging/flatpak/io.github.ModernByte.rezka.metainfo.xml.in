@@ -1,0 +1,34 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="console-application">
+  <id>io.github.ModernByte.rezka</id>
+  <metadata_license>MIT</metadata_license>
+  <project_license>MIT</project_license>
+  <name>Rezka</name>
+  <summary>Media downloader for HDrezka with daemon, CLI and TUI</summary>
+  <description>
+    <p>
+      Rezka downloads movies and series from HDrezka and its mirrors. It
+      provides a background daemon with a persistent queue, a command line
+      client and a terminal user interface.
+    </p>
+    <p>
+      The Flatpak build is a sandboxed client: it connects to the Rezka daemon
+      running on the host (install it as a distribution package or with the
+      curl installer). The daemon itself needs systemd and is not started from
+      inside the sandbox.
+    </p>
+  </description>
+  <url type="homepage">https://github.com/ModernByte/rezka</url>
+  <url type="vcs-browser">https://github.com/ModernByte/rezka</url>
+  <developer id="io.github.modernbyte">
+    <name>ModernByte</name>
+  </developer>
+  <launchable type="desktop-id">io.github.ModernByte.rezka.desktop</launchable>
+  <provides>
+    <binary>rezka</binary>
+  </provides>
+  <content_rating type="oars-1.1"/>
+  <releases>
+    <release version="@VERSION@" date="2026-12-12"/>
+  </releases>
+</component>

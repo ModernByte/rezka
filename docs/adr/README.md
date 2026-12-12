@@ -53,3 +53,6 @@
 | [0024](0024-remove-downloads-with-files.md) | Удаление загрузок вместе с файлами | accepted |
 | [0025](0025-poster-priority-queue.md) | Приоритетная загрузка постеров сетки | accepted |
 | [0026](0026-page-prefetch.md) | Фоновая предзагрузка следующей страницы | accepted |
+| [0027](0027-rating-priority-queue-and-cache.md) | Приоритеты и кэш загрузки рейтингов | accepted |
+| [0028](0028-binary-release-artifacts.md) | Бинарные артефакты релиза и `rezka-bin` | accepted |
+| [0029](0029-portable-linux-artifacts.md) | Один портируемый Linux-бинарник + нативные обёртки | accepted |
