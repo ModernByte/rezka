@@ -35,7 +35,7 @@
 | Пакет | Источник | Назначение |
 |-------|----------|------------|
 | `rezka` | тег `vX.Y.Z` из GitHub, сборка через `cargo build --release` | основной пакет для Arch/CachyOS |
-| `rezka-bin` | готовый архив `rezka-$pkgver-x86_64.tar.gz` из GitHub Releases | установка без компиляции (AUR/ручная); PKGBUILD рендерится в CI с настоящим `sha256` |
+| `rezka-bin` | готовый архив `rezka-$pkgver-x86_64-linux.tar.gz` из GitHub Releases | установка без компиляции (AUR/ручная); PKGBUILD рендерится в CI с настоящим `sha256` |
 
 Требования к обоим:
 
@@ -86,18 +86,21 @@ sha256sums=('SKIP')
 ## Бинарные артефакты и `rezka-bin`
 
 ARM/Windows и прочие архитектуры — вне области; архив собирается для
-`x86_64` в том же CI, что и пакет `rezka`, из того же коммита тега.
+`x86_64` в отдельном job `portable` (контейнер `rockylinux:9`, glibc 2.34) из
+того же коммита тега. Этот же архив используют все остальные каналы
+([SPEC 014](014-multi-distro-artifacts.md),
+[ADR-0029](../adr/0029-portable-linux-artifacts.md)).
 
 Ассеты релиза `vX.Y.Z`:
 
 ```text
-rezka-X.Y.Z-x86_64.tar.gz
-rezka-X.Y.Z-x86_64.tar.gz.sha256
+rezka-X.Y.Z-x86_64-linux.tar.gz
+rezka-X.Y.Z-x86_64-linux.tar.gz.sha256
 rezka-bin-X.Y.Z-PKGBUILD        # готовый, с реальным sha256
 rezka-bin-X.Y.Z.SRCINFO
 ```
 
-Содержимое архива (`rezka-X.Y.Z-x86_64/`):
+Содержимое архива (`rezka-X.Y.Z-x86_64-linux/`):
 
 ```text
 rezka                 # /usr/bin/rezka, stripped
@@ -105,8 +108,10 @@ rezka.service         # user-юнит
 LICENSE
 README.md
 CHANGELOG.md
-rezka.install         # сообщение post_install/post_upgrade
 ```
+
+`rezka.install` в архив не входит: `render.sh` кладёт его рядом с
+сгенерированным `PKGBUILD`, откуда его читает `makepkg`.
 
 `PKGBUILD` для `rezka-bin` не хранится замороженным: в репозитории лежит
 шаблон `packaging/arch/rezka-bin/PKGBUILD.in`, а `render.sh` подставляет
@@ -156,6 +161,8 @@ Server = https://github.com/ModernByte/rezka/releases/download/pacman-repo
 
 Хранятся последние **5** версий пакетов; база содержит последнюю. Обрезку
 делает `packaging/arch/publish-repo.sh`, workflow удаляет ассеты из релиза.
+Служебный релиз `pacman-repo` помечается **prerelease**, чтобы GitHub не
+считал его «последним» релизом проекта (важно для `install.sh`).
 
 ## Ключ подписи
 
@@ -184,25 +191,30 @@ Workflow [`.github/workflows/package.yml`](../../.github/workflows/package.yml)
 запускается по тегу `v*` и вручную (`workflow_dispatch`); PR-сборки ничего не
 подписывают и не публикуют.
 
-`build` (контейнер `archlinux:latest`):
+`portable` (контейнер `rockylinux:9`, glibc 2.34):
 
-1. `makepkg -f` из тега (для тегов дополнительно проверяется
-   `pkgver == версия тега`);
+1. `cargo build --release --locked` из тега (для тегов проверяется
+   `версия == версия тега`);
+2. `strip`, проверка максимально требуемой glibc (≤ 2.34);
+3. архив `rezka-$ver-x86_64-linux.tar.gz` + `sha256`;
+4. артефакт `portable`.
+
+`arch` (контейнер `archlinux:latest`):
+
+1. `makepkg -f` из тега;
 2. `namcap PKGBUILD` и `namcap *.pkg.tar.zst`;
 3. установка пакета в том же чистом контейнере: `rezka --version`,
    `rezka doctor`;
-4. сборка бинарного архива `rezka-$ver-x86_64.tar.gz` из уже собранного
-   бинарника + `sha256`;
-5. артефакты `packages` и `bin-dist` (30 дней).
+4. артефакт `arch`.
 
-`bin` (контейнер `archlinux:latest`, зависит от `build`):
+`arch-bin` (контейнер `archlinux:latest`, зависит от `portable`):
 
 1. рендер `PKGBUILD`/`.SRCINFO` для `rezka-bin` из шаблона с версией и
    `sha256` архива;
 2. `makepkg` для `rezka-bin` (архив берётся из `SRCDEST`, без скачивания);
 3. `namcap`; проверка `conflicts`/`provides` по `.PKGINFO`; установка и
    удаление пакета в чистом контейнере;
-4. артефакт `bin-release` (пакет, архив, сумма, готовые PKGBUILD и `.SRCINFO`).
+4. артефакт `arch-bin` (пакет, готовые PKGBUILD и `.SRCINFO`).
 
 `publish`:
 
@@ -211,10 +223,12 @@ Workflow [`.github/workflows/package.yml`](../../.github/workflows/package.yml)
 3. `publish-repo.sh`: подпись каждого пакета (`rezka` и `rezka-bin`),
    `repo-add --sign`, копии базы, обрезка до последних 5 версий каждого пакета;
 4. загрузка ассетов и удаление выброшенных версий;
-5. загрузка бинарных артефактов (архив, `.sha256`, PKGBUILD, `.SRCINFO`) в
-   релиз `vX.Y.Z`.
+5. загрузка всех релизных ассетов в `vX.Y.Z`: портируемый архив + `.sha256`,
+   `.deb`, `.rpm`, `.xbps` + `repodata`, AppImage, Flatpak, Homebrew,
+   Gentoo ebuild + `Manifest`, `install.sh`, а также готовые
+   PKGBUILD/`.SRCINFO`.
 
-## CI и проверки
+## Проверки пакета Arch
 
 Сборка запускается по тегу `v*` и вручную (`workflow_dispatch`).
 

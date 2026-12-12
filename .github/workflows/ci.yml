@@ -46,17 +46,29 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - name: pkgver совпадает с Cargo.toml и .SRCINFO
         run: sh packaging/arch/check-pkgver.sh
-      - name: скрипты упаковки и шаблон rezka-bin
+      - name: скрипты упаковки и рендер шаблонов
         run: |
           set -eu
-          sh -n packaging/arch/check-pkgver.sh
-          sh -n packaging/arch/publish-repo.sh
-          sh -n packaging/arch/rezka-bin/render.sh
+          for s in $(find packaging -name '*.sh' -type f | sort); do
+            sh -n "$s"
+          done
           out=$(mktemp -d)
           sha=$(printf '%064d' 0)
-          sh packaging/arch/rezka-bin/render.sh 0.0.0 "$sha" "$out"
-          grep -qx 'pkgver=0.0.0' "$out/PKGBUILD"
-          grep -Fqx "sha256sums=('$sha')" "$out/PKGBUILD"
-          test -f "$out/rezka.install"
+          sh packaging/arch/rezka-bin/render.sh 0.0.0 "$sha" "$out/arch"
+          grep -qx 'pkgver=0.0.0' "$out/arch/PKGBUILD"
+          grep -Fqx "sha256sums=('$sha')" "$out/arch/PKGBUILD"
+          test -f "$out/arch/rezka.install"
+
+          version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n1)
+          sh packaging/homebrew/render.sh "$sha" "$out/homebrew"
+          grep -q "url \"https://github.com/ModernByte/rezka/releases/download/v$version/" \
+            "$out/homebrew/rezka-$version.rb"
+          grep -q "sha256 \"$sha\"" "$out/homebrew/rezka-$version.rb"
+
+          tar -C "$out" -czf "$out/rezka-$version-x86_64-linux.tar.gz" --files-from /dev/null
+          sh packaging/gentoo/render.sh "$out/rezka-$version-x86_64-linux.tar.gz" "$out/gentoo"
+          test -f "$out/gentoo/rezka-bin-$version.ebuild"
+          grep -q '^DIST rezka-bin-' "$out/gentoo/Manifest"
+          grep -q '^EBUILD rezka-bin-' "$out/gentoo/Manifest"
       - name: Cargo.lock актуален (иначе makepkg --locked упадёт)
         run: cargo metadata --locked --format-version 1 > /dev/null

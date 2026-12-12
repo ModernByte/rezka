@@ -1,0 +1,48 @@
+# Манифест Flatpak Rezka (SPEC 014, ADR-0029).
+#
+# Собирается из готового портируемого бинарника: `packaging/flatpak/build.sh`
+# раскладывает бинарник и метаданные рядом с манифестом, затем запускает
+# `flatpak-builder`. Источники — локальные файлы, поэтому манифест не зависит
+# от версии.
+app-id: io.github.ModernByte.rezka
+runtime: org.freedesktop.Platform
+runtime-version: '24.08'
+sdk: org.freedesktop.Sdk
+command: rezka
+finish-args:
+  # Демон работает на хосте и слушает $XDG_RUNTIME_DIR/rezka.sock.
+  - --share=network
+  - --filesystem=xdg-run/rezka.sock
+  # Конфиг/данные хоста, чтобы TUI видел те же настройки и загрузки.
+  - --filesystem=xdg-config/rezka:ro
+  - --filesystem=xdg-data/rezka
+  - --filesystem=xdg-download
+modules:
+  - name: rezka
+    buildsystem: simple
+    build-commands:
+      - install -Dm755 rezka /app/bin/rezka
+      - install -Dm644 rezka.service /app/lib/systemd/user/rezka.service
+      - install -Dm644 io.github.ModernByte.rezka.desktop /app/share/applications/io.github.ModernByte.rezka.desktop
+      - install -Dm644 io.github.ModernByte.rezka.metainfo.xml /app/share/metainfo/io.github.ModernByte.rezka.metainfo.xml
+      - install -Dm644 io.github.ModernByte.rezka.svg /app/share/icons/hicolor/scalable/apps/io.github.ModernByte.rezka.svg
+      - install -Dm644 LICENSE /app/share/licenses/io.github.ModernByte.rezka/LICENSE
+      - install -Dm644 README.md /app/share/doc/io.github.ModernByte.rezka/README.md
+      - install -Dm644 CHANGELOG.md /app/share/doc/io.github.ModernByte.rezka/CHANGELOG.md
+    sources:
+      - type: file
+        path: rezka
+      - type: file
+        path: rezka.service
+      - type: file
+        path: LICENSE
+      - type: file
+        path: README.md
+      - type: file
+        path: CHANGELOG.md
+      - type: file
+        path: io.github.ModernByte.rezka.desktop
+      - type: file
+        path: io.github.ModernByte.rezka.metainfo.xml
+      - type: file
+        path: io.github.ModernByte.rezka.svg

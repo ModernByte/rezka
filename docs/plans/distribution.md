@@ -1,9 +1,13 @@
 # План дистрибуции Rezka
 
-Рабочий план упаковки и доставки для Arch Linux и производных. Решение —
-[ADR-0013](../adr/0013-distribution-channels.md), контракт —
-[SPEC 013](../specs/013-distribution.md), требования — FR-140…FR-148 в
-[features](../product/features.md).
+Рабочий план упаковки и доставки для Linux-дистрибутивов (Arch и производные,
+Debian/Ubuntu, Fedora/EL/openSUSE, Void, Gentoo, NixOS) и универсальных
+форматов (AppImage, Flatpak, Homebrew, `curl`-установщик). Решение —
+[ADR-0013](../adr/0013-distribution-channels.md) и
+[ADR-0029](../adr/0029-portable-linux-artifacts.md), контракты —
+[SPEC 013](../specs/013-distribution.md) и
+[SPEC 014](../specs/014-multi-distro-artifacts.md), требования —
+FR-140…FR-148 и FR-179…FR-184 в [features](../product/features.md).
 
 ## Почему не только AUR
 
@@ -95,7 +99,7 @@ AUR остаётся желаемым каналом, но по состояни
       удаляет ассеты.
 - [x] `pacman -S rezka` и `pacman -Syu` (0.35.0 → 0.35.1) на чистом
       контейнере с `SigLevel = Required DatabaseOptional`.
-- [x] Бинарный архив `rezka-$ver-x86_64.tar.gz` + `.sha256` и пакет
+- [x] Бинарный архив `rezka-$ver-x86_64-linux.tar.gz` + `.sha256` и пакет
       `rezka-bin` публикуются вместе с релизом (ADR-0028).
 - [ ] Замерить размер и скорость; при лимитах GitHub переехать на R2.
 
@@ -129,13 +133,66 @@ AUR остаётся желаемым каналом, но по состояни
 - [ ] PR/запрос в `CachyOS/CachyOS-PKGBUILDS`.
 - [ ] Проверить сборку их сборочной системой.
 
-### FR-147 — Документация
+## FR-147 — Документация
 
-- [ ] README: честный раздел «Установка» — что доступно сейчас, что готовится.
-- [ ] Отдельная страница: импорт ключа, `pacman.conf`, установка, обновление,
-      удаление, переключение `rezka` ↔ `rezka-bin`.
+- [x] README: раздел «Установка» — `pacman`, одна команда `curl`, `.deb`,
+      `.rpm`, `.xbps`, AppImage, Flatpak, Homebrew, Gentoo, NixOS,
+      `cargo install`; что доступно сейчас.
+- [x] Отдельная страница: импорт ключа, `pacman.conf`, установка, обновление,
+      удаление, переключение `rezka` ↔ `rezka-bin` (`packaging/arch/README.md`).
+- [x] `packaging/README.md` — все каналы, локальная сборка, что проверяет CI.
 - [ ] `CONTRIBUTING.md`: как собрать пакет локально и что проверить в PR.
-- [ ] CHANGELOG: раздел `Packaging` при изменениях упаковки.
+- [x] CHANGELOG: раздел `Packaging` при изменениях упаковки.
+
+## Мультидистрибутивные артефакты (Phase 2.6)
+
+Решение — [ADR-0029](../adr/0029-portable-linux-artifacts.md), контракт —
+[SPEC 014](../specs/014-multi-distro-artifacts.md). Один портируемый бинарник
+(`rockylinux:9`, glibc 2.34) + тонкие обёртки; пересборки в каждом
+дистрибутиве нет.
+
+**Решение от 2026-12-12:** в релиз `v0.47.0` включаем только проверенную
+матрицу, остальные каналы (скрипты уже готовы) откладываем. Это снижает
+риск релиза и не блокирует пользователей основных дистрибутивов.
+
+### В релизе сейчас
+
+| Шаг | Что | Требование |
+|-----|-----|------------|
+| 1 | Портируемая сборка + проверка glibc ≤ 2.34 ✅ | FR-179 |
+| 2 | `rezka` и `rezka-bin` + подписанный pacman-репозиторий ✅ | FR-140…143 |
+| 3 | `.deb` и smoke-install на Ubuntu 22.04 / 24.04 ✅ | FR-180 |
+| 4 | `.rpm` и smoke-install на Fedora ✅ | FR-181 |
+| 5 | AppImage (запуск) и Flatpak (установка + запуск) ✅ | FR-183 |
+| 6 | `install.sh` (curl, всегда последний релиз, sha256, без root) ✅ | FR-184 |
+| 7 | `cargo install --git … --locked --bin rezka` ✅ | FR-184 |
+| 8 | Публикация ассетов в релиз `vX.Y.Z` ✅ | FR-142/143 |
+
+### Отложено (скрипты готовы, CI не собирает)
+
+| Что | Требование | Почему отложено |
+|-----|------------|-----------------|
+| Debian/Mint/Pop!_OS/elementary — тот же `.deb` | FR-188 | нужен smoke-тест на Debian 12, не блокирует Ubuntu |
+| RHEL/CentOS/Rocky/Alma/openSUSE/Bazzite — тот же `.rpm` | FR-188 | нужны smoke-тесты на EL9 и openSUSE |
+| `.xbps` + `repodata` — Void (glibc) | FR-182 | ниша, сначала стабилизируем основные каналы |
+| Homebrew (Linuxbrew) | FR-185 | ниша |
+| Gentoo `-bin` ebuild + `Manifest` | FR-186 | ниша |
+| NixOS `flake.nix` (сборка из исходников) | FR-187 | не публикует бинарник, флейк живёт в репозитории |
+
+Включение канала = добавить job в `.github/workflows/package.yml`, прогнать
+smoke-install на реальном образе и добавить ассет в `publish`. Скрипты и
+шаблоны для всех отложенных каналов уже лежат в `packaging/` и `nix/`, их
+синтаксис проверяется в CI.
+
+Ограничения, зафиксированные осознанно:
+
+- Flatpak — песочница, демон работает на хосте; systemd-user внутри
+  недоступен.
+- NixOS собирает из исходников, отдельный бинарник не публикуется.
+- Void musl, aarch64 и glibc < 2.34 (EL8, Ubuntu 20.04, Debian 11) — вне
+  охвата.
+- Windows и macOS (Intel/ARM) — после `1.0.0`
+  ([roadmap](roadmap.md), FR-175…178).
 
 ## Критерии готовности Phase 2.5
 

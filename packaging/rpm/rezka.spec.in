@@ -1,0 +1,47 @@
+# Шаблон RPM-спеки Rezka (SPEC 014). Рендерится packaging/rpm/build.sh:
+# @VERSION@ и @CHANGELOG_DATE@ подставляются из Cargo.toml и текущей даты.
+# Пакет собирается из портируемого архива релиза (ADR-0029), без компиляции.
+# Пакет собирается из готового (уже stripped) бинарника: debuginfo не нужен,
+# иначе rpmbuild пытается создать пустой debug-пакет и падает.
+%global debug_package %{nil}
+
+Name:           rezka
+Version:        @VERSION@
+Release:        1
+Summary:        Media downloader for HDrezka with daemon, CLI and TUI
+License:        MIT
+URL:            https://github.com/ModernByte/rezka
+Source0:        rezka-%{version}-x86_64-linux.tar.gz
+BuildArch:      x86_64
+Requires:       glibc >= 2.34
+
+%description
+Rezka downloads movies and series from HDrezka and its mirrors. It provides a
+background daemon with a persistent queue, a command line client and a terminal
+user interface. Configuration and downloads live in the user's XDG directories.
+
+The systemd user unit is not enabled automatically; enable it with
+`systemctl --user enable --now rezka.service`.
+
+%prep
+%setup -q -n rezka-%{version}-x86_64-linux
+
+%build
+
+%install
+install -Dm755 rezka %{buildroot}%{_bindir}/rezka
+install -Dm644 rezka.service %{buildroot}%{_prefix}/lib/systemd/user/rezka.service
+install -Dm644 LICENSE %{buildroot}%{_datadir}/licenses/rezka/LICENSE
+install -Dm644 README.md %{buildroot}%{_datadir}/doc/rezka/README.md
+install -Dm644 CHANGELOG.md %{buildroot}%{_datadir}/doc/rezka/CHANGELOG.md
+
+%files
+%{_bindir}/rezka
+%{_prefix}/lib/systemd/user/rezka.service
+%{_datadir}/licenses/rezka/LICENSE
+%{_datadir}/doc/rezka/README.md
+%{_datadir}/doc/rezka/CHANGELOG.md
+
+%changelog
+* @CHANGELOG_DATE@ Yuriy Tretyakov <code_warlord@proton.me> - @VERSION@-1
+- Release @VERSION@.

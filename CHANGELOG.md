@@ -3,6 +3,61 @@
 Формат основан на [Keep a Changelog](https://keepachangelog.com/ru/1.1.0/).
 Версионирование — [SemVer](https://semver.org/lang/ru/).
 
+## [0.47.0] - 2026-12-12
+
+### Added
+
+- **Релизные артефакты и установка одной командой** (FR-179…FR-184,
+  [SPEC 014](docs/specs/014-multi-distro-artifacts.md),
+  [ADR-0029](docs/adr/0029-portable-linux-artifacts.md)). Один портируемый
+  бинарник `x86_64` собирается в `rockylinux:9` (glibc **2.34**) и
+  упаковывается в релизную матрицу:
+  - `rezka` и `rezka-bin` (pacman, подписанный `pacman-repo`);
+  - `.deb` — Ubuntu 22.04+;
+  - `.rpm` — Fedora;
+  - AppImage и Flatpak.
+- **Установка одной командой**: `packaging/install.sh` скачивает портируемый
+  архив **последнего** релиза через GitHub API, проверяет `sha256`, ставит
+  бинарник без root в `~/.local` и по флагу `--service` — user-юнит;
+  `--uninstall` не трогает конфиг и данные. `--version vX.Y.Z` фиксирует
+  версию, `REZKA_BASE_URL`/`REZKA_API_URL` — для зеркал и тестов.
+- **`cargo install`**: `cargo install --git … --locked --bin rezka`.
+- CI: job'ы `portable`, `arch`, `arch-bin`, `deb`, `deb-install`, `rpm`,
+  `rpm-install`, `appimage`, `installer`, `flatpak`, `publish`; smoke-тесты
+  установки и запуска, публикация ассетов в релиз `vX.Y.Z`.
+
+### Deferred
+
+- Скрипты и шаблоны для Debian/Mint/Pop, EL/openSUSE/Bazzite, Void (`.xbps`),
+  Homebrew, Gentoo (`-bin` ebuild + `Manifest`) и NixOS (`flake.nix`) готовы
+  и лежат в `packaging/`/`nix/`, но в релизную матрицу 0.47.0 не входят
+  (FR-182, FR-185…188). Порядок включения —
+  [план дистрибуции](docs/plans/distribution.md).
+
+### Changed
+
+- `rezka-bin` теперь собирается из портируемого архива
+  `rezka-$ver-x86_64-linux.tar.gz` (раньше — из бинарника, собранного на
+  Arch): пакет ставит тот же бинарник, что и остальные каналы.
+- Обрезка pacman-репозитория и публикация ассетов — в одном job `publish`.
+- CI job `packaging` проверяет синтаксис всех упаковочных скриптов и рендер
+  шаблонов `rezka-bin`, Homebrew и Gentoo.
+
+### Docs
+
+- Макеты TUI перенесены в `docs/` (ссылки в SPEC 011 актуализированы),
+  аналитические документы по производительности/фильтрам и ленивой подгрузке
+  рейтингов — в `docs/research/`.
+
+### Notes
+
+- Rust-код не менялся; тесты — **447**. IPC и `protocol_version` (11) не
+  менялись.
+- Flatpak — песочница: демон работает на хосте, приложение подключается к его
+  сокету. NixOS собирает из исходников, отдельный бинарник не публикуется.
+- Windows и macOS (Intel/ARM) — после `1.0.0`
+  ([roadmap](docs/plans/roadmap.md)).
+
 ## [0.46.0] - 2026-12-12
 
 ### Added

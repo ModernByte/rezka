@@ -13,7 +13,7 @@
 
 Нужен второй канал — готовый бинарник:
 
-- архив `rezka-$pkgver-x86_64.tar.gz` в GitHub Releases (FR-142/143);
+- архив `rezka-$pkgver-x86_64-linux.tar.gz` в GitHub Releases (FR-142/143);
 - пакет `rezka-bin`, который ставит этот архив без компиляции.
 
 Проблема — **курица и яйцо с контрольной суммой**. `PKGBUILD` требует
@@ -25,9 +25,12 @@
 ## Решение
 
 - **Архив собирает CI из того же коммита тега**, что и пакет `rezka`:
-  `dist/rezka-$pkgver-x86_64.tar.gz` содержит `rezka`, `rezka.service`,
-  `LICENSE`, `README.md`, `CHANGELOG.md`, `rezka.install`. Бинарник берётся из
-  сборки `makepkg` (без повторной компиляции) и `strip`-ается.
+  `dist/rezka-$pkgver-x86_64-linux.tar.gz` содержит `rezka`, `rezka.service`,
+  `LICENSE`, `README.md`, `CHANGELOG.md`. `rezka.install` кладёт рядом с
+  PKGBUILD `render.sh` (его читает `makepkg`, в архиве он не нужен).
+  С 0.47.0 архив собирается в отдельном job `portable` на `rockylinux:9`
+  ([ADR-0029](0029-portable-linux-artifacts.md)) — тот же бинарник идёт во все
+  остальные каналы.
 - **PKGBUILD `rezka-bin` не хранится замороженным.** В репозитории лежит
   шаблон `packaging/arch/rezka-bin/PKGBUILD.in`; `render.sh` подставляет
   `pkgver` и `sha256`. Рендер и сборка идут в CI релиза, где сумма уже

@@ -21,11 +21,11 @@ provides=('rezka')
 conflicts=('rezka')
 options=('!debug' '!lto')
 install=rezka.install
-source=("rezka-$pkgver-x86_64.tar.gz::$url/releases/download/v$pkgver/rezka-$pkgver-x86_64.tar.gz")
+source=("rezka-$pkgver-x86_64-linux.tar.gz::$url/releases/download/v$pkgver/rezka-$pkgver-x86_64-linux.tar.gz")
 sha256sums=('@SHA256@')
 
 package() {
-  cd "rezka-$pkgver-x86_64"
+  cd "rezka-$pkgver-x86_64-linux"
 
   install -Dm755 rezka "$pkgdir/usr/bin/rezka"
   install -Dm644 rezka.service \

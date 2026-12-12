@@ -75,7 +75,7 @@ Tarball тега не публикуется, а хеш git-клона зави�
 Пакет для установки без компиляции. Архив и готовый PKGBUILD публикуются в
 GitHub Release `vX.Y.Z` ([ADR-0028](../../docs/adr/0028-binary-release-artifacts.md)):
 
-- `rezka-X.Y.Z-x86_64.tar.gz` (+ `.sha256`) — бинарник, юнит, лицензия, docs;
+- `rezka-X.Y.Z-x86_64-linux.tar.gz` (+ `.sha256`) — бинарник, юнит, лицензия, docs;
 - `rezka-bin-X.Y.Z-PKGBUILD`, `rezka-bin-X.Y.Z.SRCINFO` — с реальным `sha256`.
 
 Установка из собственного репозитория (рекомендуется):
@@ -87,7 +87,7 @@ sudo pacman -S rezka-bin
 Установка из ассетов релиза (без своего репозитория):
 
 ```bash
-gh release download vX.Y.Z --pattern 'rezka-bin-*' --pattern 'rezka-*-x86_64.tar.gz*'
+gh release download vX.Y.Z --pattern 'rezka-bin-*' --pattern 'rezka-*-x86_64-linux.tar.gz*'
 mv rezka-bin-X.Y.Z-PKGBUILD PKGBUILD
 mv rezka-bin-X.Y.Z.SRCINFO .SRCINFO
 makepkg -si

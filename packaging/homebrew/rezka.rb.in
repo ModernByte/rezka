@@ -1,0 +1,29 @@
+# Шаблон Homebrew-формулы Rezka (Linuxbrew, SPEC 014).
+# Рендерит packaging/homebrew/render.sh: версия и sha256 берутся из релиза,
+# поэтому формула не хранится замороженной.
+class Rezka < Formula
+  desc "Media downloader for HDrezka with daemon, CLI and TUI"
+  homepage "https://github.com/ModernByte/rezka"
+  url "https://github.com/ModernByte/rezka/releases/download/v@VERSION@/rezka-@VERSION@-x86_64-linux.tar.gz"
+  sha256 "@SHA256@"
+  version "@VERSION@"
+  license "MIT"
+
+  depends_on :linux
+
+  def install
+    bin.install "rezka"
+    pkgshare.install "README.md", "CHANGELOG.md", "LICENSE"
+    (lib/"systemd/user").install "rezka.service"
+  end
+
+  service do
+    run [opt_bin/"rezka", "daemon"]
+    keep_alive true
+    environment_variables RUST_LOG: "info"
+  end
+
+  test do
+    assert_match version.to_s, shell_output("#{bin}/rezka --version")
+  end
+end

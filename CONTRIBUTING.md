@@ -56,6 +56,22 @@ makepkg -si                         # локальная сборка и уст�
 того, как workflow релиза создаст тег. Подробности —
 [packaging/arch/README.md](packaging/arch/README.md).
 
+### Пакеты других дистрибутивов
+
+Все каналы собираются из одного портируемого архива
+`rezka-<ver>-x86_64-linux.tar.gz` (glibc 2.34). В релиз `0.47.0` входят
+`.deb` (Ubuntu 22.04+), `.rpm` (Fedora), AppImage и Flatpak; `.xbps`,
+Homebrew, Gentoo и NixOS готовы, но отложены. Локальные команды и CI —
+[packaging/README.md](packaging/README.md), контракт —
+[SPEC 014](docs/specs/014-multi-distro-artifacts.md):
+
+```bash
+sh packaging/deb/build.sh      dist/rezka-*-x86_64-linux.tar.gz dist
+sh packaging/rpm/build.sh      dist/rezka-*-x86_64-linux.tar.gz dist
+sh packaging/xbps/build.sh     dist/rezka-*-x86_64-linux.tar.gz dist
+sh packaging/gentoo/render.sh  dist/rezka-*-x86_64-linux.tar.gz dist
+```
+
 ## Структура workspace
 
 | Крейт | Ответственность | Состояние |

@@ -1,0 +1,31 @@
+# Шаблон ebuild для бинарного пакета Rezka (SPEC 014).
+# Рендерится packaging/gentoo/render.sh: @VERSION@ из Cargo.toml.
+#
+# Установка через локальный overlay:
+#   mkdir -p /var/db/repos/local/rezka-bin
+#   cp rezka-bin-<ver>.ebuild Manifest /var/db/repos/local/rezka-bin/
+#   emerge --ask rezka-bin
+EAPI=8
+
+DESCRIPTION="Media downloader for HDrezka with daemon, CLI and TUI (binary)"
+HOMEPAGE="https://github.com/ModernByte/rezka"
+SRC_URI="https://github.com/ModernByte/rezka/releases/download/v${PV}/rezka-${PV}-x86_64-linux.tar.gz -> ${P}.tar.gz"
+
+S="${WORKDIR}/rezka-${PV}-x86_64-linux"
+
+LICENSE="MIT"
+SLOT="0"
+KEYWORDS="~amd64"
+RESTRICT="strip"
+RDEPEND=">=sys-libs/glibc-2.34"
+
+QA_PREBUILT="usr/bin/rezka"
+
+src_install() {
+	dobin rezka
+	insinto /usr/lib/systemd/user
+	doins rezka.service
+	dodoc README.md CHANGELOG.md
+	insinto /usr/share/licenses/${PN}
+	doins LICENSE
+}

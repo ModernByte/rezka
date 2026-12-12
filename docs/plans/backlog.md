@@ -121,12 +121,17 @@
 | FR-138 | Горячие клавиши + справка | [011](../specs/011-tui.md) | Done |
 | FR-103 | Фильтры очереди | [011](../specs/011-tui.md) | Todo |
 | FR-140 | `PKGBUILD` + `.SRCINFO`, `makepkg -si` | [013](../specs/013-distribution.md) | Done |
-| FR-141 | GPG-подпись пакетов и базы | [013](../specs/013-distribution.md) | Todo |
-| FR-142 | Собственный pacman-репозиторий | [013](../specs/013-distribution.md) | Todo |
-| FR-143 | CI-сборка пакетов в чистом chroot | [013](../specs/013-distribution.md) | Todo |
+| FR-141 | GPG-подпись пакетов и базы | [013](../specs/013-distribution.md) | Done |
+| FR-142 | Собственный pacman-репозиторий | [013](../specs/013-distribution.md) | Done |
+| FR-143 | CI-сборка пакетов в чистом chroot | [013](../specs/013-distribution.md) | Done |
 | FR-144 | AUR через доверенного мейнтейнера | [013](../specs/013-distribution.md) | Todo |
-| FR-147 | Документация установки/обновления/удаления | [013](../specs/013-distribution.md) | Todo |
-| FR-148 | QA пакета: `namcap`, `pkgctl build`, smoke-install | [013](../specs/013-distribution.md) | Todo |
+| FR-147 | Документация установки/обновления/удаления | [013](../specs/013-distribution.md) | Done |
+| FR-148 | QA пакета: `namcap`, `pkgctl build`, smoke-install | [013](../specs/013-distribution.md) | Done |
+| FR-179 | Портируемый Linux-бинарник `x86_64` (glibc 2.34) | [014](../specs/014-multi-distro-artifacts.md) | Done |
+| FR-180 | `.deb` для Ubuntu 22.04+ | [014](../specs/014-multi-distro-artifacts.md) | Done |
+| FR-181 | `.rpm` для Fedora | [014](../specs/014-multi-distro-artifacts.md) | Done |
+| FR-183 | AppImage и Flatpak | [014](../specs/014-multi-distro-artifacts.md) | Done |
+| FR-184 | Установка одной командой `curl` и через `cargo install` | [014](../specs/014-multi-distro-artifacts.md) | Done |
 | FR-154 | Prefetch следующей страницы поиска/каталога (`has_more`) | [011](../specs/011-tui.md) | Done |
 | FR-169 | Приоритетная очередь рейтингов (выбранная → видимые, лимит 6, отмена ради слота) | [011](../specs/011-tui.md) | Done |
 | FR-170 | Кэш рейтингов TTL/LRU + отдельные негативные ответы | [011](../specs/011-tui.md) | Done |
@@ -203,6 +208,20 @@
 > Требования плагина Noctalia (`PLG-###`) перенесены в репозиторий
 > **`ModernByte/rezka-noctalia`** (`docs/plans/backlog.md`). Здесь остаются
 > только задачи ядра.
+
+| ID | Требование | Спека | Статус |
+|----|------------|-------|--------|
+| FR-175 | Windows `x86_64` (после `1.0.0`) | [014](../specs/014-multi-distro-artifacts.md) | Future |
+| FR-176 | Windows `aarch64` (после `1.0.0`) | [014](../specs/014-multi-distro-artifacts.md) | Future |
+| FR-177 | macOS Intel через Homebrew (после `1.0.0`) | [014](../specs/014-multi-distro-artifacts.md) | Future |
+| FR-178 | macOS Apple Silicon через Homebrew (после `1.0.0`) | [014](../specs/014-multi-distro-artifacts.md) | Future |
+| FR-182 | `.xbps` + `repodata` для Void (glibc) | [014](../specs/014-multi-distro-artifacts.md) | Future |
+| FR-185 | Homebrew (Linuxbrew) | [014](../specs/014-multi-distro-artifacts.md) | Future |
+| FR-186 | Gentoo `-bin` ebuild + `Manifest` | [014](../specs/014-multi-distro-artifacts.md) | Future |
+| FR-187 | NixOS `flake.nix` (сборка из исходников) | [014](../specs/014-multi-distro-artifacts.md) | Future |
+| FR-188 | Debian/Mint/Pop, RHEL/EL/openSUSE/Bazzite: проверка того же `.deb`/`.rpm` | [014](../specs/014-multi-distro-artifacts.md) | Future |
+| — | aarch64 Linux (нужны ARM-раннеры) | [014](../specs/014-multi-distro-artifacts.md) | Future |
+| — | Void musl | [014](../specs/014-multi-distro-artifacts.md) | Future |
 
 ---
 
