@@ -613,6 +613,8 @@ pub(crate) struct App {
     pub(crate) jobs: Vec<Value>,
     /// Выбранная задача в очереди.
     pub(crate) job_selected: usize,
+    /// Показан оверлей деталей выбранной задачи (FR-133).
+    pub(crate) details_open: bool,
     /// Записи истории загрузок (FR-100).
     pub(crate) history: Vec<Value>,
     /// Всего записей истории на демоне.
@@ -733,6 +735,7 @@ impl App {
             voice_selected: 0,
             jobs: Vec::new(),
             job_selected: 0,
+            details_open: false,
             history: Vec::new(),
             history_total: 0,
             history_selected: 0,
@@ -2984,6 +2987,8 @@ fn handle_queue_key(key: KeyEvent, app: &mut App, tx: &mpsc::UnboundedSender<Msg
         }
         KeyCode::Char(' ') => toggle_pause(app, tx, socket),
         KeyCode::Enter => toggle_expanded(app),
+        KeyCode::Char('i') => open_job_details(app),
+        KeyCode::Esc => app.details_open = false,
         KeyCode::Char('c') => control(app, tx, socket, "cancel"),
         KeyCode::Char('r') => control(app, tx, socket, "retry"),
         KeyCode::Char('d') => request_remove(app, true, true),
@@ -3029,6 +3034,19 @@ fn request_history(tx: &mpsc::UnboundedSender<Msg>, socket: &Path) {
         tx.clone(),
         Msg::History,
     );
+}
+
+/// Открывает оверлей деталей выбранной задачи (FR-133).
+fn open_job_details(app: &mut App) {
+    let Some(job) = app.jobs.get(app.job_selected) else {
+        app.status = "в очереди нет задач".to_string();
+        return;
+    };
+    if let Some(id) = job["id"].as_str() {
+        // `expanded_job` заодно триггерит фоновую загрузку `get` (файлы).
+        app.expanded_job = Some(id.to_string());
+        app.details_open = true;
+    }
 }
 
 /// Разворачивает/сворачивает выбранную задачу (серии и их прогресс).
@@ -4800,6 +4818,21 @@ mod tests {
         app.apply_history(Ok(json!({ "items": [], "total": 0 })));
         assert!(app.history.is_empty());
         assert_eq!(app.history_selected, 0);
+    }
+
+    #[test]
+    fn open_job_details_expands_and_flags() {
+        let mut app = App::new(None);
+        app.jobs = vec![json!({ "id": "j1", "title": "A", "status": "completed" })];
+        app.job_selected = 0;
+        open_job_details(&mut app);
+        assert!(app.details_open);
+        assert_eq!(app.expanded_job.as_deref(), Some("j1"));
+
+        app.details_open = false;
+        app.jobs.clear();
+        open_job_details(&mut app);
+        assert!(!app.details_open, "без задач оверлей не открывается");
     }
 
     #[test]

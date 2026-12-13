@@ -47,6 +47,9 @@ pub fn draw(frame: &mut Frame<'_>, app: &mut App) {
     if app.pending_remove.is_some() {
         draw_remove_confirm(frame, area, app);
     }
+    if app.details_open {
+        draw_job_details(frame, area, app);
+    }
     draw_toast(frame, area, app);
 }
 
@@ -2374,6 +2377,7 @@ fn draw_footer(frame: &mut Frame<'_>, area: Rect, app: &App, mode: LayoutMode) {
         key_hints(&[
             ("↑↓", "Задача"),
             ("Enter", "Серии"),
+            ("i", "Детали"),
             ("d", "Удалить"),
             ("D", "Без файлов"),
             ("X", "Очистить"),
@@ -2514,6 +2518,89 @@ fn draw_remove_confirm(frame: &mut Frame<'_>, area: Rect, app: &App) {
     frame.render_widget(Paragraph::new(lines).wrap(Wrap { trim: false }), inner);
 }
 
+/// Оверлей деталей задачи: статус, ошибка и все файлы (FR-133).
+fn draw_job_details(frame: &mut Frame<'_>, area: Rect, app: &App) {
+    let Some(id) = app.expanded_job.as_deref() else {
+        return;
+    };
+    let popup = centered(area, 82, 70);
+    frame.render_widget(Clear, popup);
+
+    let mut lines: Vec<Line> = Vec::new();
+    if let Some(job) = app.jobs.iter().find(|job| job["id"].as_str() == Some(id)) {
+        lines.push(Line::from(Span::styled(
+            job["title"].as_str().unwrap_or("?").to_string(),
+            Style::default()
+                .fg(theme::TEXT)
+                .add_modifier(Modifier::BOLD),
+        )));
+        let status = job["status"].as_str().unwrap_or("?");
+        lines.push(Line::from(vec![
+            Span::styled("статус: ", Style::default().fg(theme::MUTED)),
+            Span::styled(
+                status_label(status).to_string(),
+                Style::default().fg(theme::TEXT),
+            ),
+        ]));
+        if let Some(error) = job["error"].as_str() {
+            lines.push(Line::from(Span::styled(
+                format!("ошибка: {error}"),
+                Style::default().fg(ratatui::style::Color::Rgb(239, 68, 68)),
+            )));
+        }
+    }
+    lines.push(Line::from(""));
+
+    match app.job_details.get(id).and_then(|d| d["files"].as_array()) {
+        Some(files) if !files.is_empty() => {
+            lines.push(Line::from(Span::styled(
+                "Файлы:",
+                Style::default().fg(theme::MUTED),
+            )));
+            for file in files {
+                let status = file["status"].as_str().unwrap_or("?");
+                let (icon, color) = status_icon(status);
+                let label = match (file["season"].as_u64(), file["episode"].as_u64()) {
+                    (Some(season), Some(episode)) => format!("S{season:02}E{episode:02}"),
+                    _ => "Видео".to_string(),
+                };
+                let mut text = format!(" {icon} {label}  {}", status_label(status));
+                if file["kind"].as_str() == Some("subtitle") {
+                    text.push_str("  субтитры");
+                }
+                if let Some(lang) = file["language"].as_str() {
+                    text.push_str(&format!(" [{lang}]"));
+                }
+                let size = file["size_bytes"].as_u64().unwrap_or(0);
+                if size > 0 {
+                    text.push_str(&format!("  {}", format_bytes(size)));
+                }
+                if let Some(name) = file["filename"].as_str() {
+                    text.push_str(&format!("  {name}"));
+                }
+                lines.push(Line::from(Span::styled(text, Style::default().fg(color))));
+            }
+        }
+        _ => lines.push(Line::from(Span::styled(
+            "   загружаем список файлов…",
+            Style::default().fg(theme::MUTED),
+        ))),
+    }
+
+    lines.push(Line::from(""));
+    lines.push(Line::from(Span::styled(
+        "i/Esc — закрыть",
+        Style::default().fg(theme::MUTED),
+    )));
+
+    frame.render_widget(
+        Paragraph::new(Text::from(lines))
+            .wrap(Wrap { trim: false })
+            .block(theme::panel(" Детали задачи ")),
+        popup,
+    );
+}
+
 fn draw_help(frame: &mut Frame<'_>, area: Rect) {
     let popup = centered(area, 60, 60);
     frame.render_widget(Clear, popup);
@@ -2525,6 +2612,7 @@ fn draw_help(frame: &mut Frame<'_>, area: Rect) {
         Line::from("j/k ↑↓   перемещение"),
         Line::from("Space    пауза / возобновить"),
         Line::from("Enter    раскрыть серии в очереди"),
+        Line::from("i        детали задачи (файлы, ошибки)"),
         Line::from("d / D    удалить (с файлами / без)"),
         Line::from("X        очистить очередь"),
         Line::from("c        отменить задачу"),
@@ -2742,6 +2830,32 @@ mod tests {
             assert!(text.contains(label), "в списке нет {label}");
         }
         assert!(text.contains("Качество · 2"), "счётчик списка качеств");
+    }
+
+    #[test]
+    fn job_details_overlay_shows_files_and_error() {
+        let mut app = App::new(None);
+        app.screen = crate::Screen::Queue;
+        app.jobs = vec![json!({
+            "id": "j1", "title": "Матрица", "status": "failed", "error": "сеть",
+            "progress": 0.5, "downloaded_bytes": 100, "files_total": 2,
+        })];
+        app.expanded_job = Some("j1".into());
+        app.job_details.insert(
+            "j1".into(),
+            json!({ "files": [
+                { "id": "a1", "kind": "video", "status": "failed",
+                  "filename": "Матрица.mkv", "downloaded_bytes": 100, "size_bytes": 1000 },
+                { "id": "a2", "kind": "subtitle", "status": "completed", "language": "ru",
+                  "filename": "Матрица.ru.vtt", "downloaded_bytes": 10, "size_bytes": 10 },
+            ]}),
+        );
+        app.details_open = true;
+        let text = buffer_text(&mut app, 150, 60);
+        assert!(text.contains("Детали задачи"), "заголовок оверлея");
+        assert!(text.contains("Матрица.mkv"), "имя файла");
+        assert!(text.contains("субтитры"), "пометка субтитров");
+        assert!(text.contains("сеть"), "ошибка задачи");
     }
 
     #[test]

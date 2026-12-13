@@ -138,7 +138,7 @@
 | FR-110 | aria2c backend | [005](../specs/005-download-engine.md) | Todo |
 | FR-125 | Пагинация результатов поиска | [010](../specs/010-search-and-metadata.md) | Done |
 | FR-127 | Кэш поиска и метаданных | [002](../specs/002-state-store-and-recovery.md) | Done |
-| FR-133 | Экран деталей job/тайтла | [011](../specs/011-tui.md) | Todo |
+| FR-133 | Экран деталей job/тайтла | [011](../specs/011-tui.md) | Done |
 | FR-134 | Управление в TUI | [011](../specs/011-tui.md) | Done |
 | FR-135 | Настройки в TUI | [011](../specs/011-tui.md) | Todo |
 | FR-137 | Постер в терминале | [011](../specs/011-tui.md) | Done |
