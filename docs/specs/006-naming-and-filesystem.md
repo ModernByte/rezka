@@ -88,11 +88,19 @@ movie_subtitle_template = "{{title}} ({{year}}).{{lang}}.{{ext}}"
 ## Ошибки
 
 - Невалидный шаблон → понятная ошибка + подсветка в preview; job не стартует.
+- Статическая проверка синтаксиса — `validate_template` (FR-043): все `{{ … }}`
+  закрыты, имя переменной из `TEMPLATE_VARIABLES`, формат `:0N` только у
+  числовых (`year`/`season`/`episode`) и шириной 1..=16. `Config::validate`
+  прогоняет через неё все шесть шаблонов, поэтому `rezka config set
+  naming.series_template '{{tittle}}'` падает сразу, а не при планировании
+  загрузки. `render` вызывает её же — ошибки конфига и рантайма совпадают.
 - Путь вне `download_root` → `Permanent` ошибка, никогда не создаём файл.
 
 ## Критерии приёмки
 
 - [x] Preview совпадает с реально созданным именем (property-тест).
+- [x] Невалидный шаблон отвергается на `Config::validate`/`config set`
+  (`validate_template`, FR-043).
 - [x] `../` и абсолютные пути в шаблоне не выводят за `download_root`.
 - [x] Коллизия имён разрешается суффиксом, данные не теряются.
 - [x] Отдельная папка тайтла рендерится по шаблону; пустой шаблон — без папки.
@@ -100,8 +108,9 @@ movie_subtitle_template = "{{title}} ({{year}}).{{lang}}.{{ext}}"
 
 ## Реализация (v0.20)
 
-- `rezka_core::naming`: `render`, `sanitize_segment`, `download_root`,
-  `plan_path`, `extension_for`; ошибки `NamingError`.
+- `rezka_core::naming`: `render`, `validate_template`, `TEMPLATE_VARIABLES`,
+  `sanitize_segment`, `download_root`, `plan_path`, `extension_for`; ошибки
+  `NamingError`.
 - Поддержаны все переменные из раздела выше и формат `{{ name:02 }}`;
   неизвестная переменная/незакрытая подстановка — ошибка.
 - Санитизация: управляющие символы и разделители → `_`, обрезка пробелов и

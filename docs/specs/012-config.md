@@ -164,6 +164,10 @@ sections = []                # пусто — все разделы
 - Шаблоны папок `series_folder_template` / `movie_folder_template` могут быть
   пустыми (пустой — папка не создаётся); `replace_spaces` к папкам не
   применяется.
+- Синтаксис **всех** шаблонов проверяется статически (`naming::validate_template`,
+  FR-043): закрытые `{{ … }}`, известная переменная (`TEMPLATE_VARIABLES`),
+  формат `:0N` только у числовых (`year`/`season`/`episode`) и шириной 1..=16.
+  Ошибка вида `naming.movie_template: неизвестная переменная шаблона: nope`.
 
 ## Секция `[daemon]` и `[notify]`
 
@@ -203,6 +207,8 @@ sections = []                # пусто — все разделы
   (FR-006/012/018).
 - [x] `[tui].rating_concurrency` и `rating_cache_ttl_hours` настраивают очередь
   и кэш рейтингов (FR-169/170/171/173); значения ≥ 1, выше 8 — предупреждение.
+- [x] Невалидные шаблоны имён отвергаются на `Config::validate`/`config set`
+  (`naming::validate_template`, FR-043).
 - [x] `[tui].rating_prefetch` включает/выключает прогрев рейтингов следующей
   страницы (FR-174), по умолчанию `true`.
 - [x] `[download].preferred_quality` и `[resolver].preferred_voices` задают

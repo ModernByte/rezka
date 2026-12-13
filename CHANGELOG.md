@@ -3,6 +3,21 @@
 Формат основан на [Keep a Changelog](https://keepachangelog.com/ru/1.1.0/).
 Версионирование — [SemVer](https://semver.org/lang/ru/).
 
+## [0.67.0] - 2026-12-13
+
+### Added
+
+- **Статическая валидация шаблонов имён (FR-043)**: `naming::validate_template`
+  и `TEMPLATE_VARIABLES` — проверяют закрытие `{{ … }}`, известность
+  переменной и формат `:0N` (только числовые, ширина 1..=16). `Config::validate`
+  прогоняет через неё все шесть шаблонов, поэтому
+  `rezka config set naming.series_template '{{tittle}}'` падает сразу;
+  `render` вызывает ту же проверку — ошибки конфига и рантайма совпадают.
+
+### Notes
+
+- Тесты — **550**.
+
 ## [0.66.0] - 2026-12-13
 
 ### Added

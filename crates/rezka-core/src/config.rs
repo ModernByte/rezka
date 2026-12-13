@@ -639,6 +639,8 @@ impl Config {
         if self.naming.create_root_folder && self.naming.root_folder_name.trim().is_empty() {
             errors.push("naming.root_folder_name не может быть пустым".into());
         }
+
+        // Обязательные шаблоны файлов — не пустые.
         for (name, template) in [
             ("naming.movie_template", &self.naming.movie_template),
             ("naming.series_template", &self.naming.series_template),
@@ -650,6 +652,30 @@ impl Config {
         ] {
             if template.trim().is_empty() {
                 errors.push(format!("{name} не может быть пустым"));
+            }
+        }
+
+        // Синтаксис всех шаблонов (включая опциональные folder).
+        // Пустой folder-шаблон валиден: «без отдельной папки».
+        for (name, template) in [
+            ("naming.movie_template", &self.naming.movie_template),
+            ("naming.series_template", &self.naming.series_template),
+            ("naming.subtitle_template", &self.naming.subtitle_template),
+            (
+                "naming.movie_subtitle_template",
+                &self.naming.movie_subtitle_template,
+            ),
+            (
+                "naming.series_folder_template",
+                &self.naming.series_folder_template,
+            ),
+            (
+                "naming.movie_folder_template",
+                &self.naming.movie_folder_template,
+            ),
+        ] {
+            if let Err(err) = crate::naming::validate_template(template) {
+                errors.push(format!("{name}: {err}"));
             }
         }
 
@@ -959,6 +985,32 @@ mod tests {
         assert!(defaults.naming.movie_folder_template.is_empty());
         // Пустые шаблоны папок допустимы: папка просто не создаётся.
         Config::from_toml("[naming]\nmovie_folder_template = \"\"\n").unwrap();
+    }
+
+    #[test]
+    fn invalid_naming_templates_are_rejected() {
+        let err =
+            Config::from_toml("[naming]\nmovie_template = \"{{nope}}.{{ext}}\"\n").unwrap_err();
+        assert!(matches!(err, ConfigError::Invalid(_)));
+        let msg = err.to_string();
+        assert!(
+            msg.contains("naming.movie_template") && msg.contains("nope"),
+            "unexpected message: {msg}"
+        );
+
+        let err = Config::from_toml("[naming]\nseries_template = \"{{title\"\n").unwrap_err();
+        assert!(matches!(err, ConfigError::Invalid(_)));
+
+        let err =
+            Config::from_toml("[naming]\nseries_folder_template = \"{{title:02}}\"\n").unwrap_err();
+        assert!(matches!(err, ConfigError::Invalid(_)));
+
+        // Дефолты и пустой folder-шаблон проходят.
+        Config::default().validate().unwrap();
+        Config::from_toml("[naming]\nmovie_folder_template = \"\"\n")
+            .unwrap()
+            .validate()
+            .unwrap();
     }
 
     #[test]
