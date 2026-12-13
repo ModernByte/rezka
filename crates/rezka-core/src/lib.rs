@@ -15,6 +15,7 @@ pub mod clock;
 pub mod config;
 pub mod event;
 pub mod failure;
+pub mod filter;
 pub mod ids;
 pub mod job;
 pub mod naming;
@@ -36,6 +37,7 @@ pub use event::DomainEvent;
 pub use failure::{
     EpisodeFailAction, FailurePolicy, MissingQualityAction, MissingSubsAction, SubFailAction,
 };
+pub use filter::{FilterAtom, FilterExpr};
 pub use ids::{ArtifactId, JobId, TitleId, VoiceId};
 pub use job::{DownloadJob, ErrorCategory, JobError, JobProgress};
 pub use naming::{
