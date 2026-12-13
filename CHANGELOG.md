@@ -3,6 +3,18 @@
 Формат основан на [Keep a Changelog](https://keepachangelog.com/ru/1.1.0/).
 Версионирование — [SemVer](https://semver.org/lang/ru/).
 
+## [0.69.0] - 2026-12-13
+
+### Added
+
+- **Preview шаблона в TUI (FR-043)**: в редакторе настроек поля `*_template`
+  показывает результат подстановки на примере (`{{title}} ({{year}}).{{ext}}`
+  → `Матрица (1999).mkv`) или ошибку `validate_template` — до сохранения.
+
+### Notes
+
+- Тесты — **553**.
+
 ## [0.68.0] - 2026-12-13
 
 ### Changed

@@ -2022,7 +2022,7 @@ fn draw_settings_edit(frame: &mut Frame<'_>, area: Rect, edit: &crate::SettingsE
     } else {
         "Enter — сохранить · Esc — отмена"
     };
-    let lines = vec![
+    let mut lines = vec![
         Line::from(Span::styled(
             edit.label.clone(),
             Style::default()
@@ -2034,15 +2034,49 @@ fn draw_settings_edit(frame: &mut Frame<'_>, area: Rect, edit: &crate::SettingsE
             Span::styled("> ", Style::default().fg(theme::ACCENT)),
             Span::styled(edit.buffer.clone(), Style::default().fg(theme::TEXT)),
         ]),
-        Line::from(""),
-        Line::from(Span::styled(hint, Style::default().fg(theme::MUTED))),
     ];
+    if edit.key.ends_with("_template") {
+        lines.push(Line::from(""));
+        match template_preview(&edit.buffer) {
+            Ok(name) => lines.push(Line::from(Span::styled(
+                format!("  → {name}"),
+                Style::default().fg(theme::TEAL),
+            ))),
+            Err(err) => lines.push(Line::from(Span::styled(
+                format!("  → {err}"),
+                Style::default().fg(ratatui::style::Color::Rgb(239, 68, 68)),
+            ))),
+        }
+    }
+    lines.push(Line::from(""));
+    lines.push(Line::from(Span::styled(
+        hint,
+        Style::default().fg(theme::MUTED),
+    )));
     frame.render_widget(
         Paragraph::new(Text::from(lines))
             .wrap(Wrap { trim: false })
             .block(theme::panel(" Изменить настройку ")),
         popup,
     );
+}
+
+/// Превью шаблона имени с примером значений (FR-043).
+fn template_preview(template: &str) -> Result<String, String> {
+    rezka_core::validate_template(template).map_err(|err| err.to_string())?;
+    let context = rezka_core::NamingContext {
+        title: "Матрица".into(),
+        original_title: Some("The Matrix".into()),
+        year: Some(1999),
+        season: Some(1),
+        episode: Some(2),
+        episode_title: Some("Пилот".into()),
+        voice: "Дубляж".into(),
+        lang: "ru".into(),
+        quality: "1080p".into(),
+        ext: "mkv".into(),
+    };
+    rezka_core::render(template, &context).map_err(|err| err.to_string())
 }
 
 /// Выпадающий список выбора значения (FR-135).
@@ -3110,6 +3144,20 @@ mod tests {
         assert!(text.contains("Интерфейс"), "заголовок группы полей");
         assert!(text.contains("Рейтингов одновременно"), "подпись поля");
         assert!(text.contains('6'), "значение поля");
+    }
+
+    #[test]
+    fn template_preview_renders_and_reports_errors() {
+        assert_eq!(
+            template_preview("{{title}} ({{year}}).{{ext}}").unwrap(),
+            "Матрица (1999).mkv"
+        );
+        assert_eq!(
+            template_preview("{{title}}_S{{season:02}}E{{episode:02}}.{{ext}}").unwrap(),
+            "Матрица_S01E02.mkv"
+        );
+        assert!(template_preview("{{nope}}.{{ext}}").is_err());
+        assert!(template_preview("{{title:02}}").is_err());
     }
 
     #[test]
