@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="docs/screenshots/banner.webp" alt="Rezka — ваши фильмы офлайн. Надёжный способ скачать фильмы и сериалы с Rezka." width="100%">
+</p>
+
 # Rezka
 
 [![CI](https://github.com/ModernByte/rezka/actions/workflows/ci.yml/badge.svg)](https://github.com/ModernByte/rezka/actions/workflows/ci.yml)
@@ -13,6 +17,18 @@
 > тайтла в TUI, выбор озвучки/качества/диапазона серий, фоновая очередь и
 > скачивание с докачкой. Следите за
 > [релизами](https://github.com/ModernByte/rezka/releases).
+
+---
+
+## Скриншоты
+
+| Каталог — сетка постеров | Каталог — таблица |
+|:---:|:---:|
+| [![Каталог: сетка постеров](docs/screenshots/browse-grid.png)](docs/screenshots/browse-grid.png) | [![Каталог: таблица](docs/screenshots/browse-table.png)](docs/screenshots/browse-table.png) |
+
+| Карточка тайтла | Настройки |
+|:---:|:---:|
+| [![Карточка сериала](docs/screenshots/title-card.png)](docs/screenshots/title-card.png) | [![Настройки](docs/screenshots/settings.png)](docs/screenshots/settings.png) |
 
 ---
 
