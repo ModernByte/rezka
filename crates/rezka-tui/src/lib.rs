@@ -675,6 +675,15 @@ pub(crate) const SETTINGS_GROUPS: &[SettingGroup] = &[
     },
 ];
 
+/// Панель экрана настроек, на которой находится фокус (FR-135).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SettingsPane {
+    /// Список групп.
+    Groups,
+    /// Список полей выбранной группы.
+    Fields,
+}
+
 /// Редактируемое поле настроек: текстовый буфер или степпер.
 pub(crate) struct SettingsEdit {
     /// Ключ конфига.
@@ -828,6 +837,8 @@ pub(crate) struct App {
     pub(crate) settings_group: usize,
     /// Выбранное поле в группе настроек.
     pub(crate) settings_field: usize,
+    /// Панель настроек под фокусом (группы или поля).
+    pub(crate) settings_pane: SettingsPane,
     /// Открытый редактор настройки.
     pub(crate) settings_edit: Option<SettingsEdit>,
     /// Открытый выпадающий список поля `Select`.
@@ -955,6 +966,7 @@ impl App {
             setting_values: HashMap::new(),
             settings_group: 0,
             settings_field: 0,
+            settings_pane: SettingsPane::Groups,
             settings_edit: None,
             settings_select: None,
             settings_confirm_reset: false,
@@ -2377,6 +2389,14 @@ fn handle_key(mut key: KeyEvent, app: &mut App, tx: &mpsc::UnboundedSender<Msg>,
     // Tab/Shift+Tab: на карточке — обход блоков, иначе — sidebar ↔ контент.
     if key.code == KeyCode::Tab || key.code == KeyCode::BackTab {
         let back = key.code == KeyCode::BackTab || key.modifiers.contains(KeyModifiers::SHIFT);
+        // На экране настроек Tab переключает панель «Группы» ↔ «Настройки».
+        if app.screen == Screen::Settings && app.focus == Focus::Content {
+            app.settings_pane = match app.settings_pane {
+                SettingsPane::Groups => SettingsPane::Fields,
+                SettingsPane::Fields => SettingsPane::Groups,
+            };
+            return;
+        }
         if app.focus == Focus::Sidebar {
             app.focus = Focus::Content;
             if app.screen == Screen::Title {
@@ -2474,6 +2494,7 @@ fn activate_sidebar_item(app: &mut App, tx: &mpsc::UnboundedSender<Msg>, socket:
             app.focus = Focus::Content;
             app.settings_group = 0;
             app.settings_field = 0;
+            app.settings_pane = SettingsPane::Groups;
             request_settings(tx, socket);
         }
         _ => {
@@ -3362,13 +3383,39 @@ fn handle_settings_key(
             app.screen = Screen::Search;
             app.input_mode = true;
         }
-        KeyCode::Char('j') | KeyCode::Down => move_settings_field(app, 1),
-        KeyCode::Char('k') | KeyCode::Up => move_settings_field(app, -1),
-        KeyCode::Char('l') | KeyCode::Right => move_settings_group(app, 1),
-        KeyCode::Char('h') | KeyCode::Left => move_settings_group(app, -1),
         KeyCode::Char('r') => request_settings(tx, socket),
         KeyCode::Char('c') => app.settings_confirm_reset = true,
-        KeyCode::Enter | KeyCode::Char(' ') => activate_settings_field(app, tx, socket),
+        KeyCode::Down | KeyCode::Char('j') => match app.settings_pane {
+            SettingsPane::Groups => move_settings_group(app, 1),
+            SettingsPane::Fields => move_settings_field(app, 1),
+        },
+        KeyCode::Up | KeyCode::Char('k') => match app.settings_pane {
+            SettingsPane::Groups => move_settings_group(app, -1),
+            SettingsPane::Fields => move_settings_field(app, -1),
+        },
+        KeyCode::Right | KeyCode::Char('l') => {
+            if app.settings_pane == SettingsPane::Groups {
+                app.settings_pane = SettingsPane::Fields;
+                app.settings_field = 0;
+            }
+        }
+        KeyCode::Left | KeyCode::Char('h') => {
+            if app.settings_pane == SettingsPane::Fields {
+                app.settings_pane = SettingsPane::Groups;
+            }
+        }
+        KeyCode::Esc => {
+            if app.settings_pane == SettingsPane::Fields {
+                app.settings_pane = SettingsPane::Groups;
+            }
+        }
+        KeyCode::Enter | KeyCode::Char(' ') => match app.settings_pane {
+            SettingsPane::Groups => {
+                app.settings_pane = SettingsPane::Fields;
+                app.settings_field = 0;
+            }
+            SettingsPane::Fields => activate_settings_field(app, tx, socket),
+        },
         _ => {}
     }
 }
@@ -5472,6 +5519,29 @@ mod tests {
         assert_eq!(app.settings_field, SETTINGS_GROUPS[0].fields.len() - 1);
         move_settings_field(&mut app, -100);
         assert_eq!(app.settings_field, 0);
+    }
+
+    #[test]
+    fn settings_navigation_follows_pane() {
+        let (tx, _rx) = mpsc::unbounded_channel();
+        let socket = Path::new("/tmp/rezka-test.sock");
+        let mut app = App::new(None);
+        app.screen = Screen::Settings;
+
+        app.settings_pane = SettingsPane::Groups;
+        handle_settings_key(KeyEvent::from(KeyCode::Down), &mut app, &tx, socket);
+        assert_eq!(app.settings_group, 1, "в панели групп вниз меняет группу");
+
+        handle_settings_key(KeyEvent::from(KeyCode::Right), &mut app, &tx, socket);
+        assert_eq!(app.settings_pane, SettingsPane::Fields);
+        assert_eq!(app.settings_field, 0);
+
+        handle_settings_key(KeyEvent::from(KeyCode::Down), &mut app, &tx, socket);
+        assert_eq!(app.settings_field, 1, "в панели полей вниз меняет поле");
+        assert_eq!(app.settings_group, 1, "группа не меняется");
+
+        handle_settings_key(KeyEvent::from(KeyCode::Left), &mut app, &tx, socket);
+        assert_eq!(app.settings_pane, SettingsPane::Groups);
     }
 
     #[test]
