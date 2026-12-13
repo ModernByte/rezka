@@ -53,6 +53,12 @@ pub fn draw(frame: &mut Frame<'_>, app: &mut App) {
     if let Some(edit) = &app.settings_edit {
         draw_settings_edit(frame, area, edit);
     }
+    if let Some(select) = &app.settings_select {
+        draw_settings_select(frame, area, select);
+    }
+    if app.settings_confirm_reset {
+        draw_settings_confirm(frame, area);
+    }
     draw_toast(frame, area, app);
 }
 
@@ -1876,16 +1882,57 @@ fn draw_queue_screen(frame: &mut Frame<'_>, area: Rect, app: &mut App) {
     draw_queue_panel(frame, area, app);
 }
 
-/// Экран настроек (FR-135): список ключей конфига и текущих значений.
+/// Экран настроек (FR-135): группы слева, типизированные поля справа.
 fn draw_settings_screen(frame: &mut Frame<'_>, area: Rect, app: &mut App) {
-    let block = theme::panel(" Настройки ");
-    let inner = block.inner(area);
-    frame.render_widget(block, area);
+    let [groups_area, fields_area] =
+        Layout::horizontal([Constraint::Length(22), Constraint::Min(20)]).areas(area);
 
-    let visible = inner.height as usize;
-    let selected = app.settings_selected.min(crate::SETTINGS_ITEMS.len() - 1);
-    let offset = selected.saturating_sub(visible.saturating_sub(1));
-    for (row, (index, (key, label))) in crate::SETTINGS_ITEMS
+    // Левая колонка — группы.
+    let groups_block = theme::panel(" Группы ");
+    let groups_inner = groups_block.inner(groups_area);
+    frame.render_widget(groups_block, groups_area);
+    let active_group = app.settings_group.min(crate::SETTINGS_GROUPS.len() - 1);
+    for (index, group) in crate::SETTINGS_GROUPS.iter().enumerate() {
+        if index as u16 >= groups_inner.height {
+            break;
+        }
+        let selected = index == active_group;
+        let prefix = if selected { "▌" } else { " " };
+        let style = if selected {
+            Style::default()
+                .fg(theme::ACCENT)
+                .add_modifier(Modifier::BOLD)
+        } else {
+            Style::default().fg(theme::TEXT)
+        };
+        frame.render_widget(
+            Paragraph::new(Line::from(vec![
+                Span::styled(prefix, Style::default().fg(theme::ACCENT)),
+                Span::styled(format!(" {} ", group.title), style),
+            ])),
+            Rect {
+                x: groups_inner.x,
+                y: groups_inner.y + index as u16,
+                width: groups_inner.width,
+                height: 1,
+            },
+        );
+    }
+
+    // Правая колонка — поля выбранной группы.
+    let group = &crate::SETTINGS_GROUPS[active_group];
+    let fields_block = theme::panel(format!(" {} ", group.title));
+    let fields_inner = fields_block.inner(fields_area);
+    frame.render_widget(fields_block, fields_area);
+    if group.fields.is_empty() {
+        return;
+    }
+
+    let visible = fields_inner.height as usize;
+    let selected = app.settings_field.min(group.fields.len() - 1);
+    let offset = selected.saturating_sub(visible.saturating_sub(2));
+    for (row, (index, field)) in group
+        .fields
         .iter()
         .enumerate()
         .skip(offset)
@@ -1894,7 +1941,7 @@ fn draw_settings_screen(frame: &mut Frame<'_>, area: Rect, app: &mut App) {
     {
         let value = app
             .setting_values
-            .get(*key)
+            .get(field.key)
             .cloned()
             .unwrap_or_else(|| "…".to_string());
         let is_selected = index == selected;
@@ -1907,17 +1954,60 @@ fn draw_settings_screen(frame: &mut Frame<'_>, area: Rect, app: &mut App) {
         frame.render_widget(
             Paragraph::new(Line::from(vec![
                 Span::styled(prefix, Style::default().fg(theme::ACCENT)),
-                Span::styled(format!(" {label}  "), Style::default().fg(theme::TEXT)),
-                Span::styled(value, Style::default().fg(theme::TEAL)),
+                Span::styled(
+                    format!(" {:<28}", field.label),
+                    Style::default().fg(theme::TEXT),
+                ),
+                Span::styled(
+                    render_field_control(field, &value),
+                    Style::default().fg(theme::TEAL),
+                ),
             ]))
             .style(row_bg),
             Rect {
-                x: inner.x,
-                y: inner.y + row as u16,
-                width: inner.width,
+                x: fields_inner.x,
+                y: fields_inner.y + row as u16,
+                width: fields_inner.width,
                 height: 1,
             },
         );
+    }
+
+    // Подсказка под активным полем (внизу панели).
+    if fields_inner.height as usize > group.fields.len()
+        && let Some(field) = group.fields.get(selected)
+    {
+        frame.render_widget(
+            Paragraph::new(Line::from(Span::styled(
+                format!(" {}", field.description),
+                Style::default().fg(theme::MUTED),
+            ))),
+            Rect {
+                x: fields_inner.x,
+                y: fields_inner.y + fields_inner.height - 1,
+                width: fields_inner.width,
+                height: 1,
+            },
+        );
+    }
+}
+
+/// Представление значения поля по его типу.
+fn render_field_control(field: &crate::SettingField, value: &str) -> String {
+    match &field.kind {
+        crate::FieldKind::Bool => {
+            if value == "вкл" {
+                "☑ вкл".to_string()
+            } else {
+                "☐ выкл".to_string()
+            }
+        }
+        crate::FieldKind::Select(_) => format!("[ {value} ▾ ]"),
+        crate::FieldKind::Number { .. }
+        | crate::FieldKind::Text { .. }
+        | crate::FieldKind::List => {
+            format!("[ {value} ]")
+        }
     }
 }
 
@@ -1925,6 +2015,13 @@ fn draw_settings_screen(frame: &mut Frame<'_>, area: Rect, app: &mut App) {
 fn draw_settings_edit(frame: &mut Frame<'_>, area: Rect, edit: &crate::SettingsEdit) {
     let popup = centered(area, 70, 30);
     frame.render_widget(Clear, popup);
+    let hint = if edit.number.is_some() {
+        "Enter — сохранить · ↑↓ — ±1 · Esc — отмена"
+    } else if edit.list {
+        "Enter — сохранить · значения через запятую · Esc — отмена"
+    } else {
+        "Enter — сохранить · Esc — отмена"
+    };
     let lines = vec![
         Line::from(Span::styled(
             edit.label.clone(),
@@ -1938,15 +2035,70 @@ fn draw_settings_edit(frame: &mut Frame<'_>, area: Rect, edit: &crate::SettingsE
             Span::styled(edit.buffer.clone(), Style::default().fg(theme::TEXT)),
         ]),
         Line::from(""),
-        Line::from(Span::styled(
-            "Enter — сохранить · Esc — отмена",
-            Style::default().fg(theme::MUTED),
-        )),
+        Line::from(Span::styled(hint, Style::default().fg(theme::MUTED))),
     ];
     frame.render_widget(
         Paragraph::new(Text::from(lines))
             .wrap(Wrap { trim: false })
             .block(theme::panel(" Изменить настройку ")),
+        popup,
+    );
+}
+
+/// Выпадающий список выбора значения (FR-135).
+fn draw_settings_select(frame: &mut Frame<'_>, area: Rect, select: &crate::SettingsSelect) {
+    let popup = centered(area, 40, 40);
+    frame.render_widget(Clear, popup);
+    let mut lines = vec![Line::from(Span::styled(
+        select.key.clone(),
+        Style::default().fg(theme::MUTED),
+    ))];
+    for (index, option) in select.options.iter().enumerate() {
+        let selected = index == select.selected;
+        let prefix = if selected { "▌ " } else { "  " };
+        let style = if selected {
+            Style::default()
+                .fg(theme::ACCENT)
+                .add_modifier(Modifier::BOLD)
+        } else {
+            Style::default().fg(theme::TEXT)
+        };
+        lines.push(Line::from(Span::styled(format!("{prefix}{option}"), style)));
+    }
+    frame.render_widget(
+        Paragraph::new(Text::from(lines)).block(theme::panel(" Значение ")),
+        popup,
+    );
+}
+
+/// Подтверждение полного сброса настроек (FR-135).
+fn draw_settings_confirm(frame: &mut Frame<'_>, area: Rect) {
+    let popup = centered(area, 60, 24);
+    frame.render_widget(Clear, popup);
+    let lines = vec![
+        Line::from("Сбросить все настройки к значениям по умолчанию?"),
+        Line::from(""),
+        Line::from(vec![
+            Span::styled(
+                "[y]",
+                Style::default()
+                    .fg(theme::ACCENT)
+                    .add_modifier(Modifier::BOLD),
+            ),
+            Span::styled(" Да    ", Style::default().fg(theme::TEXT)),
+            Span::styled(
+                "[n]",
+                Style::default()
+                    .fg(theme::ACCENT)
+                    .add_modifier(Modifier::BOLD),
+            ),
+            Span::styled(" Нет", Style::default().fg(theme::TEXT)),
+        ]),
+    ];
+    frame.render_widget(
+        Paragraph::new(Text::from(lines))
+            .wrap(Wrap { trim: false })
+            .block(theme::panel(" Сброс настроек ")),
         popup,
     );
 }
@@ -2946,15 +3098,18 @@ mod tests {
     }
 
     #[test]
-    fn settings_screen_lists_values() {
+    fn settings_screen_lists_groups_and_fields() {
         let mut app = App::new(None);
         app.screen = crate::Screen::Settings;
+        app.settings_group = 3; // «Интерфейс»
         app.setting_values
             .insert("tui.rating_concurrency".into(), "6".into());
         let text = buffer_text(&mut app, 150, 60);
-        assert!(text.contains("Настройки"), "заголовок панели");
-        assert!(text.contains("Рейтингов одновременно"), "подпись настройки");
-        assert!(text.contains('6'), "значение настройки");
+        assert!(text.contains("Группы"), "колонка групп");
+        assert!(text.contains("Загрузка"), "группа в списке");
+        assert!(text.contains("Интерфейс"), "заголовок группы полей");
+        assert!(text.contains("Рейтингов одновременно"), "подпись поля");
+        assert!(text.contains('6'), "значение поля");
     }
 
     #[test]
