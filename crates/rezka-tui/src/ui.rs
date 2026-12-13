@@ -50,6 +50,9 @@ pub fn draw(frame: &mut Frame<'_>, app: &mut App) {
     if app.details_open {
         draw_job_details(frame, area, app);
     }
+    if let Some(edit) = &app.settings_edit {
+        draw_settings_edit(frame, area, edit);
+    }
     draw_toast(frame, area, app);
 }
 
@@ -475,6 +478,7 @@ fn draw_content(frame: &mut Frame<'_>, area: Rect, app: &mut App) {
         Screen::Title => draw_title(frame, area, app),
         Screen::Queue => draw_queue_screen(frame, area, app),
         Screen::History => draw_history_screen(frame, area, app),
+        Screen::Settings => draw_settings_screen(frame, area, app),
     }
 }
 
@@ -1872,6 +1876,81 @@ fn draw_queue_screen(frame: &mut Frame<'_>, area: Rect, app: &mut App) {
     draw_queue_panel(frame, area, app);
 }
 
+/// Экран настроек (FR-135): список ключей конфига и текущих значений.
+fn draw_settings_screen(frame: &mut Frame<'_>, area: Rect, app: &mut App) {
+    let block = theme::panel(" Настройки ");
+    let inner = block.inner(area);
+    frame.render_widget(block, area);
+
+    let visible = inner.height as usize;
+    let selected = app.settings_selected.min(crate::SETTINGS_ITEMS.len() - 1);
+    let offset = selected.saturating_sub(visible.saturating_sub(1));
+    for (row, (index, (key, label))) in crate::SETTINGS_ITEMS
+        .iter()
+        .enumerate()
+        .skip(offset)
+        .take(visible)
+        .enumerate()
+    {
+        let value = app
+            .setting_values
+            .get(*key)
+            .cloned()
+            .unwrap_or_else(|| "…".to_string());
+        let is_selected = index == selected;
+        let prefix = if is_selected { "▌" } else { " " };
+        let row_bg = if is_selected {
+            Style::default().bg(theme::SELECT_BG)
+        } else {
+            Style::default()
+        };
+        frame.render_widget(
+            Paragraph::new(Line::from(vec![
+                Span::styled(prefix, Style::default().fg(theme::ACCENT)),
+                Span::styled(format!(" {label}  "), Style::default().fg(theme::TEXT)),
+                Span::styled(value, Style::default().fg(theme::TEAL)),
+            ]))
+            .style(row_bg),
+            Rect {
+                x: inner.x,
+                y: inner.y + row as u16,
+                width: inner.width,
+                height: 1,
+            },
+        );
+    }
+}
+
+/// Оверлей ввода значения настройки (FR-135).
+fn draw_settings_edit(frame: &mut Frame<'_>, area: Rect, edit: &crate::SettingsEdit) {
+    let popup = centered(area, 70, 30);
+    frame.render_widget(Clear, popup);
+    let lines = vec![
+        Line::from(Span::styled(
+            edit.label.clone(),
+            Style::default()
+                .fg(theme::TEXT)
+                .add_modifier(Modifier::BOLD),
+        )),
+        Line::from(""),
+        Line::from(vec![
+            Span::styled("> ", Style::default().fg(theme::ACCENT)),
+            Span::styled(edit.buffer.clone(), Style::default().fg(theme::TEXT)),
+        ]),
+        Line::from(""),
+        Line::from(Span::styled(
+            "Enter — сохранить · Esc — отмена",
+            Style::default().fg(theme::MUTED),
+        )),
+    ];
+    frame.render_widget(
+        Paragraph::new(Text::from(lines))
+            .wrap(Wrap { trim: false })
+            .block(theme::panel(" Изменить настройку ")),
+        popup,
+    );
+}
+
 /// Экран истории загрузок (FR-100).
 fn draw_history_screen(frame: &mut Frame<'_>, area: Rect, app: &mut App) {
     let block = theme::panel(format!(" История загрузок ({}) ", app.history_total));
@@ -2391,6 +2470,14 @@ fn draw_footer(frame: &mut Frame<'_>, area: Rect, app: &App, mode: LayoutMode) {
             ("/", "Поиск"),
             ("?", "Помощь"),
         ])
+    } else if app.screen == Screen::Settings {
+        key_hints(&[
+            ("↑↓", "Настройка"),
+            ("Enter", "Изменить"),
+            ("r", "Обновить"),
+            ("c", "Сбросить"),
+            ("?", "Помощь"),
+        ])
     } else if mode == LayoutMode::Full {
         key_hints(&[
             ("↑↓", "Навигация"),
@@ -2856,6 +2943,18 @@ mod tests {
         assert!(text.contains("Матрица.mkv"), "имя файла");
         assert!(text.contains("субтитры"), "пометка субтитров");
         assert!(text.contains("сеть"), "ошибка задачи");
+    }
+
+    #[test]
+    fn settings_screen_lists_values() {
+        let mut app = App::new(None);
+        app.screen = crate::Screen::Settings;
+        app.setting_values
+            .insert("tui.rating_concurrency".into(), "6".into());
+        let text = buffer_text(&mut app, 150, 60);
+        assert!(text.contains("Настройки"), "заголовок панели");
+        assert!(text.contains("Рейтингов одновременно"), "подпись настройки");
+        assert!(text.contains('6'), "значение настройки");
     }
 
     #[test]
