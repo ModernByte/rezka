@@ -38,6 +38,18 @@ pub enum Category {
     Anime,
 }
 
+impl Category {
+    /// Строковое представление (как в URL/поиске).
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Category::Film => "film",
+            Category::Series => "series",
+            Category::Cartoon => "cartoon",
+            Category::Anime => "anime",
+        }
+    }
+}
+
 /// Приоритет задачи в очереди.
 #[derive(
     Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize, PartialOrd, Ord,

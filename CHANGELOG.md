@@ -3,6 +3,25 @@
 Формат основан на [Keep a Changelog](https://keepachangelog.com/ru/1.1.0/).
 Версионирование — [SemVer](https://semver.org/lang/ru/).
 
+## [0.66.0] - 2026-12-13
+
+### Added
+
+- **Модель фильтров (FR-163)**: `rezka_core::filter` — `FilterAtom`
+  (категория, год, страна, жанр, рейтинг, название) и `FilterExpr`
+  (`True`/`Atom`/`And`/`Or`/`Not`) с нормализацией, матчером по
+  `SearchResult` и детерминированным `canonical()` для ключа кэша.
+- `Category::as_str()`.
+
+### Changed
+
+- FR-162 (парсинг стран/жанров в выдаче) отмечен выполненным — уже
+  реализован в парсере (SPEC 010).
+
+### Notes
+
+- Тесты — **546**.
+
 ## [0.65.0] - 2026-12-13
 
 ### Added
