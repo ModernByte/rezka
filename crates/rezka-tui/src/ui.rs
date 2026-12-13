@@ -1890,8 +1890,10 @@ fn draw_settings_screen(frame: &mut Frame<'_>, area: Rect, app: &mut App) {
     let groups_focused = app.settings_pane == SettingsPane::Groups;
     let fields_focused = !groups_focused;
 
+    // Левая панель — доля ширины терминала (резиновая).
+    let groups_width = (area.width / 4).clamp(16, 28);
     let [groups_area, fields_area] =
-        Layout::horizontal([Constraint::Length(22), Constraint::Min(20)]).areas(area);
+        Layout::horizontal([Constraint::Length(groups_width), Constraint::Min(20)]).areas(area);
 
     // Левая колонка — группы.
     let groups_block = theme::panel_focused(" Группы ", groups_focused);
@@ -1940,9 +1942,10 @@ fn draw_settings_screen(frame: &mut Frame<'_>, area: Rect, app: &mut App) {
         return;
     }
 
-    let visible = fields_inner.height as usize;
+    let per = SETTING_FIELD_HEIGHT as usize;
+    let visible = (fields_inner.height as usize / per).max(1);
     let selected = app.settings_field.min(group.fields.len() - 1);
-    let offset = selected.saturating_sub(visible.saturating_sub(2));
+    let offset = selected.saturating_sub(visible.saturating_sub(1));
     for (row, (index, field)) in group
         .fields
         .iter()
@@ -1951,62 +1954,69 @@ fn draw_settings_screen(frame: &mut Frame<'_>, area: Rect, app: &mut App) {
         .take(visible)
         .enumerate()
     {
+        let field_area = Rect {
+            x: fields_inner.x,
+            y: fields_inner.y + (row * per) as u16,
+            width: fields_inner.width,
+            height: SETTING_FIELD_HEIGHT,
+        };
+        if field_area.bottom() > fields_inner.bottom() {
+            break;
+        }
         let value = app
             .setting_values
             .get(field.key)
             .cloned()
             .unwrap_or_else(|| "…".to_string());
-        let is_selected = index == selected && fields_focused;
-        let prefix = if is_selected { "▌" } else { " " };
-        let row_bg = if is_selected {
-            Style::default().bg(theme::SELECT_BG)
-        } else {
-            Style::default()
-        };
-        frame.render_widget(
-            Paragraph::new(Line::from(vec![
-                Span::styled(prefix, Style::default().fg(theme::ACCENT)),
-                Span::styled(
-                    format!(" {:<28}", field.label),
-                    Style::default().fg(theme::TEXT),
-                ),
-                Span::styled(
-                    render_field_control(field, &value),
-                    Style::default().fg(theme::TEAL),
-                ),
-            ]))
-            .style(row_bg),
-            Rect {
-                x: fields_inner.x,
-                y: fields_inner.y + row as u16,
-                width: fields_inner.width,
-                height: 1,
-            },
-        );
-    }
-
-    // Подсказка под активным полем (внизу панели).
-    if fields_inner.height as usize > group.fields.len()
-        && let Some(field) = group.fields.get(selected)
-    {
-        frame.render_widget(
-            Paragraph::new(Line::from(Span::styled(
-                format!(" {}", field.description),
-                Style::default().fg(theme::MUTED),
-            ))),
-            Rect {
-                x: fields_inner.x,
-                y: fields_inner.y + fields_inner.height - 1,
-                width: fields_inner.width,
-                height: 1,
-            },
-        );
+        let focused = fields_focused && index == selected;
+        draw_setting_field(frame, field_area, field, &value, focused);
     }
 }
 
-/// Представление значения поля по его типу.
-fn render_field_control(field: &crate::SettingField, value: &str) -> String {
-    match &field.kind {
+/// Высота строки настройки: название/контрол + серое описание.
+const SETTING_FIELD_HEIGHT: u16 = 2;
+
+/// Рисует строку настройки: **название**, серое описание и контрол со значением.
+///
+/// Строка 1 — `▌ Название` слева и контрол справа (значение — акцентным
+/// цветом); строка 2 — серое краткое описание, что это и для чего.
+fn draw_setting_field(
+    frame: &mut Frame<'_>,
+    area: Rect,
+    field: &crate::SettingField,
+    value: &str,
+    focused: bool,
+) {
+    if area.height == 0 || area.width == 0 {
+        return;
+    }
+    let control_width = (area.width / 2).clamp(12, 40);
+    let head = Rect {
+        x: area.x,
+        y: area.y,
+        width: area.width,
+        height: 1,
+    };
+    let [label_area, control_area] =
+        Layout::horizontal([Constraint::Min(10), Constraint::Length(control_width)]).areas(head);
+
+    let prefix = if focused { "▌" } else { " " };
+    let label_style = if focused {
+        Style::default()
+            .fg(theme::TEXT)
+            .add_modifier(Modifier::BOLD)
+    } else {
+        Style::default().fg(theme::TEXT)
+    };
+    frame.render_widget(
+        Paragraph::new(Line::from(vec![
+            Span::styled(prefix, Style::default().fg(theme::ACCENT)),
+            Span::styled(format!(" {}", field.label), label_style),
+        ])),
+        label_area,
+    );
+
+    let control = match &field.kind {
         crate::FieldKind::Bool => {
             if value == "вкл" {
                 "☑ вкл".to_string()
@@ -2015,11 +2025,33 @@ fn render_field_control(field: &crate::SettingField, value: &str) -> String {
             }
         }
         crate::FieldKind::Select(_) => format!("[ {value} ▾ ]"),
-        crate::FieldKind::Number { .. }
-        | crate::FieldKind::Text { .. }
-        | crate::FieldKind::List => {
-            format!("[ {value} ]")
-        }
+        crate::FieldKind::Number { .. } => format!("[ {value} ± ]"),
+        crate::FieldKind::Text { .. } | crate::FieldKind::List => format!("[ {value} ]"),
+    };
+    frame.render_widget(
+        Paragraph::new(Line::from(Span::styled(
+            control,
+            Style::default()
+                .fg(theme::ACCENT)
+                .add_modifier(Modifier::BOLD),
+        )))
+        .alignment(Alignment::Right),
+        control_area,
+    );
+
+    if area.height >= 2 {
+        frame.render_widget(
+            Paragraph::new(Line::from(Span::styled(
+                format!("   {}", field.description),
+                Style::default().fg(theme::MUTED),
+            ))),
+            Rect {
+                x: area.x,
+                y: area.y + 1,
+                width: area.width,
+                height: 1,
+            },
+        );
     }
 }
 
@@ -3149,14 +3181,21 @@ mod tests {
         let mut app = App::new(None);
         app.screen = crate::Screen::Settings;
         app.settings_group = 3; // «Интерфейс»
+        app.settings_field = 2; // «Рейтингов одновременно»
+        app.settings_pane = crate::SettingsPane::Fields;
         app.setting_values
             .insert("tui.rating_concurrency".into(), "6".into());
         let text = buffer_text(&mut app, 150, 60);
         assert!(text.contains("Группы"), "колонка групп");
         assert!(text.contains("Загрузка"), "группа в списке");
-        assert!(text.contains("Интерфейс"), "заголовок группы полей");
-        assert!(text.contains("Рейтингов одновременно"), "подпись поля");
+        assert!(text.contains("Интерфейс"), "заголовок панели полей");
+        assert!(text.contains("Рейтингов одновременно"), "лейбл поля");
         assert!(text.contains('6'), "значение поля");
+        assert!(
+            text.contains("Сколько рейтингов грузить в одной волне"),
+            "подсказка активного поля"
+        );
+        assert!(text.contains('─') || text.contains('╭'), "рамка поля");
     }
 
     #[test]

@@ -2389,16 +2389,21 @@ fn handle_key(mut key: KeyEvent, app: &mut App, tx: &mpsc::UnboundedSender<Msg>,
     // Tab/Shift+Tab: на карточке — обход блоков, иначе — sidebar ↔ контент.
     if key.code == KeyCode::Tab || key.code == KeyCode::BackTab {
         let back = key.code == KeyCode::BackTab || key.modifiers.contains(KeyModifiers::SHIFT);
-        // На экране настроек Tab переключает панель «Группы» ↔ «Настройки».
+        // Настройки: Tab циклится «Группы → Поля → Сайдбар → Группы».
         if app.screen == Screen::Settings && app.focus == Focus::Content {
-            app.settings_pane = match app.settings_pane {
-                SettingsPane::Groups => SettingsPane::Fields,
-                SettingsPane::Fields => SettingsPane::Groups,
-            };
+            match (app.settings_pane, back) {
+                (SettingsPane::Groups, false) => app.settings_pane = SettingsPane::Fields,
+                (SettingsPane::Fields, false) => app.focus = Focus::Sidebar,
+                (SettingsPane::Fields, true) => app.settings_pane = SettingsPane::Groups,
+                (SettingsPane::Groups, true) => app.focus = Focus::Sidebar,
+            }
             return;
         }
         if app.focus == Focus::Sidebar {
             app.focus = Focus::Content;
+            if app.screen == Screen::Settings {
+                app.settings_pane = SettingsPane::Groups;
+            }
             if app.screen == Screen::Title {
                 app.title_block = if back {
                     TitleBlock::AddButton
@@ -5541,6 +5546,42 @@ mod tests {
         assert_eq!(app.settings_group, 1, "группа не меняется");
 
         handle_settings_key(KeyEvent::from(KeyCode::Left), &mut app, &tx, socket);
+        assert_eq!(app.settings_pane, SettingsPane::Groups);
+    }
+
+    #[test]
+    fn settings_tab_cycles_groups_fields_sidebar() {
+        let (tx, _rx) = mpsc::unbounded_channel();
+        let socket = Path::new("/tmp/rezka-test.sock");
+        let mut app = App::new(None);
+        app.screen = Screen::Settings;
+        app.focus = Focus::Content;
+        app.settings_pane = SettingsPane::Groups;
+
+        handle_event(
+            Event::Key(KeyEvent::from(KeyCode::Tab)),
+            &mut app,
+            &tx,
+            socket,
+        );
+        assert_eq!(app.settings_pane, SettingsPane::Fields);
+        assert_eq!(app.focus, Focus::Content, "второй Tab — к полям");
+
+        handle_event(
+            Event::Key(KeyEvent::from(KeyCode::Tab)),
+            &mut app,
+            &tx,
+            socket,
+        );
+        assert_eq!(app.focus, Focus::Sidebar, "третий Tab — к сайдбару");
+
+        handle_event(
+            Event::Key(KeyEvent::from(KeyCode::Tab)),
+            &mut app,
+            &tx,
+            socket,
+        );
+        assert_eq!(app.focus, Focus::Content, "цикл возвращается в контент");
         assert_eq!(app.settings_pane, SettingsPane::Groups);
     }
 
