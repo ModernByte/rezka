@@ -41,8 +41,8 @@ pub use filter::{FilterAtom, FilterExpr};
 pub use ids::{ArtifactId, JobId, TitleId, VoiceId};
 pub use job::{DownloadJob, ErrorCategory, JobError, JobProgress};
 pub use naming::{
-    MAX_SEGMENT_BYTES, NamingContext, NamingError, PlannedPath, download_root, extension_for,
-    plan_path, plan_subtitle_path, render, sanitize_segment,
+    MAX_SEGMENT_BYTES, NamingContext, NamingError, PlannedPath, TEMPLATE_VARIABLES, download_root,
+    extension_for, plan_path, plan_subtitle_path, render, sanitize_segment, validate_template,
 };
 pub use search::{
     BrowseSection, QualityOption, SearchPage, SearchQuery, SearchResult, TitleMetadata,

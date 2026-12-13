@@ -252,19 +252,66 @@ pub fn folder_path(
     Ok(Some(download_root(config)?.join(name)))
 }
 
+/// Известные переменные шаблона (SPEC 006 / ADR-0016).
+pub const TEMPLATE_VARIABLES: &[&str] = &[
+    "title",
+    "original_title",
+    "year",
+    "season",
+    "episode",
+    "episode_title",
+    "voice",
+    "lang",
+    "quality",
+    "ext",
+];
+
+/// Переменные, для которых допустим формат `:0N` (числовые).
+const NUMERIC_VARIABLES: &[&str] = &["year", "season", "episode"];
+
+/// Статическая проверка синтаксиса шаблона без подстановки значений.
+///
+/// Проверяет:
+/// - все `{{ … }}` закрыты;
+/// - имя переменной из [`TEMPLATE_VARIABLES`];
+/// - формат `:0N` только у числовых переменных и в допустимом диапазоне ширины.
+///
+/// Пустой шаблон считается валидным (для опциональных folder-шаблонов).
+/// Вызывается из `Config::validate`, чтобы ошибка всплывала при `config set`,
+/// а не в момент планирования загрузки.
+pub fn validate_template(template: &str) -> Result<(), NamingError> {
+    let mut rest = template;
+    while let Some(start) = rest.find("{{") {
+        let after = &rest[start + 2..];
+        let Some(end) = after.find("}}") else {
+            return Err(NamingError::Unclosed(template.to_string()));
+        };
+        let token = after[..end].trim();
+        if token.is_empty() {
+            return Err(NamingError::UnknownVariable(String::new()));
+        }
+        validate_token(token)?;
+        rest = &after[end + 2..];
+    }
+    Ok(())
+}
+
 /// Подставляет значения в шаблон.
 ///
 /// Синтаксис: `{{ name }}` или `{{ name:02 }}` (ширина с ведущими нулями).
 /// Отсутствующее необязательное значение подставляется пустой строкой.
 pub fn render(template: &str, context: &NamingContext) -> Result<String, NamingError> {
+    // Сначала синтаксис — чтобы UnknownVariable/Unclosed/BadFormat
+    // ловились одинаково и в validate, и в render.
+    validate_template(template)?;
+
     let mut out = String::with_capacity(template.len() + 16);
     let mut rest = template;
     while let Some(start) = rest.find("{{") {
         out.push_str(&rest[..start]);
         let after = &rest[start + 2..];
-        let Some(end) = after.find("}}") else {
-            return Err(NamingError::Unclosed(template.to_string()));
-        };
+        // validate_template уже проверил закрытие.
+        let end = after.find("}}").expect("validated");
         let token = after[..end].trim();
         out.push_str(&render_token(token, context)?);
         rest = &after[end + 2..];
@@ -273,11 +320,29 @@ pub fn render(template: &str, context: &NamingContext) -> Result<String, NamingE
     Ok(out)
 }
 
+fn validate_token(token: &str) -> Result<(), NamingError> {
+    let (name, format) = match token.split_once(':') {
+        Some((name, format)) => (name.trim(), Some(format.trim())),
+        None => (token, None),
+    };
+    if !TEMPLATE_VARIABLES.contains(&name) {
+        return Err(NamingError::UnknownVariable(name.to_string()));
+    }
+    if let Some(format) = format {
+        if !NUMERIC_VARIABLES.contains(&name) {
+            return Err(NamingError::BadFormat(token.to_string()));
+        }
+        parse_width(format)?;
+    }
+    Ok(())
+}
+
 fn render_token(token: &str, context: &NamingContext) -> Result<String, NamingError> {
     let (name, format) = match token.split_once(':') {
         Some((name, format)) => (name.trim(), Some(format.trim())),
         None => (token, None),
     };
+    // Имя уже проверено в validate_template / validate_token.
     let value = match name {
         "title" => Some(context.title.clone()),
         "original_title" => context.original_title.clone(),
@@ -524,6 +589,58 @@ mod tests {
         };
         assert!(matches!(
             render("{{episode:xx}}", &context),
+            Err(NamingError::BadFormat(_))
+        ));
+    }
+
+    #[test]
+    fn validate_template_accepts_defaults_and_empty() {
+        assert!(validate_template("").is_ok());
+        assert!(validate_template("{{title}} ({{year}}).{{ext}}").is_ok());
+        assert!(validate_template("{{title}}_S{{season:02}}E{{episode:02}}.{{ext}}").is_ok());
+        assert!(
+            validate_template("{{title}}_S{{season:02}}E{{episode:02}}.{{lang}}.{{ext}}").is_ok()
+        );
+        assert!(validate_template("  {{ original_title }}  ").is_ok());
+    }
+
+    #[test]
+    fn validate_template_rejects_unknown_and_unclosed() {
+        assert_eq!(
+            validate_template("{{nope}}"),
+            Err(NamingError::UnknownVariable("nope".into()))
+        );
+        assert!(matches!(
+            validate_template("{{title"),
+            Err(NamingError::Unclosed(_))
+        ));
+        assert_eq!(
+            validate_template("{{}}"),
+            Err(NamingError::UnknownVariable(String::new()))
+        );
+    }
+
+    #[test]
+    fn validate_template_rejects_bad_format_and_non_numeric_width() {
+        assert!(matches!(
+            validate_template("{{episode:xx}}"),
+            Err(NamingError::BadFormat(_))
+        ));
+        assert!(matches!(
+            validate_template("{{episode:0}}"),
+            Err(NamingError::BadFormat(_))
+        ));
+        assert!(matches!(
+            validate_template("{{episode:17}}"),
+            Err(NamingError::BadFormat(_))
+        ));
+        // Формат только у числовых переменных.
+        assert!(matches!(
+            validate_template("{{title:02}}"),
+            Err(NamingError::BadFormat(_))
+        ));
+        assert!(matches!(
+            validate_template("{{ext:02}}"),
             Err(NamingError::BadFormat(_))
         ));
     }
