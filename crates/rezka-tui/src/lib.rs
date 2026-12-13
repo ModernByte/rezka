@@ -502,23 +502,180 @@ fn browse_prefetch_key(section: BrowseSection) -> String {
     format!("browse:{}", section.as_str())
 }
 
-/// Настройки, редактируемые в TUI (FR-135): ключ конфига и подпись.
-pub(crate) const SETTINGS_ITEMS: [(&str, &str); 9] = [
-    ("download.preferred_quality", "Качество по умолчанию"),
-    ("download.max_attempts", "Попыток на файл"),
-    (
-        "download.max_concurrent_downloads",
-        "Одновременных загрузок",
-    ),
-    ("resolver.per_host_limit", "Запросов на хост"),
-    ("tui.rating_concurrency", "Рейтингов одновременно"),
-    ("tui.rating_prefetch", "Прогрев рейтингов"),
-    ("tui.probe_quality", "Проверка реального качества"),
-    ("naming.replace_spaces", "Пробелы → `_`"),
-    ("naming.root_folder_name", "Имя корневой папки"),
+/// Тип контрола поля настройки (FR-135).
+pub(crate) enum FieldKind {
+    /// Булев переключатель (`☑`/`☐`).
+    Bool,
+    /// Число со степпером (min/max/шаг).
+    Number { min: u32, max: u32, step: u32 },
+    /// Выбор из фиксированного списка.
+    Select(&'static [&'static str]),
+    /// Свободный текст.
+    Text { max_len: usize },
+    /// Список строк через запятую (сохраняется как TOML-массив).
+    List,
+}
+
+/// Поле настройки: ключ конфига, подпись, подсказка и тип контрола.
+pub(crate) struct SettingField {
+    /// Ключ конфига (например, `download.max_attempts`).
+    pub(crate) key: &'static str,
+    /// Подпись строки.
+    pub(crate) label: &'static str,
+    /// Короткая подсказка под активным полем.
+    pub(crate) description: &'static str,
+    /// Тип контрола.
+    pub(crate) kind: FieldKind,
+}
+
+/// Группа настроек.
+pub(crate) struct SettingGroup {
+    /// Заголовок группы.
+    pub(crate) title: &'static str,
+    /// Поля группы.
+    pub(crate) fields: &'static [SettingField],
+}
+
+/// Группы настроек, редактируемых в TUI (FR-135).
+pub(crate) const SETTINGS_GROUPS: &[SettingGroup] = &[
+    SettingGroup {
+        title: "Загрузка",
+        fields: &[
+            SettingField {
+                key: "download.preferred_quality",
+                label: "Качество по умолчанию",
+                description: "Потолок авто-выбора качества при добавлении",
+                kind: FieldKind::Select(&["360p", "480p", "720p", "1080p", "1080p Ultra", "2160p"]),
+            },
+            SettingField {
+                key: "download.max_attempts",
+                label: "Попыток на файл",
+                description: "Сколько раз повторять одну загрузку при временной ошибке",
+                kind: FieldKind::Number {
+                    min: 1,
+                    max: 20,
+                    step: 1,
+                },
+            },
+            SettingField {
+                key: "download.max_concurrent_downloads",
+                label: "Одновременных загрузок",
+                description: "Сколько задач качать параллельно",
+                kind: FieldKind::Number {
+                    min: 1,
+                    max: 10,
+                    step: 1,
+                },
+            },
+            SettingField {
+                key: "download.protocol",
+                label: "Протокол потока",
+                description: "Предпочтение: auto, mp4 или hls",
+                kind: FieldKind::Select(&["auto", "mp4", "hls"]),
+            },
+        ],
+    },
+    SettingGroup {
+        title: "Резолвер",
+        fields: &[
+            SettingField {
+                key: "resolver.per_host_limit",
+                label: "Запросов на хост",
+                description: "Лимит одновременных запросов к одному хосту",
+                kind: FieldKind::Number {
+                    min: 1,
+                    max: 8,
+                    step: 1,
+                },
+            },
+            SettingField {
+                key: "resolver.preferred_voices",
+                label: "Озвучки по умолчанию",
+                description: "Порядок предпочтения, через запятую",
+                kind: FieldKind::List,
+            },
+        ],
+    },
+    SettingGroup {
+        title: "Именование",
+        fields: &[
+            SettingField {
+                key: "naming.root_folder_name",
+                label: "Корневая папка",
+                description: "Имя папки загрузок",
+                kind: FieldKind::Text { max_len: 64 },
+            },
+            SettingField {
+                key: "naming.replace_spaces",
+                label: "Пробелы → подчёркивание",
+                description: "Заменять пробелы в именах файлов и папок",
+                kind: FieldKind::Bool,
+            },
+            SettingField {
+                key: "naming.movie_template",
+                label: "Шаблон фильма",
+                description: "Например: {{title}} ({{year}}).{{ext}}",
+                kind: FieldKind::Text { max_len: 120 },
+            },
+            SettingField {
+                key: "naming.series_template",
+                label: "Шаблон сериала",
+                description: "Например: {{title}}_S{{season:02}}E{{episode:02}}.{{ext}}",
+                kind: FieldKind::Text { max_len: 120 },
+            },
+        ],
+    },
+    SettingGroup {
+        title: "Интерфейс",
+        fields: &[
+            SettingField {
+                key: "tui.posters",
+                label: "Постеры",
+                description: "auto, off или ascii",
+                kind: FieldKind::Select(&["auto", "off", "ascii"]),
+            },
+            SettingField {
+                key: "tui.browse_view",
+                label: "Вид каталога",
+                description: "grid, list или table",
+                kind: FieldKind::Select(&["grid", "list", "table"]),
+            },
+            SettingField {
+                key: "tui.rating_concurrency",
+                label: "Рейтингов одновременно",
+                description: "Сколько рейтингов грузить в одной волне",
+                kind: FieldKind::Number {
+                    min: 1,
+                    max: 12,
+                    step: 1,
+                },
+            },
+            SettingField {
+                key: "tui.rating_prefetch",
+                label: "Прогрев рейтингов",
+                description: "Заранее грузить рейтинги следующей страницы",
+                kind: FieldKind::Bool,
+            },
+            SettingField {
+                key: "tui.probe_quality",
+                label: "Проверка качества",
+                description: "Проверять реальное разрешение потока (probe)",
+                kind: FieldKind::Bool,
+            },
+        ],
+    },
+    SettingGroup {
+        title: "Уведомления",
+        fields: &[SettingField {
+            key: "notify.enabled",
+            label: "Уведомления",
+            description: "notify-send по завершении задачи",
+            kind: FieldKind::Bool,
+        }],
+    },
 ];
 
-/// Редактируемая настройка: ключ, подпись и буфер ввода.
+/// Редактируемое поле настроек: текстовый буфер или степпер.
 pub(crate) struct SettingsEdit {
     /// Ключ конфига.
     pub(crate) key: String,
@@ -526,6 +683,22 @@ pub(crate) struct SettingsEdit {
     pub(crate) label: String,
     /// Текущий буфер ввода.
     pub(crate) buffer: String,
+    /// Степпер для числового поля: `(min, max, шаг)`.
+    pub(crate) number: Option<(u32, u32, u32)>,
+    /// Поле — список (сохраняется как TOML-массив).
+    pub(crate) list: bool,
+    /// Максимальная длина текста (для `Text`).
+    pub(crate) max_len: Option<usize>,
+}
+
+/// Открытый выпадающий список поля `Select`.
+pub(crate) struct SettingsSelect {
+    /// Ключ конфига.
+    pub(crate) key: String,
+    /// Варианты значения.
+    pub(crate) options: &'static [&'static str],
+    /// Индекс выделенного варианта.
+    pub(crate) selected: usize,
 }
 
 /// Состояние интерфейса.
@@ -651,10 +824,16 @@ pub(crate) struct App {
     pub(crate) history_selected: usize,
     /// Значения настроек (ключ → строка) для экрана настроек (FR-135).
     pub(crate) setting_values: HashMap<String, String>,
-    /// Выбранная строка настроек.
-    pub(crate) settings_selected: usize,
+    /// Выбранная группа настроек.
+    pub(crate) settings_group: usize,
+    /// Выбранное поле в группе настроек.
+    pub(crate) settings_field: usize,
     /// Открытый редактор настройки.
     pub(crate) settings_edit: Option<SettingsEdit>,
+    /// Открытый выпадающий список поля `Select`.
+    pub(crate) settings_select: Option<SettingsSelect>,
+    /// Показано подтверждение полного сброса настроек.
+    pub(crate) settings_confirm_reset: bool,
     /// Статусное сообщение (нижняя строка).
     pub(crate) status: String,
     /// Ошибка демона.
@@ -774,8 +953,11 @@ impl App {
             history_total: 0,
             history_selected: 0,
             setting_values: HashMap::new(),
-            settings_selected: 0,
+            settings_group: 0,
+            settings_field: 0,
             settings_edit: None,
+            settings_select: None,
+            settings_confirm_reset: false,
             status: String::new(),
             daemon_error: None,
             loading: false,
@@ -2166,6 +2348,24 @@ fn handle_key(mut key: KeyEvent, app: &mut App, tx: &mpsc::UnboundedSender<Msg>,
         handle_combo_key(key, app);
         return;
     }
+    if app.settings_confirm_reset {
+        match key.code {
+            KeyCode::Char('y') | KeyCode::Char('Y') | KeyCode::Enter => {
+                app.settings_confirm_reset = false;
+                app.status = "сбрасываю настройки…".to_string();
+                request_settings_reset(tx, socket);
+            }
+            KeyCode::Esc | KeyCode::Char('n') | KeyCode::Char('N') => {
+                app.settings_confirm_reset = false;
+            }
+            _ => {}
+        }
+        return;
+    }
+    if app.settings_select.is_some() {
+        handle_settings_select_key(key, app, tx, socket);
+        return;
+    }
     if app.settings_edit.is_some() {
         handle_settings_edit_key(key, app, tx, socket);
         return;
@@ -2272,7 +2472,8 @@ fn activate_sidebar_item(app: &mut App, tx: &mpsc::UnboundedSender<Msg>, socket:
         SidebarItem::Settings => {
             app.screen = Screen::Settings;
             app.focus = Focus::Content;
-            app.settings_selected = 0;
+            app.settings_group = 0;
+            app.settings_field = 0;
             request_settings(tx, socket);
         }
         _ => {
@@ -2471,7 +2672,8 @@ fn scroll(app: &mut App, delta: isize, column: u16, row: u16) {
             app.history_selected = clamp_move(app.history_selected, delta, app.history.len())
         }
         Screen::Settings => {
-            app.settings_selected = clamp_move(app.settings_selected, delta, SETTINGS_ITEMS.len())
+            let len = settings_group(app).fields.len();
+            app.settings_field = clamp_move(app.settings_field, delta, len);
         }
         Screen::Title => {}
     }
@@ -3123,6 +3325,29 @@ fn request_history(tx: &mpsc::UnboundedSender<Msg>, socket: &Path) {
     );
 }
 
+/// Текущая группа настроек.
+fn settings_group(app: &App) -> &'static SettingGroup {
+    let index = app.settings_group.min(SETTINGS_GROUPS.len() - 1);
+    &SETTINGS_GROUPS[index]
+}
+
+/// Текущее поле выбранной группы.
+fn settings_field<'a>(app: &App, group: &'a SettingGroup) -> Option<&'a SettingField> {
+    group.fields.get(app.settings_field)
+}
+
+/// Сдвигает выбор по полям текущей группы.
+fn move_settings_field(app: &mut App, delta: isize) {
+    let group = settings_group(app);
+    app.settings_field = clamp_move(app.settings_field, delta, group.fields.len());
+}
+
+/// Сдвигает выбор по группам (сбрасывая поле на первое).
+fn move_settings_group(app: &mut App, delta: isize) {
+    app.settings_group = clamp_move(app.settings_group, delta, SETTINGS_GROUPS.len());
+    app.settings_field = 0;
+}
+
 /// Обработка клавиш на экране настроек (FR-135).
 fn handle_settings_key(
     key: KeyEvent,
@@ -3137,32 +3362,72 @@ fn handle_settings_key(
             app.screen = Screen::Search;
             app.input_mode = true;
         }
-        KeyCode::Char('j') | KeyCode::Down => {
-            app.settings_selected = clamp_move(app.settings_selected, 1, SETTINGS_ITEMS.len());
-        }
-        KeyCode::Char('k') | KeyCode::Up => {
-            app.settings_selected = clamp_move(app.settings_selected, -1, SETTINGS_ITEMS.len());
-        }
+        KeyCode::Char('j') | KeyCode::Down => move_settings_field(app, 1),
+        KeyCode::Char('k') | KeyCode::Up => move_settings_field(app, -1),
+        KeyCode::Char('l') | KeyCode::Right => move_settings_group(app, 1),
+        KeyCode::Char('h') | KeyCode::Left => move_settings_group(app, -1),
         KeyCode::Char('r') => request_settings(tx, socket),
-        KeyCode::Char('c') => {
-            request_settings_reset(tx, socket);
-            app.status = "сбрасываю настройки…".to_string();
+        KeyCode::Char('c') => app.settings_confirm_reset = true,
+        KeyCode::Enter | KeyCode::Char(' ') => activate_settings_field(app, tx, socket),
+        _ => {}
+    }
+}
+
+/// Открывает контрол для активного поля (toggle/список/ввод).
+fn activate_settings_field(app: &mut App, tx: &mpsc::UnboundedSender<Msg>, socket: &Path) {
+    let group = settings_group(app);
+    let Some(field) = settings_field(app, group) else {
+        return;
+    };
+    let current = app
+        .setting_values
+        .get(field.key)
+        .cloned()
+        .unwrap_or_default();
+    match &field.kind {
+        FieldKind::Bool => {
+            let next = if current == "вкл" { "false" } else { "true" };
+            app.status = format!("сохраняю «{}»…", field.label);
+            save_setting(tx, socket, field.key, next.to_string());
         }
-        KeyCode::Enter => {
-            let index = app.settings_selected.min(SETTINGS_ITEMS.len() - 1);
-            let (config_key, label) = SETTINGS_ITEMS[index];
-            let current = app
-                .setting_values
-                .get(config_key)
-                .cloned()
-                .unwrap_or_default();
-            app.settings_edit = Some(SettingsEdit {
-                key: config_key.to_string(),
-                label: label.to_string(),
-                buffer: current,
+        FieldKind::Select(options) => {
+            let selected = options.iter().position(|opt| *opt == current).unwrap_or(0);
+            app.settings_select = Some(SettingsSelect {
+                key: field.key.to_string(),
+                options,
+                selected,
             });
         }
-        _ => {}
+        FieldKind::Number { min, max, step } => {
+            app.settings_edit = Some(SettingsEdit {
+                key: field.key.to_string(),
+                label: field.label.to_string(),
+                buffer: number_or_empty(&current),
+                number: Some((*min, *max, *step)),
+                list: false,
+                max_len: None,
+            });
+        }
+        FieldKind::Text { max_len } => {
+            app.settings_edit = Some(SettingsEdit {
+                key: field.key.to_string(),
+                label: field.label.to_string(),
+                buffer: current,
+                number: None,
+                list: false,
+                max_len: Some(*max_len),
+            });
+        }
+        FieldKind::List => {
+            app.settings_edit = Some(SettingsEdit {
+                key: field.key.to_string(),
+                label: field.label.to_string(),
+                buffer: current,
+                number: None,
+                list: true,
+                max_len: None,
+            });
+        }
     }
 }
 
@@ -3180,16 +3445,40 @@ fn handle_settings_edit_key(
                 edit.buffer.pop();
             }
         }
+        KeyCode::Up | KeyCode::Down => {
+            let delta = if key.code == KeyCode::Up { 1 } else { -1 };
+            if let Some(edit) = app.settings_edit.as_mut()
+                && let Some((min, max, step)) = edit.number
+            {
+                let current = edit.buffer.trim().parse::<u32>().unwrap_or(min);
+                let next = if delta > 0 {
+                    current.saturating_add(step)
+                } else {
+                    current.saturating_sub(step)
+                }
+                .clamp(min, max);
+                edit.buffer = next.to_string();
+            }
+        }
         KeyCode::Enter => {
             if let Some(edit) = app.settings_edit.take() {
-                save_setting(tx, socket, &edit.key, edit.buffer);
+                let value = finalize_setting_value(&edit);
                 app.status = format!("сохраняю «{}»…", edit.label);
+                save_setting(tx, socket, &edit.key, value);
             }
         }
         KeyCode::Char(ch) => {
             if !key.modifiers.contains(KeyModifiers::CONTROL)
                 && let Some(edit) = app.settings_edit.as_mut()
             {
+                if edit.number.is_some() && !ch.is_ascii_digit() {
+                    return;
+                }
+                if let Some(max) = edit.max_len
+                    && edit.buffer.chars().count() >= max
+                {
+                    return;
+                }
                 edit.buffer.push(ch);
             }
         }
@@ -3197,19 +3486,91 @@ fn handle_settings_edit_key(
     }
 }
 
+/// Клавиши открытого выпадающего списка `Select` (FR-135).
+fn handle_settings_select_key(
+    key: KeyEvent,
+    app: &mut App,
+    tx: &mpsc::UnboundedSender<Msg>,
+    socket: &Path,
+) {
+    match key.code {
+        KeyCode::Esc => app.settings_select = None,
+        KeyCode::Up | KeyCode::Char('k') => {
+            if let Some(select) = app.settings_select.as_mut() {
+                select.selected = select.selected.saturating_sub(1);
+            }
+        }
+        KeyCode::Down | KeyCode::Char('j') => {
+            if let Some(select) = app.settings_select.as_mut()
+                && select.selected + 1 < select.options.len()
+            {
+                select.selected += 1;
+            }
+        }
+        KeyCode::Enter => {
+            if let Some(select) = app.settings_select.take() {
+                let value = select
+                    .options
+                    .get(select.selected)
+                    .copied()
+                    .unwrap_or_default()
+                    .to_string();
+                app.status = format!("сохраняю {}…", select.key);
+                save_setting(tx, socket, &select.key, value);
+            }
+        }
+        _ => {}
+    }
+}
+
+/// Готовит значение поля к отправке в `config_set`.
+fn finalize_setting_value(edit: &SettingsEdit) -> String {
+    if let Some((min, max, _)) = edit.number {
+        return edit
+            .buffer
+            .trim()
+            .parse::<u32>()
+            .unwrap_or(min)
+            .clamp(min, max)
+            .to_string();
+    }
+    if edit.list {
+        let items: Vec<String> = edit
+            .buffer
+            .split(',')
+            .map(str::trim)
+            .filter(|item| !item.is_empty())
+            .map(|item| format!("\"{}\"", item.replace('"', "")))
+            .collect();
+        return format!("[{}]", items.join(", "));
+    }
+    edit.buffer.trim().to_string()
+}
+
+/// Оставляет в строке только цифры (для числового поля).
+fn number_or_empty(value: &str) -> String {
+    value
+        .chars()
+        .filter(char::is_ascii_digit)
+        .collect::<String>()
+}
+
 /// Запрашивает значения всех настроек экрана (FR-135).
 fn request_settings(tx: &mpsc::UnboundedSender<Msg>, socket: &Path) {
-    for (key, _) in SETTINGS_ITEMS {
-        spawn_call(
-            socket,
-            "config_get",
-            json!({ "key": key }),
-            tx.clone(),
-            move |value| Msg::SettingValue {
-                key: key.to_string(),
-                value,
-            },
-        );
+    for group in SETTINGS_GROUPS {
+        for field in group.fields {
+            let key = field.key;
+            spawn_call(
+                socket,
+                "config_get",
+                json!({ "key": key }),
+                tx.clone(),
+                move |value| Msg::SettingValue {
+                    key: key.to_string(),
+                    value,
+                },
+            );
+        }
     }
 }
 
@@ -3242,6 +3603,14 @@ fn format_setting_value(value: &Value) -> String {
         Value::Bool(true) => "вкл".to_string(),
         Value::Bool(false) => "выкл".to_string(),
         Value::Null => "—".to_string(),
+        Value::Array(items) => items
+            .iter()
+            .map(|item| match item {
+                Value::String(text) => text.clone(),
+                other => other.to_string(),
+            })
+            .collect::<Vec<_>>()
+            .join(", "),
         other => other.to_string(),
     }
 }
@@ -5064,6 +5433,45 @@ mod tests {
                 .map(String::as_str),
             Some("6")
         );
+    }
+
+    #[test]
+    fn finalize_setting_value_handles_number_and_list() {
+        let number = |buffer: &str| SettingsEdit {
+            key: "k".into(),
+            label: "l".into(),
+            buffer: buffer.into(),
+            number: Some((1, 20, 1)),
+            list: false,
+            max_len: None,
+        };
+        assert_eq!(finalize_setting_value(&number("99")), "20");
+        assert_eq!(finalize_setting_value(&number("0")), "1");
+        assert_eq!(finalize_setting_value(&number("7")), "7");
+
+        let list = SettingsEdit {
+            key: "k".into(),
+            label: "l".into(),
+            buffer: "Дубляж, LostFilm".into(),
+            number: None,
+            list: true,
+            max_len: None,
+        };
+        assert_eq!(finalize_setting_value(&list), r#"["Дубляж", "LostFilm"]"#);
+    }
+
+    #[test]
+    fn settings_group_and_field_navigation_clamps() {
+        let mut app = App::new(None);
+        move_settings_group(&mut app, 1);
+        assert_eq!(app.settings_group, 1);
+        assert_eq!(app.settings_field, 0, "смена группы сбрасывает поле");
+        move_settings_group(&mut app, -100);
+        assert_eq!(app.settings_group, 0);
+        move_settings_field(&mut app, 100);
+        assert_eq!(app.settings_field, SETTINGS_GROUPS[0].fields.len() - 1);
+        move_settings_field(&mut app, -100);
+        assert_eq!(app.settings_field, 0);
     }
 
     #[test]
