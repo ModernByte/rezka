@@ -147,6 +147,8 @@ pub(crate) enum Screen {
     Browse,
     /// Очередь задач.
     Queue,
+    /// История завершённых задач.
+    History,
 }
 
 /// Адаптивный режим отрисовки, вычисляемый от размеров терминала.
@@ -611,6 +613,12 @@ pub(crate) struct App {
     pub(crate) jobs: Vec<Value>,
     /// Выбранная задача в очереди.
     pub(crate) job_selected: usize,
+    /// Записи истории загрузок (FR-100).
+    pub(crate) history: Vec<Value>,
+    /// Всего записей истории на демоне.
+    pub(crate) history_total: u64,
+    /// Выбранная запись истории.
+    pub(crate) history_selected: usize,
     /// Статусное сообщение (нижняя строка).
     pub(crate) status: String,
     /// Ошибка демона.
@@ -725,6 +733,9 @@ impl App {
             voice_selected: 0,
             jobs: Vec::new(),
             job_selected: 0,
+            history: Vec::new(),
+            history_total: 0,
+            history_selected: 0,
             status: String::new(),
             daemon_error: None,
             loading: false,
@@ -791,7 +802,7 @@ impl App {
         let value = match self.screen {
             Screen::Search => self.results.get(self.selected),
             Screen::Title => self.title.as_ref(),
-            Screen::Browse | Screen::Queue => None,
+            Screen::Browse | Screen::Queue | Screen::History => None,
         }?;
         value["poster_url"].as_str()
     }
@@ -1163,6 +1174,27 @@ impl App {
         }
     }
 
+    fn apply_history(&mut self, result: Result<Value, String>) {
+        match result {
+            Ok(value) => {
+                self.history = value["items"].as_array().cloned().unwrap_or_default();
+                self.history_total = value["total"].as_u64().unwrap_or(0);
+                if self.history.is_empty() {
+                    self.history_selected = 0;
+                } else if self.history_selected >= self.history.len() {
+                    self.history_selected = self.history.len() - 1;
+                }
+                self.daemon_error = None;
+                self.online = true;
+                self.updated = now_hhmm();
+            }
+            Err(error) => {
+                self.online = false;
+                self.daemon_error = Some(error);
+            }
+        }
+    }
+
     fn apply_browse(&mut self, section: BrowseSection, page: u32, result: Result<Value, String>) {
         self.loading = false;
         self.browse_inflight = false;
@@ -1383,7 +1415,7 @@ impl App {
                     page: self.search_page + 1,
                 })
             }
-            Screen::Title | Screen::Queue => None,
+            Screen::Title | Screen::Queue | Screen::History => None,
         }
     }
 
@@ -1573,6 +1605,8 @@ enum Msg {
     Title(Result<Value, String>),
     Added(Result<Value, String>),
     Jobs(Result<Value, String>),
+    /// История загрузок (FR-100).
+    History(Result<Value, String>),
     Control(Result<Value, String>),
     /// Детали выбранной задачи (для раскрытия серий).
     JobDetail(Result<Value, String>),
@@ -1647,6 +1681,7 @@ pub async fn run(options: TuiOptions) -> Result<(), TuiError> {
         );
     }
     let mut jobs_inflight = false;
+    let mut history_inflight = false;
     let mut detail_inflight = false;
     // Подписка ускоряет обновление очереди; опрос — резервный путь, если
     // событий нет (старый демон, переподключение).
@@ -1709,6 +1744,10 @@ pub async fn run(options: TuiOptions) -> Result<(), TuiError> {
                         }
                     }
                     Msg::Control(result) => app.apply_control(result),
+                    Msg::History(result) => {
+                        history_inflight = false;
+                        app.apply_history(result);
+                    }
                     Msg::JobDetail(result) => {
                         detail_inflight = false;
                         app.apply_job_detail(result);
@@ -1764,6 +1803,10 @@ pub async fn run(options: TuiOptions) -> Result<(), TuiError> {
                 if !jobs_inflight {
                     jobs_inflight = true;
                     spawn_call(&socket, "list", json!({}), tx.clone(), Msg::Jobs);
+                }
+                if app.screen == Screen::History && !history_inflight {
+                    history_inflight = true;
+                    request_history(&tx, &socket);
                 }
             }
         }
@@ -2092,6 +2135,7 @@ fn handle_key(mut key: KeyEvent, app: &mut App, tx: &mpsc::UnboundedSender<Msg>,
             Screen::Browse => handle_browse_key(key, app, tx, socket),
             Screen::Title => handle_title_key(key, app, tx, socket),
             Screen::Queue => handle_queue_key(key, app, tx, socket),
+            Screen::History => handle_history_key(key, app, tx, socket),
         },
     }
 }
@@ -2137,6 +2181,12 @@ fn activate_sidebar_item(app: &mut App, tx: &mpsc::UnboundedSender<Msg>, socket:
             app.screen = Screen::Queue;
             app.focus = Focus::Content;
             app.job_selected = 0;
+        }
+        SidebarItem::History => {
+            app.screen = Screen::History;
+            app.focus = Focus::Content;
+            app.history_selected = 0;
+            request_history(tx, socket);
         }
         _ => {
             app.status = format!("раздел {} в разработке", item.label());
@@ -2330,6 +2380,9 @@ fn scroll(app: &mut App, delta: isize, column: u16, row: u16) {
             app.selected = clamp_move(app.selected, delta, app.results.len())
         }
         Screen::Queue => app.job_selected = clamp_move(app.job_selected, delta, app.jobs.len()),
+        Screen::History => {
+            app.history_selected = clamp_move(app.history_selected, delta, app.history.len())
+        }
         Screen::Title => {}
     }
 }
@@ -2940,6 +2993,42 @@ fn handle_queue_key(key: KeyEvent, app: &mut App, tx: &mpsc::UnboundedSender<Msg
         KeyCode::Char('-') | KeyCode::Char('_') => shift_priority(app, tx, socket, -1),
         _ => {}
     }
+}
+
+/// Обработка клавиш на экране истории загрузок (FR-100).
+fn handle_history_key(
+    key: KeyEvent,
+    app: &mut App,
+    tx: &mpsc::UnboundedSender<Msg>,
+    socket: &Path,
+) {
+    match key.code {
+        KeyCode::Char('q') => app.quit = true,
+        KeyCode::Char('?') => app.help = true,
+        KeyCode::Char('/') => {
+            app.screen = Screen::Search;
+            app.input_mode = true;
+        }
+        KeyCode::Char('j') | KeyCode::Down => {
+            app.history_selected = clamp_move(app.history_selected, 1, app.history.len());
+        }
+        KeyCode::Char('k') | KeyCode::Up => {
+            app.history_selected = clamp_move(app.history_selected, -1, app.history.len());
+        }
+        KeyCode::Char('r') => request_history(tx, socket),
+        _ => {}
+    }
+}
+
+/// Запрашивает список истории загрузок у демона.
+fn request_history(tx: &mpsc::UnboundedSender<Msg>, socket: &Path) {
+    spawn_call(
+        socket,
+        "history",
+        json!({ "limit": 200 }),
+        tx.clone(),
+        Msg::History,
+    );
 }
 
 /// Разворачивает/сворачивает выбранную задачу (серии и их прогресс).
@@ -4696,6 +4785,21 @@ mod tests {
                 .get_by_at("u", now + Duration::from_secs(24 * 3600 + 1)),
             None
         );
+    }
+
+    #[test]
+    fn history_apply_populates_and_clamps() {
+        let mut app = App::new(None);
+        app.apply_history(Ok(json!({ "items": [
+            { "title": "A", "status": "completed" },
+            { "title": "B", "status": "failed" },
+        ], "total": 5 })));
+        assert_eq!(app.history.len(), 2);
+        assert_eq!(app.history_total, 5);
+        app.history_selected = 9;
+        app.apply_history(Ok(json!({ "items": [], "total": 0 })));
+        assert!(app.history.is_empty());
+        assert_eq!(app.history_selected, 0);
     }
 
     #[test]
