@@ -1433,8 +1433,17 @@ impl App {
     fn apply_setting_value(&mut self, key: String, value: Result<Value, String>) {
         match value {
             Ok(value) => {
+                // `config_get` отвечает `{ "key": ..., "value": ... }` — в списке
+                // показываем только значение, без обёртки.
+                let inner = match value {
+                    Value::Object(mut object) => match object.remove("value") {
+                        Some(inner) => inner,
+                        None => Value::Object(object),
+                    },
+                    other => other,
+                };
                 self.setting_values
-                    .insert(key, format_setting_value(&value));
+                    .insert(key, format_setting_value(&inner));
                 self.daemon_error = None;
                 self.online = true;
             }
@@ -5473,6 +5482,29 @@ mod tests {
         assert_eq!(format_setting_value(&json!(false)), "выкл");
         assert_eq!(format_setting_value(&json!(7)), "7");
         assert_eq!(format_setting_value(&serde_json::Value::Null), "—");
+    }
+
+    #[test]
+    fn apply_setting_value_unwraps_config_get_envelope() {
+        let mut app = App::new(None);
+        app.apply_setting_value(
+            "download.preferred_quality".into(),
+            Ok(json!({ "key": "download.preferred_quality", "value": "1080p" })),
+        );
+        assert_eq!(
+            app.setting_values
+                .get("download.preferred_quality")
+                .map(String::as_str),
+            Some("1080p"),
+            "в списке — только значение, без JSON-обёртки"
+        );
+        app.apply_setting_value("download.max_attempts".into(), Ok(json!({ "value": 5 })));
+        assert_eq!(
+            app.setting_values
+                .get("download.max_attempts")
+                .map(String::as_str),
+            Some("5")
+        );
     }
 
     #[test]
