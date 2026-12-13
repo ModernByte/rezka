@@ -140,7 +140,7 @@
 | FR-127 | Кэш поиска и метаданных | [002](../specs/002-state-store-and-recovery.md) | Done |
 | FR-133 | Экран деталей job/тайтла | [011](../specs/011-tui.md) | Done |
 | FR-134 | Управление в TUI | [011](../specs/011-tui.md) | Done |
-| FR-135 | Настройки в TUI | [011](../specs/011-tui.md) | Todo |
+| FR-135 | Настройки в TUI | [011](../specs/011-tui.md) | Done |
 | FR-137 | Постер в терминале | [011](../specs/011-tui.md) | Done |
 | FR-138 | Горячие клавиши + справка | [011](../specs/011-tui.md) | Done |
 | FR-103 | Фильтры очереди | [011](../specs/011-tui.md) | Todo |

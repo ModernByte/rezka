@@ -149,6 +149,8 @@ pub(crate) enum Screen {
     Queue,
     /// История завершённых задач.
     History,
+    /// Настройки.
+    Settings,
 }
 
 /// Адаптивный режим отрисовки, вычисляемый от размеров терминала.
@@ -500,6 +502,32 @@ fn browse_prefetch_key(section: BrowseSection) -> String {
     format!("browse:{}", section.as_str())
 }
 
+/// Настройки, редактируемые в TUI (FR-135): ключ конфига и подпись.
+pub(crate) const SETTINGS_ITEMS: [(&str, &str); 9] = [
+    ("download.preferred_quality", "Качество по умолчанию"),
+    ("download.max_attempts", "Попыток на файл"),
+    (
+        "download.max_concurrent_downloads",
+        "Одновременных загрузок",
+    ),
+    ("resolver.per_host_limit", "Запросов на хост"),
+    ("tui.rating_concurrency", "Рейтингов одновременно"),
+    ("tui.rating_prefetch", "Прогрев рейтингов"),
+    ("tui.probe_quality", "Проверка реального качества"),
+    ("naming.replace_spaces", "Пробелы → `_`"),
+    ("naming.root_folder_name", "Имя корневой папки"),
+];
+
+/// Редактируемая настройка: ключ, подпись и буфер ввода.
+pub(crate) struct SettingsEdit {
+    /// Ключ конфига.
+    pub(crate) key: String,
+    /// Подпись строки.
+    pub(crate) label: String,
+    /// Текущий буфер ввода.
+    pub(crate) buffer: String,
+}
+
 /// Состояние интерфейса.
 pub(crate) struct App {
     /// Какая центральная область показана.
@@ -621,6 +649,12 @@ pub(crate) struct App {
     pub(crate) history_total: u64,
     /// Выбранная запись истории.
     pub(crate) history_selected: usize,
+    /// Значения настроек (ключ → строка) для экрана настроек (FR-135).
+    pub(crate) setting_values: HashMap<String, String>,
+    /// Выбранная строка настроек.
+    pub(crate) settings_selected: usize,
+    /// Открытый редактор настройки.
+    pub(crate) settings_edit: Option<SettingsEdit>,
     /// Статусное сообщение (нижняя строка).
     pub(crate) status: String,
     /// Ошибка демона.
@@ -739,6 +773,9 @@ impl App {
             history: Vec::new(),
             history_total: 0,
             history_selected: 0,
+            setting_values: HashMap::new(),
+            settings_selected: 0,
+            settings_edit: None,
             status: String::new(),
             daemon_error: None,
             loading: false,
@@ -805,7 +842,7 @@ impl App {
         let value = match self.screen {
             Screen::Search => self.results.get(self.selected),
             Screen::Title => self.title.as_ref(),
-            Screen::Browse | Screen::Queue | Screen::History => None,
+            Screen::Browse | Screen::Queue | Screen::History | Screen::Settings => None,
         }?;
         value["poster_url"].as_str()
     }
@@ -1198,6 +1235,22 @@ impl App {
         }
     }
 
+    /// Применяет значение настройки с экрана настроек (FR-135).
+    fn apply_setting_value(&mut self, key: String, value: Result<Value, String>) {
+        match value {
+            Ok(value) => {
+                self.setting_values
+                    .insert(key, format_setting_value(&value));
+                self.daemon_error = None;
+                self.online = true;
+            }
+            Err(error) => {
+                self.online = false;
+                self.daemon_error = Some(error);
+            }
+        }
+    }
+
     fn apply_browse(&mut self, section: BrowseSection, page: u32, result: Result<Value, String>) {
         self.loading = false;
         self.browse_inflight = false;
@@ -1418,7 +1471,7 @@ impl App {
                     page: self.search_page + 1,
                 })
             }
-            Screen::Title | Screen::Queue | Screen::History => None,
+            Screen::Title | Screen::Queue | Screen::History | Screen::Settings => None,
         }
     }
 
@@ -1610,6 +1663,15 @@ enum Msg {
     Jobs(Result<Value, String>),
     /// История загрузок (FR-100).
     History(Result<Value, String>),
+    /// Значение настройки (FR-135).
+    SettingValue {
+        /// Ключ конфига.
+        key: String,
+        /// Значение (или ошибка).
+        value: Result<Value, String>,
+    },
+    /// Результат сохранения/сброса настроек.
+    SettingSaved(Result<Value, String>),
     Control(Result<Value, String>),
     /// Детали выбранной задачи (для раскрытия серий).
     JobDetail(Result<Value, String>),
@@ -1751,6 +1813,17 @@ pub async fn run(options: TuiOptions) -> Result<(), TuiError> {
                         history_inflight = false;
                         app.apply_history(result);
                     }
+                    Msg::SettingValue { key, value } => app.apply_setting_value(key, value),
+                    Msg::SettingSaved(result) => match result {
+                        Ok(_) => {
+                            app.status = "настройки сохранены".to_string();
+                            request_settings(&tx, &socket);
+                        }
+                        Err(error) => {
+                            app.status = format!("ошибка настроек: {error}");
+                            app.daemon_error = Some(error);
+                        }
+                    },
                     Msg::JobDetail(result) => {
                         detail_inflight = false;
                         app.apply_job_detail(result);
@@ -2065,7 +2138,7 @@ fn handle_key(mut key: KeyEvent, app: &mut App, tx: &mpsc::UnboundedSender<Msg>,
     }
     // Горячие клавиши не зависят от раскладки: кириллица → латиница по позициям
     // ЙЦУКЕН. Ввод текста (поиск) не трогаем.
-    if !app.input_mode {
+    if !app.input_mode && app.settings_edit.is_none() {
         key = normalize_hotkey(key);
     }
     if key.modifiers.contains(KeyModifiers::CONTROL) && key.code == KeyCode::Char('c') {
@@ -2091,6 +2164,10 @@ fn handle_key(mut key: KeyEvent, app: &mut App, tx: &mpsc::UnboundedSender<Msg>,
     }
     if app.combo.is_some() {
         handle_combo_key(key, app);
+        return;
+    }
+    if app.settings_edit.is_some() {
+        handle_settings_edit_key(key, app, tx, socket);
         return;
     }
     if app.input_mode {
@@ -2139,6 +2216,7 @@ fn handle_key(mut key: KeyEvent, app: &mut App, tx: &mpsc::UnboundedSender<Msg>,
             Screen::Title => handle_title_key(key, app, tx, socket),
             Screen::Queue => handle_queue_key(key, app, tx, socket),
             Screen::History => handle_history_key(key, app, tx, socket),
+            Screen::Settings => handle_settings_key(key, app, tx, socket),
         },
     }
 }
@@ -2190,6 +2268,12 @@ fn activate_sidebar_item(app: &mut App, tx: &mpsc::UnboundedSender<Msg>, socket:
             app.focus = Focus::Content;
             app.history_selected = 0;
             request_history(tx, socket);
+        }
+        SidebarItem::Settings => {
+            app.screen = Screen::Settings;
+            app.focus = Focus::Content;
+            app.settings_selected = 0;
+            request_settings(tx, socket);
         }
         _ => {
             app.status = format!("раздел {} в разработке", item.label());
@@ -2385,6 +2469,9 @@ fn scroll(app: &mut App, delta: isize, column: u16, row: u16) {
         Screen::Queue => app.job_selected = clamp_move(app.job_selected, delta, app.jobs.len()),
         Screen::History => {
             app.history_selected = clamp_move(app.history_selected, delta, app.history.len())
+        }
+        Screen::Settings => {
+            app.settings_selected = clamp_move(app.settings_selected, delta, SETTINGS_ITEMS.len())
         }
         Screen::Title => {}
     }
@@ -3034,6 +3121,129 @@ fn request_history(tx: &mpsc::UnboundedSender<Msg>, socket: &Path) {
         tx.clone(),
         Msg::History,
     );
+}
+
+/// Обработка клавиш на экране настроек (FR-135).
+fn handle_settings_key(
+    key: KeyEvent,
+    app: &mut App,
+    tx: &mpsc::UnboundedSender<Msg>,
+    socket: &Path,
+) {
+    match key.code {
+        KeyCode::Char('q') => app.quit = true,
+        KeyCode::Char('?') => app.help = true,
+        KeyCode::Char('/') => {
+            app.screen = Screen::Search;
+            app.input_mode = true;
+        }
+        KeyCode::Char('j') | KeyCode::Down => {
+            app.settings_selected = clamp_move(app.settings_selected, 1, SETTINGS_ITEMS.len());
+        }
+        KeyCode::Char('k') | KeyCode::Up => {
+            app.settings_selected = clamp_move(app.settings_selected, -1, SETTINGS_ITEMS.len());
+        }
+        KeyCode::Char('r') => request_settings(tx, socket),
+        KeyCode::Char('c') => {
+            request_settings_reset(tx, socket);
+            app.status = "сбрасываю настройки…".to_string();
+        }
+        KeyCode::Enter => {
+            let index = app.settings_selected.min(SETTINGS_ITEMS.len() - 1);
+            let (config_key, label) = SETTINGS_ITEMS[index];
+            let current = app
+                .setting_values
+                .get(config_key)
+                .cloned()
+                .unwrap_or_default();
+            app.settings_edit = Some(SettingsEdit {
+                key: config_key.to_string(),
+                label: label.to_string(),
+                buffer: current,
+            });
+        }
+        _ => {}
+    }
+}
+
+/// Ввод значения настройки в открытом редакторе (FR-135).
+fn handle_settings_edit_key(
+    key: KeyEvent,
+    app: &mut App,
+    tx: &mpsc::UnboundedSender<Msg>,
+    socket: &Path,
+) {
+    match key.code {
+        KeyCode::Esc => app.settings_edit = None,
+        KeyCode::Backspace => {
+            if let Some(edit) = app.settings_edit.as_mut() {
+                edit.buffer.pop();
+            }
+        }
+        KeyCode::Enter => {
+            if let Some(edit) = app.settings_edit.take() {
+                save_setting(tx, socket, &edit.key, edit.buffer);
+                app.status = format!("сохраняю «{}»…", edit.label);
+            }
+        }
+        KeyCode::Char(ch) => {
+            if !key.modifiers.contains(KeyModifiers::CONTROL)
+                && let Some(edit) = app.settings_edit.as_mut()
+            {
+                edit.buffer.push(ch);
+            }
+        }
+        _ => {}
+    }
+}
+
+/// Запрашивает значения всех настроек экрана (FR-135).
+fn request_settings(tx: &mpsc::UnboundedSender<Msg>, socket: &Path) {
+    for (key, _) in SETTINGS_ITEMS {
+        spawn_call(
+            socket,
+            "config_get",
+            json!({ "key": key }),
+            tx.clone(),
+            move |value| Msg::SettingValue {
+                key: key.to_string(),
+                value,
+            },
+        );
+    }
+}
+
+/// Сбрасывает конфиг к значениям по умолчанию (FR-135).
+fn request_settings_reset(tx: &mpsc::UnboundedSender<Msg>, socket: &Path) {
+    spawn_call(
+        socket,
+        "config_reset",
+        Value::Null,
+        tx.clone(),
+        Msg::SettingSaved,
+    );
+}
+
+/// Сохраняет значение настройки в конфиг (FR-135).
+fn save_setting(tx: &mpsc::UnboundedSender<Msg>, socket: &Path, key: &str, value: String) {
+    spawn_call(
+        socket,
+        "config_set",
+        json!({ "key": key, "value": value }),
+        tx.clone(),
+        Msg::SettingSaved,
+    );
+}
+
+/// Человекочитаемое значение настройки для списка.
+fn format_setting_value(value: &Value) -> String {
+    match value {
+        Value::String(text) => text.clone(),
+        Value::Bool(true) => "вкл".to_string(),
+        Value::Bool(false) => "выкл".to_string(),
+        Value::Null => "—".to_string(),
+        other => other.to_string(),
+    }
 }
 
 /// Открывает оверлей деталей выбранной задачи (FR-133).
@@ -4833,6 +5043,27 @@ mod tests {
         app.jobs.clear();
         open_job_details(&mut app);
         assert!(!app.details_open, "без задач оверлей не открывается");
+    }
+
+    #[test]
+    fn format_setting_value_renders_scalars() {
+        assert_eq!(format_setting_value(&json!("1080p")), "1080p");
+        assert_eq!(format_setting_value(&json!(true)), "вкл");
+        assert_eq!(format_setting_value(&json!(false)), "выкл");
+        assert_eq!(format_setting_value(&json!(7)), "7");
+        assert_eq!(format_setting_value(&serde_json::Value::Null), "—");
+    }
+
+    #[test]
+    fn apply_setting_value_stores_rendered_string() {
+        let mut app = App::new(None);
+        app.apply_setting_value("tui.rating_concurrency".into(), Ok(json!(6)));
+        assert_eq!(
+            app.setting_values
+                .get("tui.rating_concurrency")
+                .map(String::as_str),
+            Some("6")
+        );
     }
 
     #[test]
