@@ -12,8 +12,8 @@ use serde_json::Value;
 
 use crate::theme;
 use crate::{
-    App, BrowseView, Combo, Focus, GridPoster, LayoutMode, PendingRemove, Screen, SidebarItem,
-    TitleBlock, browse_label, subtitle_choice_label,
+    App, BrowseView, Combo, Focus, GridPoster, LayoutMode, PendingRemove, Screen, SettingsPane,
+    SidebarItem, TitleBlock, browse_label, subtitle_choice_label,
 };
 
 /// Рисует текущий экран.
@@ -1883,12 +1883,18 @@ fn draw_queue_screen(frame: &mut Frame<'_>, area: Rect, app: &mut App) {
 }
 
 /// Экран настроек (FR-135): группы слева, типизированные поля справа.
+///
+/// Фокус переключается `Tab` между панелями; активная панель подсвечивается
+/// рамкой и заголовком (`panel_focused`).
 fn draw_settings_screen(frame: &mut Frame<'_>, area: Rect, app: &mut App) {
+    let groups_focused = app.settings_pane == SettingsPane::Groups;
+    let fields_focused = !groups_focused;
+
     let [groups_area, fields_area] =
         Layout::horizontal([Constraint::Length(22), Constraint::Min(20)]).areas(area);
 
     // Левая колонка — группы.
-    let groups_block = theme::panel(" Группы ");
+    let groups_block = theme::panel_focused(" Группы ", groups_focused);
     let groups_inner = groups_block.inner(groups_area);
     frame.render_widget(groups_block, groups_area);
     let active_group = app.settings_group.min(crate::SETTINGS_GROUPS.len() - 1);
@@ -1905,11 +1911,17 @@ fn draw_settings_screen(frame: &mut Frame<'_>, area: Rect, app: &mut App) {
         } else {
             Style::default().fg(theme::TEXT)
         };
+        let row_bg = if selected && groups_focused {
+            Style::default().bg(theme::SELECT_BG)
+        } else {
+            Style::default()
+        };
         frame.render_widget(
             Paragraph::new(Line::from(vec![
                 Span::styled(prefix, Style::default().fg(theme::ACCENT)),
                 Span::styled(format!(" {} ", group.title), style),
-            ])),
+            ]))
+            .style(row_bg),
             Rect {
                 x: groups_inner.x,
                 y: groups_inner.y + index as u16,
@@ -1921,7 +1933,7 @@ fn draw_settings_screen(frame: &mut Frame<'_>, area: Rect, app: &mut App) {
 
     // Правая колонка — поля выбранной группы.
     let group = &crate::SETTINGS_GROUPS[active_group];
-    let fields_block = theme::panel(format!(" {} ", group.title));
+    let fields_block = theme::panel_focused(format!(" {} ", group.title), fields_focused);
     let fields_inner = fields_block.inner(fields_area);
     frame.render_widget(fields_block, fields_area);
     if group.fields.is_empty() {
@@ -1944,7 +1956,7 @@ fn draw_settings_screen(frame: &mut Frame<'_>, area: Rect, app: &mut App) {
             .get(field.key)
             .cloned()
             .unwrap_or_else(|| "…".to_string());
-        let is_selected = index == selected;
+        let is_selected = index == selected && fields_focused;
         let prefix = if is_selected { "▌" } else { " " };
         let row_bg = if is_selected {
             Style::default().bg(theme::SELECT_BG)
@@ -2658,7 +2670,8 @@ fn draw_footer(frame: &mut Frame<'_>, area: Rect, app: &App, mode: LayoutMode) {
         ])
     } else if app.screen == Screen::Settings {
         key_hints(&[
-            ("↑↓", "Настройка"),
+            ("Tab", "Панель"),
+            ("↑↓", "Строка"),
             ("Enter", "Изменить"),
             ("r", "Обновить"),
             ("c", "Сбросить"),
