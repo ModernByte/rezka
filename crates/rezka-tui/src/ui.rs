@@ -471,6 +471,7 @@ fn draw_content(frame: &mut Frame<'_>, area: Rect, app: &mut App) {
         Screen::Browse => draw_browse(frame, area, app),
         Screen::Title => draw_title(frame, area, app),
         Screen::Queue => draw_queue_screen(frame, area, app),
+        Screen::History => draw_history_screen(frame, area, app),
     }
 }
 
@@ -1868,6 +1869,116 @@ fn draw_queue_screen(frame: &mut Frame<'_>, area: Rect, app: &mut App) {
     draw_queue_panel(frame, area, app);
 }
 
+/// Экран истории загрузок (FR-100).
+fn draw_history_screen(frame: &mut Frame<'_>, area: Rect, app: &mut App) {
+    let block = theme::panel(format!(" История загрузок ({}) ", app.history_total));
+    let inner = block.inner(area);
+    frame.render_widget(block, area);
+
+    if app.history.is_empty() {
+        frame.render_widget(
+            Paragraph::new(Line::from(Span::styled(
+                "история пуста — завершённые загрузки появятся здесь",
+                Style::default().fg(theme::MUTED),
+            ))),
+            inner,
+        );
+        return;
+    }
+
+    let visible = inner.height as usize;
+    let selected = app.history_selected.min(app.history.len() - 1);
+    let offset = selected.saturating_sub(visible.saturating_sub(1));
+    for (row, (index, item)) in app
+        .history
+        .iter()
+        .enumerate()
+        .skip(offset)
+        .take(visible)
+        .enumerate()
+    {
+        draw_history_row(
+            frame,
+            Rect {
+                x: inner.x,
+                y: inner.y + row as u16,
+                width: inner.width,
+                height: 1,
+            },
+            item,
+            index == selected,
+        );
+    }
+}
+
+/// Строка истории: `▌ ✓  Название · Завершено · 1080p · 1.2 ГБ · 2026-12-13 01:02`.
+fn draw_history_row(frame: &mut Frame<'_>, area: Rect, item: &Value, selected: bool) {
+    let status = item["status"].as_str().unwrap_or("?");
+    let (icon, color) = status_icon(status);
+    let title = item["title"].as_str().unwrap_or("?");
+    let quality = item["quality"].as_str().unwrap_or("");
+    let bytes = item["bytes"].as_u64().unwrap_or(0);
+    let when = item["finished_at"].as_str().unwrap_or("");
+    let when = when
+        .get(..16)
+        .map(|w| w.replace('T', " "))
+        .unwrap_or_default();
+
+    let prefix = if selected { "▌" } else { " " };
+    let row_bg = if selected {
+        Style::default().bg(theme::SELECT_BG)
+    } else {
+        Style::default()
+    };
+
+    let mut spans = vec![
+        Span::styled(prefix, Style::default().fg(theme::ACCENT)),
+        Span::styled(format!(" {icon} "), Style::default().fg(color)),
+        Span::styled(
+            title.to_string(),
+            Style::default()
+                .fg(theme::TEXT)
+                .add_modifier(Modifier::BOLD),
+        ),
+        Span::styled(
+            format!("  ·  {}", status_label(status)),
+            Style::default().fg(color),
+        ),
+    ];
+    if !quality.is_empty() {
+        spans.push(Span::styled(
+            format!("  ·  {quality}"),
+            Style::default().fg(theme::MUTED),
+        ));
+    }
+    spans.push(Span::styled(
+        format!("  ·  {}", format_bytes(bytes)),
+        Style::default().fg(theme::TEAL),
+    ));
+    if !when.is_empty() {
+        spans.push(Span::styled(
+            format!("  ·  {when}"),
+            Style::default().fg(theme::MUTED),
+        ));
+    }
+    if let Some(error) = item["error"].as_str() {
+        spans.push(Span::styled(
+            format!("  ·  {error}"),
+            Style::default().fg(ratatui::style::Color::Rgb(239, 68, 68)),
+        ));
+    }
+
+    frame.render_widget(
+        Paragraph::new(Line::from(spans)).style(row_bg),
+        Rect {
+            x: area.x,
+            y: area.y,
+            width: area.width,
+            height: 1,
+        },
+    );
+}
+
 fn draw_queue_panel(frame: &mut Frame<'_>, area: Rect, app: &mut App) {
     let block = theme::panel(format!(" Очередь загрузок ({}) ", app.jobs.len()));
     let inner = block.inner(area);
@@ -2269,6 +2380,13 @@ fn draw_footer(frame: &mut Frame<'_>, area: Rect, app: &App, mode: LayoutMode) {
             ("Space", "Пауза"),
             ("?", "Помощь"),
         ])
+    } else if app.screen == Screen::History {
+        key_hints(&[
+            ("↑↓", "Запись"),
+            ("r", "Обновить"),
+            ("/", "Поиск"),
+            ("?", "Помощь"),
+        ])
     } else if mode == LayoutMode::Full {
         key_hints(&[
             ("↑↓", "Навигация"),
@@ -2624,6 +2742,24 @@ mod tests {
             assert!(text.contains(label), "в списке нет {label}");
         }
         assert!(text.contains("Качество · 2"), "счётчик списка качеств");
+    }
+
+    #[test]
+    fn history_screen_renders_entries() {
+        let mut app = App::new(None);
+        app.screen = crate::Screen::History;
+        app.history = vec![
+            json!({ "title": "Матрица", "status": "completed", "quality": "1080p",
+                    "bytes": 1234567, "finished_at": "2026-12-13T01:02:03Z" }),
+            json!({ "title": "Сломанный", "status": "failed", "error": "сеть",
+                    "bytes": 0, "finished_at": "2026-12-12T10:00:00Z" }),
+        ];
+        app.history_total = 2;
+        let text = buffer_text(&mut app, 140, 60);
+        assert!(text.contains("История загрузок"), "заголовок панели");
+        assert!(text.contains("Матрица"), "запись истории");
+        assert!(text.contains("Завершено"), "метка статуса");
+        assert!(text.contains("сеть"), "ошибка видна");
     }
 
     #[test]
