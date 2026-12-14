@@ -387,8 +387,10 @@ impl Catalog {
 
     /// Следующая страница для обхода.
     ///
-    /// 1. Сначала — первая необойдённая страница в пределах `max_pages`
-    ///    (разделы, помеченные законченными, не исследуются дальше).
+    /// 1. Сначала — необойдённая страница раздела, покрытого меньше всех
+    ///    (разделы, помеченные законченными, не исследуются дальше). Так
+    ///    разделы не голодают: обходчик не «залипает» на первом разделе, пока
+    ///    у остальных нет ни одной страницы (ADR-0039).
     /// 2. Затем — самая старая обойдённая страница, если она старше
     ///    `ttl_secs` (актуализация, FR-207).
     pub fn next_target(
@@ -398,36 +400,57 @@ impl Catalog {
         ttl_secs: u64,
     ) -> rusqlite::Result<Option<(BrowseSection, u32)>> {
         let now = now_unix();
+        let ttl = ttl_secs as i64;
+        // Фронтьер: (покрытие, первая свободная страница, имя раздела, раздел).
+        let mut frontier: Vec<(usize, u32, &str, BrowseSection)> = Vec::new();
+        // Актуализация: (метка времени, имя раздела, раздел, страница).
+        let mut stale: Vec<(i64, &str, BrowseSection, u32)> = Vec::new();
+        let mut pages: Vec<(u32, Option<i64>)> = Vec::new();
         for &section in sections {
             let complete: bool = self.conn.query_row(
                 "SELECT COALESCE((SELECT complete FROM section_state WHERE section = ?1), 0)",
                 [section.as_str()],
                 |row| row.get(0),
             )?;
-            let mut stmt = self.conn.prepare(
-                "SELECT page, fetched_at FROM crawl_state WHERE section = ?1 ORDER BY page",
-            )?;
-            let mut pages: Vec<(u32, Option<i64>)> = stmt
-                .query_map([section.as_str()], |row| {
+            pages.clear();
+            {
+                let mut stmt = self.conn.prepare(
+                    "SELECT page, fetched_at FROM crawl_state WHERE section = ?1 ORDER BY page",
+                )?;
+                let rows = stmt.query_map([section.as_str()], |row| {
                     Ok((row.get::<_, i64>(0)? as u32, row.get::<_, Option<i64>>(1)?))
-                })?
-                .collect::<rusqlite::Result<_>>()?;
+                })?;
+                for row in rows {
+                    pages.push(row?);
+                }
+            }
             pages.sort_by_key(|(page, _)| *page);
 
             if !complete {
                 let known: HashSet<u32> = pages.iter().map(|(page, _)| *page).collect();
                 if let Some(page) = (0..max_pages).find(|page| !known.contains(page)) {
-                    return Ok(Some((section, page)));
+                    frontier.push((known.len(), page, section.as_str(), section));
                 }
             }
-            // Актуализация: переобходим самую старую страницу после TTL.
-            let ttl = ttl_secs as i64;
-            if let Some((page, _)) = pages
+            if let Some((page, fetched_at)) = pages
                 .iter()
-                .find(|(_, fetched_at)| fetched_at.is_none_or(|at| now.saturating_sub(at) >= ttl))
+                .filter(|(_, fetched_at)| fetched_at.is_none_or(|at| now.saturating_sub(at) >= ttl))
+                .min_by_key(|(_, fetched_at)| fetched_at.unwrap_or(0))
             {
-                return Ok(Some((section, *page)));
+                stale.push((fetched_at.unwrap_or(0), section.as_str(), section, *page));
             }
+        }
+        if let Some((_, page, _, section)) = frontier
+            .into_iter()
+            .min_by_key(|(covered, page, name, _)| (*covered, *name, *page))
+        {
+            return Ok(Some((section, page)));
+        }
+        if let Some((_, _, section, page)) = stale
+            .into_iter()
+            .min_by_key(|(fetched_at, name, _, page)| (*fetched_at, *name, *page))
+        {
+            return Ok(Some((section, page)));
         }
         Ok(None)
     }
@@ -1231,6 +1254,43 @@ mod tests {
         assert_eq!(
             catalog.next_target(&sections, 10, 3600).unwrap(),
             Some((BrowseSection::Films, 1))
+        );
+    }
+
+    #[test]
+    fn crawl_prefers_least_covered_section() {
+        let catalog = Catalog::open_in_memory().unwrap();
+        let sections = [BrowseSection::Films, BrowseSection::Series];
+        // Films уже покрыт двумя страницами, Series — ни одной.
+        for number in 0..2 {
+            catalog
+                .upsert_page(
+                    BrowseSection::Films,
+                    number,
+                    &page(vec![item(&format!("f{number}"), "Ф")], true),
+                )
+                .unwrap();
+        }
+        assert_eq!(
+            catalog.next_target(&sections, 100, 3600).unwrap(),
+            Some((BrowseSection::Series, 0)),
+            "раздел без покрытия обходится первым, а не ждёт за Films"
+        );
+        // После первой страницы Series покрытие сравнивается — обход продолжает
+        // выравнивать разделы, а не переключается на Films.
+        catalog
+            .upsert_page(BrowseSection::Series, 0, &page(vec![item("s0", "С")], true))
+            .unwrap();
+        assert_eq!(
+            catalog.next_target(&sections, 100, 3600).unwrap(),
+            Some((BrowseSection::Series, 1))
+        );
+        catalog
+            .upsert_page(BrowseSection::Series, 1, &page(vec![item("s1", "С")], true))
+            .unwrap();
+        assert_eq!(
+            catalog.next_target(&sections, 100, 3600).unwrap(),
+            Some((BrowseSection::Films, 2))
         );
     }
 
