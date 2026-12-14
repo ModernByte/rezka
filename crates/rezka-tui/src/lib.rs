@@ -2178,9 +2178,11 @@ impl App {
 
     fn apply_grid_poster(&mut self, url: String, result: Result<StatefulProtocol, String>) {
         self.grid_poster_tasks.remove(&url);
-        // Ответ мог прийти после смены раздела — не кэшируем лишнее.
+        // Ответ мог прийти после смены раздела или фильтра — не кэшируем
+        // лишнее. Проверяем видимый срез (`results`): при активном фильтре
+        // постеры принадлежат `filter_view`, а не базовой странице.
         if !self
-            .all_results
+            .results
             .iter()
             .any(|item| item["poster_url"].as_str() == Some(url.as_str()))
         {
@@ -3530,6 +3532,13 @@ fn handle_input_key(key: KeyEvent, app: &mut App, tx: &mpsc::UnboundedSender<Msg
         KeyCode::Char(c) => app.query.push(c),
         KeyCode::Backspace => {
             app.query.pop();
+            // Очистка запроса делает прежний срез каталога неактуальным.
+            if app.query.is_empty()
+                && !app.last_live_query.is_empty()
+                && (app.filter.is_active() || app.filter_view.is_some())
+            {
+                app.reset_filters();
+            }
         }
         KeyCode::Esc => app.input_mode = false,
         KeyCode::Enter => {
@@ -3656,6 +3665,10 @@ fn handle_browse_key(key: KeyEvent, app: &mut App, tx: &mpsc::UnboundedSender<Ms
             request_facets(app, tx, socket);
         }
         KeyCode::Esc => {
+            // Уходим из раздела — фильтры принадлежали его контексту.
+            if app.filter.is_active() || app.filter_view.is_some() {
+                app.reset_filters();
+            }
             app.screen = Screen::Search;
             app.focus = Focus::Content;
             app.browse_section = None;
@@ -6950,6 +6963,102 @@ mod tests {
             Ok(json!({ "results": [{ "title": "Старое" }], "total": 1 })),
         );
         assert_eq!(app.results.len(), 3);
+    }
+
+    #[test]
+    fn poster_response_accepted_for_filter_view_results() {
+        let mut app = App::new(None);
+        // Базовая страница не содержит тайтл из каталога, а фильтр — содержит.
+        app.all_results = vec![json!({
+            "url": "https://rezka.ag/films/base",
+            "title": "База",
+            "poster_url": "p0",
+        })];
+        app.filter.genres = vec!["Мелодрамы".into()];
+        app.filter_view = Some(FilterView {
+            results: vec![json!({
+                "url": "https://rezka.ag/films/catalog",
+                "title": "Из каталога",
+                "poster_url": "p1",
+            })],
+            total: 1,
+            has_more: false,
+        });
+        app.rebuild_visible(true);
+
+        app.grid_posters.insert("p1".into(), GridPoster::Loading);
+        app.apply_grid_poster("p1".into(), Err("network".into()));
+        assert!(
+            matches!(app.grid_posters.get("p1"), Some(GridPoster::Failed)),
+            "постер из среза фильтра должен попадать в кэш"
+        );
+
+        // Ответ для уже невидимого тайтла по-прежнему отбрасывается.
+        app.grid_posters.insert("p0".into(), GridPoster::Loading);
+        app.apply_grid_poster("p0".into(), Err("network".into()));
+        assert!(!app.grid_posters.contains_key("p0"));
+    }
+
+    #[test]
+    fn browse_escape_clears_active_filter() {
+        let mut app = filter_app();
+        app.screen = Screen::Browse;
+        app.browse_section = Some(BrowseSection::Films);
+        app.filter.genres = vec!["Фантастика".into()];
+        app.filter_view = Some(FilterView {
+            results: vec![json!({
+                "url": "https://rezka.ag/films/matrix",
+                "title": "Матрица",
+            })],
+            total: 1,
+            has_more: false,
+        });
+        app.rebuild_visible(true);
+        let (tx, _rx) = mpsc::unbounded_channel();
+        let socket = Path::new("/tmp/rezka-test.sock");
+        handle_browse_key(
+            KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE),
+            &mut app,
+            &tx,
+            socket,
+        );
+        assert_eq!(app.screen, Screen::Search);
+        assert_eq!(app.browse_section, None);
+        assert!(!app.filter.is_active(), "фильтр раздела снимается");
+        assert!(app.filter_view.is_none());
+    }
+
+    #[test]
+    fn clearing_query_resets_filter_slice() {
+        let mut app = filter_app();
+        app.query = "матри".into();
+        app.last_live_query = "матри".into();
+        app.filter.genres = vec!["Фантастика".into()];
+        app.filter_view = Some(FilterView {
+            results: vec![json!({
+                "url": "https://rezka.ag/films/matrix",
+                "title": "Матрица",
+            })],
+            total: 1,
+            has_more: false,
+        });
+        app.rebuild_visible(true);
+        app.input_mode = true;
+
+        let (tx, _rx) = mpsc::unbounded_channel();
+        let socket = Path::new("");
+        for _ in 0.."матри".chars().count() {
+            handle_input_key(
+                KeyEvent::new(KeyCode::Backspace, KeyModifiers::NONE),
+                &mut app,
+                &tx,
+                socket,
+            );
+        }
+        assert!(app.query.is_empty());
+        assert!(!app.filter.is_active(), "очистка запроса снимает фильтры");
+        assert!(app.filter_view.is_none());
+        assert_eq!(app.results.len(), 3, "возвращается базовая выдача");
     }
 
     #[test]

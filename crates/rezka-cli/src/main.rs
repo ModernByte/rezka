@@ -4,11 +4,12 @@ mod cli;
 
 use std::path::{Path, PathBuf};
 use std::process::{Command as ProcessCommand, ExitCode};
+use std::time::Duration;
 
 use clap::Parser;
 use rezka_core::{Autostart, Config, ConfigError, Priority};
 use rezka_daemon::DaemonOptions;
-use rezka_ipc::{AddParams, Client, ProbeParams, Request};
+use rezka_ipc::{AddParams, Client, ClientError, PROTOCOL_VERSION, ProbeParams, Request};
 use serde_json::{Value, json};
 
 use cli::{CacheCmd, Cli, Command, ConfigCmd, HistoryCmd, PriorityArg, exit_code};
@@ -98,7 +99,7 @@ async fn main() -> ExitCode {
             };
             client_add(&socket, params, json).await
         }
-        Command::Doctor { repair } => run_doctor(&socket, &config_path, &cache_dir, repair),
+        Command::Doctor { repair } => run_doctor(&socket, &config_path, &cache_dir, repair).await,
         Command::Search {
             query,
             category,
@@ -190,12 +191,48 @@ fn needs_daemon(command: &Command) -> bool {
     )
 }
 
-/// Демон отвечает на запросы (без печати ошибок).
-async fn daemon_reachable(socket: &Path) -> bool {
-    match Client::connect(socket).await {
-        Ok(mut client) => client.hello("rezka-cli").await.is_ok() && client.ping().await.is_ok(),
-        Err(_) => false,
+/// Состояние демона по сокету.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum DaemonState {
+    /// Сокет недоступен: демон не запущен.
+    Down,
+    /// Демон отвечает, но версия протокола не совпадает (нужен перезапуск).
+    Incompatible(String),
+    /// Демон готов к работе.
+    Ready,
+}
+
+/// Проверяет демон: подключение, `hello` и `ping`.
+async fn daemon_state(socket: &Path) -> DaemonState {
+    let mut client = match Client::connect(socket).await {
+        Ok(client) => client,
+        Err(_) => return DaemonState::Down,
+    };
+    match client.hello("rezka-cli").await {
+        Ok(_) => {
+            if client.ping().await.is_ok() {
+                DaemonState::Ready
+            } else {
+                DaemonState::Incompatible("демон не отвечает на ping".to_string())
+            }
+        }
+        Err(ClientError::UnsupportedVersion(detail)) => DaemonState::Incompatible(detail),
+        Err(err) => DaemonState::Incompatible(err.to_string()),
     }
+}
+
+/// Демон поддерживает текущую версию протокола.
+async fn daemon_reachable(socket: &Path) -> bool {
+    matches!(daemon_state(socket).await, DaemonState::Ready)
+}
+
+/// Демон занимает сокет (даже если протокол устарел).
+///
+/// Нужно для команд, которые не должны трогать данные работающего демона:
+/// `start`/`restart` такого демона не остановят, поэтому наличие сокета
+/// важнее совместимости версии.
+async fn daemon_responding(socket: &Path) -> bool {
+    !matches!(daemon_state(socket).await, DaemonState::Down)
 }
 
 /// Есть ли интерактивный терминал, где можно задать вопрос.
@@ -227,8 +264,25 @@ fn prompt_autostart() -> Autostart {
 
 /// Поднимает демон (если он не отвечает) и ждёт готовности сокета.
 async fn ensure_daemon(config_path: &Path, socket: &Path, config: &Config) -> Result<(), ExitCode> {
-    if !config.daemon.auto_start || daemon_reachable(socket).await {
+    if !config.daemon.auto_start {
         return Ok(());
+    }
+
+    match daemon_state(socket).await {
+        DaemonState::Ready => return Ok(()),
+        // Старый демон уже слушает сокет: `systemctl start` его не заменит,
+        // поэтому перезапускаем юнит — он поднимет текущий бинарник.
+        DaemonState::Incompatible(detail) => {
+            if restart_daemon() && wait_ready(socket).await {
+                return Ok(());
+            }
+            eprintln!(
+                "rezka: запущен демон с несовместимой версией протокола ({detail});\n  \
+                 перезапустите: systemctl --user restart rezka.service"
+            );
+            return Err(ExitCode::from(exit_code::DAEMON_UNAVAILABLE));
+        }
+        DaemonState::Down => {}
     }
 
     let mut autostart = config.daemon.autostart;
@@ -252,23 +306,35 @@ async fn ensure_daemon(config_path: &Path, socket: &Path, config: &Config) -> Re
 
     start_daemon(autostart == Autostart::Enabled);
 
-    for _ in 0..50 {
-        if daemon_reachable(socket).await {
-            return Ok(());
-        }
-        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    if wait_ready(socket).await {
+        return Ok(());
     }
     eprintln!("rezka: не удалось запустить демон; запустите вручную: rezka daemon");
     Err(ExitCode::from(exit_code::DAEMON_UNAVAILABLE))
 }
 
+/// Ждёт, пока демон начнёт отвечать (до 5 секунд).
+async fn wait_ready(socket: &Path) -> bool {
+    for _ in 0..50 {
+        if daemon_reachable(socket).await {
+            return true;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    false
+}
+
+/// Путь к текущему бинарнику (канонизированный).
+fn current_executable() -> Option<PathBuf> {
+    std::env::current_exe()
+        .ok()
+        .map(|path| std::fs::canonicalize(&path).unwrap_or(path))
+}
+
 /// Запускает демон через `systemd --user` (переживает закрытие терминала),
 /// а если systemd недоступен — откреплённым процессом (`setsid`).
 fn start_daemon(enable_login: bool) {
-    let executable = std::env::current_exe()
-        .ok()
-        .map(|path| std::fs::canonicalize(&path).unwrap_or(path));
-    let Some(executable) = executable else {
+    let Some(executable) = current_executable() else {
         eprintln!("rezka: не удалось определить путь к бинарнику");
         return;
     };
@@ -283,6 +349,20 @@ fn start_daemon(enable_login: bool) {
         }
     }
     spawn_daemon_detached(&executable);
+}
+
+/// Перезапускает user-юнит, чтобы поднять текущий бинарник вместо старого.
+///
+/// Возвращает `false`, если systemd/юнит недоступны.
+fn restart_daemon() -> bool {
+    let Some(executable) = current_executable() else {
+        return false;
+    };
+    let Some(unit) = user_unit_path() else {
+        return false;
+    };
+    ensure_user_unit(&unit, &executable);
+    systemctl(&["--user", "restart", "rezka.service"]).is_ok()
 }
 
 /// Пишет/обновляет user-юнит, если он отсутствует или указывает на другой
@@ -1065,10 +1145,8 @@ fn systemd_state() -> Option<String> {
 }
 
 /// `rezka doctor` — диагностика установки, демона и конфликтов в `PATH`.
-fn run_doctor(socket: &Path, config_path: &Path, cache_dir: &Path, repair: bool) -> ExitCode {
-    let current = std::env::current_exe()
-        .ok()
-        .map(|path| std::fs::canonicalize(&path).unwrap_or(path));
+async fn run_doctor(socket: &Path, config_path: &Path, cache_dir: &Path, repair: bool) -> ExitCode {
+    let current = current_executable();
     println!("rezka {}", env!("CARGO_PKG_VERSION"));
     println!("os: {}/{}", std::env::consts::OS, std::env::consts::ARCH);
     println!(
@@ -1143,12 +1221,22 @@ fn run_doctor(socket: &Path, config_path: &Path, cache_dir: &Path, repair: bool)
         println!("systemd: rezka.service is {state}");
     }
     println!("socket: {}", socket.display());
-    if socket.exists() {
-        println!("daemon: socket present (проверьте: rezka ping)");
-    } else {
-        println!("daemon: not running");
-        println!("  запуск: systemctl --user enable --now rezka.service");
-        println!("  или вручную: rezka daemon");
+    match daemon_state(socket).await {
+        DaemonState::Ready => {
+            println!("daemon: ready (protocol_version {PROTOCOL_VERSION})");
+        }
+        DaemonState::Incompatible(detail) => {
+            println!("daemon: работает с несовместимой версией протокола ({detail})");
+            println!("  перезапуск: systemctl --user restart rezka.service");
+        }
+        DaemonState::Down if socket.exists() => {
+            println!("daemon: socket present, но демон не отвечает (проверьте: rezka ping)");
+        }
+        DaemonState::Down => {
+            println!("daemon: not running");
+            println!("  запуск: systemctl --user enable --now rezka.service");
+            println!("  или вручную: rezka daemon");
+        }
     }
 
     let catalog_path = cache_dir.join("catalog.db");
@@ -1266,7 +1354,7 @@ fn config_error(err: ConfigError) -> ExitCode {
 /// Демон держит SQLite-кэши открытыми, поэтому удалять файлы под работающим
 /// демоном нельзя — просим сначала остановить его.
 async fn run_cache_clear(socket: &Path, cache_dir: &Path) -> ExitCode {
-    if daemon_reachable(socket).await {
+    if daemon_responding(socket).await {
         eprintln!(
             "rezka: демон запущен — сначала остановите его:\n  \
              systemctl --user stop rezka.service\n\
@@ -1296,7 +1384,7 @@ async fn run_factory_reset(
     cache_dir: &Path,
     yes: bool,
 ) -> ExitCode {
-    if daemon_reachable(socket).await {
+    if daemon_responding(socket).await {
         eprintln!(
             "rezka: демон запущен — сначала остановите его:\n  \
              systemctl --user stop rezka.service"
