@@ -633,15 +633,11 @@ fn draw_browse_grid(frame: &mut Frame<'_>, area: Rect, app: &mut App) {
     let section = app
         .browse_section
         .unwrap_or(rezka_core::BrowseSection::Popular);
-    let more = if app.browse_has_more {
-        " · ещё"
-    } else {
-        ""
-    };
     let title = format!(
-        " {} · {}{more} ",
+        " {} · {}{} ",
         browse_label(section),
-        app.result_count_label()
+        app.result_count_label(),
+        more_marker(app)
     );
     let block = theme::panel(title);
     let inner = block.inner(area);
@@ -724,20 +720,29 @@ fn draw_browse_grid(frame: &mut Frame<'_>, area: Rect, app: &mut App) {
     }
 }
 
+/// Суффикс «ещё» в заголовке каталога.
+///
+/// У активного локального среза ориентируемся на `filter_view.has_more`,
+/// а не на `browse_has_more` сайта: иначе «ещё» врёт, когда совпадений
+/// в каталоге меньше одной страницы.
+fn more_marker(app: &App) -> &'static str {
+    let has_more = app
+        .filter_view
+        .as_ref()
+        .map_or(app.browse_has_more, |view| view.has_more);
+    if has_more { " · ещё" } else { "" }
+}
+
 /// Заголовок панели каталога.
 fn browse_panel_title(app: &App) -> String {
     let section = app
         .browse_section
         .unwrap_or(rezka_core::BrowseSection::Popular);
-    let more = if app.browse_has_more {
-        " · ещё"
-    } else {
-        ""
-    };
     format!(
-        " {} · {}{more} ",
+        " {} · {}{} ",
         browse_label(section),
-        app.result_count_label()
+        app.result_count_label(),
+        more_marker(app)
     )
 }
 
@@ -3682,6 +3687,37 @@ mod tests {
         assert!(
             search.x + search.width <= 140,
             "поиск не должен выходить за экран"
+        );
+    }
+
+    #[test]
+    fn browse_header_uses_filter_view_has_more() {
+        let mut app = App::new(None);
+        app.browse_section = Some(crate::BrowseSection::Popular);
+        app.browse_has_more = true;
+        app.filter.genres = vec!["Мелодрамы".into()];
+        app.filter_view = Some(crate::FilterView {
+            results: vec![json!({
+                "url": "https://rezka.ag/films/a",
+                "title": "А",
+                "poster_url": "p1",
+            })],
+            total: 1,
+            has_more: false,
+        });
+        app.rebuild_visible(true);
+
+        let title = browse_panel_title(&app);
+        assert!(
+            !title.contains("ещё"),
+            "у среза фильтра нет следующей страницы: {title}"
+        );
+        assert!(title.contains("1 из 1"));
+
+        app.filter_view.as_mut().unwrap().has_more = true;
+        assert!(
+            browse_panel_title(&app).contains("ещё"),
+            "если в срезе есть ещё — подсказка нужна"
         );
     }
 

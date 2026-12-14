@@ -7,7 +7,9 @@ use serde_json::Value;
 use tokio::net::UnixStream;
 use tokio_util::codec::{Framed, LinesCodec};
 
-use crate::protocol::{Event, HelloParams, HelloResult, PROTOCOL_VERSION, Request, Response};
+use crate::protocol::{
+    ErrorCode, Event, HelloParams, HelloResult, PROTOCOL_VERSION, Request, Response,
+};
 
 /// Максимальная длина строки протокола (должна совпадать с сервером).
 const MAX_LINE_BYTES: usize = 1 << 20;
@@ -24,6 +26,9 @@ pub enum ClientError {
     /// Сервер вернул ошибку.
     #[error("сервер вернул ошибку: {0}")]
     Server(String),
+    /// Демон поддерживает другую версию протокола (нужен перезапуск).
+    #[error("несовместимая версия протокола: {0}")]
+    UnsupportedVersion(String),
     /// Неожиданный ответ/обрыв.
     #[error("неожиданный ответ: {0}")]
     Unexpected(String),
@@ -110,12 +115,15 @@ impl Subscription {
 
 fn into_result(response: Response) -> Result<Value, ClientError> {
     if response.ok {
-        Ok(response.result.unwrap_or(Value::Null))
+        return Ok(response.result.unwrap_or(Value::Null));
+    }
+    let Some(error) = response.error else {
+        return Err(ClientError::Server("неизвестная ошибка".to_string()));
+    };
+    let message = format!("{}: {}", error.code, error.message);
+    if error.code == ErrorCode::UnsupportedVersion.as_str() {
+        Err(ClientError::UnsupportedVersion(message))
     } else {
-        let message = response
-            .error
-            .map(|err| format!("{}: {}", err.code, err.message))
-            .unwrap_or_else(|| "неизвестная ошибка".to_string());
         Err(ClientError::Server(message))
     }
 }
@@ -192,5 +200,40 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("missing.sock");
         assert!(Client::connect(&path).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn hello_with_old_version_is_typed_error() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("rezka.sock");
+        let handler = Arc::new(|req: Request| async move { Response::ok(req.id, json!({})) });
+        let server = Server::bind(&path).await.unwrap();
+        let (tx, rx) = oneshot::channel::<()>();
+        let task = tokio::spawn(async move {
+            server
+                .run_with_shutdown(handler, async {
+                    let _ = rx.await;
+                })
+                .await
+        });
+
+        let mut client = Client::connect(&path).await.unwrap();
+        let response = client
+            .call(Request::new(
+                "hello",
+                "hello",
+                json!({ "protocol_version": 0, "client": "test-client" }),
+            ))
+            .await
+            .unwrap();
+        match into_result(response) {
+            Err(ClientError::UnsupportedVersion(message)) => {
+                assert!(message.contains("protocol_version"));
+            }
+            other => panic!("ожидали UnsupportedVersion, получили: {other:?}"),
+        }
+
+        let _ = tx.send(());
+        task.await.unwrap().unwrap();
     }
 }
