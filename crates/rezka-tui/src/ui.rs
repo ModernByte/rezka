@@ -722,15 +722,16 @@ fn draw_browse_grid(frame: &mut Frame<'_>, area: Rect, app: &mut App) {
 
 /// Суффикс «ещё» в заголовке каталога.
 ///
-/// У активного локального среза ориентируемся на `filter_view.has_more`,
-/// а не на `browse_has_more` сайта: иначе «ещё» врёт, когда совпадений
-/// в каталоге меньше одной страницы.
+/// Учитывает оба источника агрегированной выдачи: локальный срез каталога и
+/// страницы сайта (FR-211). При активном фильтре `n` сначала догружает срез,
+/// затем — страницу сайта, поэтому подсказка нужна, если есть запас у любого
+/// из них.
 fn more_marker(app: &App) -> &'static str {
-    let has_more = app
-        .filter_view
-        .as_ref()
-        .map_or(app.browse_has_more, |view| view.has_more);
-    if has_more { " · ещё" } else { "" }
+    if app.browse_more_available() {
+        " · ещё"
+    } else {
+        ""
+    }
 }
 
 /// Заголовок панели каталога.
@@ -3691,10 +3692,10 @@ mod tests {
     }
 
     #[test]
-    fn browse_header_uses_filter_view_has_more() {
+    fn browse_header_uses_both_sources_has_more() {
         let mut app = App::new(None);
         app.browse_section = Some(crate::BrowseSection::Popular);
-        app.browse_has_more = true;
+        app.browse_has_more = false;
         app.filter.genres = vec!["Мелодрамы".into()];
         app.filter_view = Some(crate::FilterView {
             results: vec![json!({
@@ -3710,7 +3711,7 @@ mod tests {
         let title = browse_panel_title(&app);
         assert!(
             !title.contains("ещё"),
-            "у среза фильтра нет следующей страницы: {title}"
+            "ни в срезе, ни на сайте нет следующей страницы: {title}"
         );
         assert!(title.contains("1 из 1"));
 
@@ -3718,6 +3719,14 @@ mod tests {
         assert!(
             browse_panel_title(&app).contains("ещё"),
             "если в срезе есть ещё — подсказка нужна"
+        );
+
+        // Агрегация (FR-211): срез кончился, но у сайта есть следующая страница.
+        app.filter_view.as_mut().unwrap().has_more = false;
+        app.browse_has_more = true;
+        assert!(
+            browse_panel_title(&app).contains("ещё"),
+            "у сайта есть ещё — n догрузит страницу"
         );
     }
 

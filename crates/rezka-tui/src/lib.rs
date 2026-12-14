@@ -9,7 +9,7 @@
 mod theme;
 mod ui;
 
-use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::io::{self, stdout};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -1600,9 +1600,11 @@ impl App {
 
     /// Пересобирает `results` из активного представления.
     ///
-    /// Если фильтр уже отработал по локальному каталогу, показываем его срез
-    /// (FR-210). Иначе фильтруем загруженную страницу на клиенте — это
-    /// fallback, когда каталог недоступен или в нём нет совпадений.
+    /// Если фильтр уже отработал по локальному каталогу, показываем его срез,
+    /// дополненный совпадениями из загруженных страниц сайта (FR-211). Дубли
+    /// по URL отбрасываются: каталог — основной источник, сайт добавляет то,
+    /// что ещё не успело попасть в базу. Иначе фильтруем загруженные страницы
+    /// на клиенте — это fallback, когда каталог недоступен или пуст.
     ///
     /// При `keep_anchor` выбранный элемент сохраняется по URL: после подгрузки
     /// страницы или смены фильтра курсор не прыгает на начало списка.
@@ -1616,7 +1618,33 @@ impl App {
             None
         };
         if let Some(view) = &self.filter_view {
-            self.results = view.results.clone();
+            let expr = self.filter.expr();
+            let mut seen: HashSet<String> = HashSet::new();
+            let mut merged = Vec::with_capacity(view.results.len() + self.all_results.len());
+            for item in &view.results {
+                if let Some(url) = item["url"].as_str() {
+                    seen.insert(url_key(url));
+                }
+                merged.push(item.clone());
+            }
+            for (index, parsed) in self.parsed_results.iter().enumerate() {
+                let Some(parsed) = parsed.as_ref() else {
+                    continue;
+                };
+                if !expr.matches(parsed) {
+                    continue;
+                }
+                let Some(item) = self.all_results.get(index) else {
+                    continue;
+                };
+                let Some(url) = item["url"].as_str() else {
+                    continue;
+                };
+                if seen.insert(url_key(url)) {
+                    merged.push(item.clone());
+                }
+            }
+            self.results = merged;
         } else {
             let expr = self.filter.expr();
             self.results.clear();
@@ -1697,14 +1725,33 @@ impl App {
     }
 
     /// Счётчик для заголовка панели: «N» или «N из M».
+    ///
+    /// При агрегации (FR-211) сайт может добавить совпадения, которых ещё нет
+    /// в каталоге, поэтому «из M» не меньше уже показанного `N`.
     pub(crate) fn result_count_label(&self) -> String {
         if let Some(view) = &self.filter_view {
-            format!("{} из {}", self.results.len(), view.total)
+            format!(
+                "{} из {}",
+                self.results.len(),
+                view.total.max(self.results.len())
+            )
         } else if self.filter.is_active() {
             format!("{} из {}", self.results.len(), self.all_results.len())
         } else {
             self.results.len().to_string()
         }
+    }
+
+    /// Есть ли ещё результаты у текущего раздела каталога (FR-211).
+    ///
+    /// Сначала листается локальный срез; когда он кончился — страницы сайта.
+    pub(crate) fn browse_more_available(&self) -> bool {
+        self.filter_view.as_ref().is_some_and(|view| view.has_more) || self.browse_has_more
+    }
+
+    /// Есть ли ещё результаты у текущего поиска (сайт + локальный срез).
+    pub(crate) fn search_more_available(&self) -> bool {
+        self.filter_view.as_ref().is_some_and(|view| view.has_more) || self.search_has_more
     }
 
     /// Ключ текущего контекста фильтра: поколение, запрос/раздел, выражение.
@@ -1779,6 +1826,7 @@ impl App {
                 if total == 0 && self.results.is_empty() {
                     self.notify("в каталоге нет совпадений");
                 } else {
+                    let total = total.max(self.results.len());
                     self.notify(format!("фильтр: {} из {}", self.results.len(), total));
                 }
             }
@@ -3626,7 +3674,7 @@ fn handle_search_key(key: KeyEvent, app: &mut App, tx: &mpsc::UnboundedSender<Ms
         KeyCode::Char('n') => request_search_next(app, tx, socket),
         KeyCode::Char('j') | KeyCode::Down => {
             let next = app.move_by(1, app.results.len());
-            if next == app.selected && app.search_has_more {
+            if next == app.selected && app.search_more_available() {
                 request_search_next(app, tx, socket);
             } else {
                 app.selected = next;
@@ -3638,7 +3686,7 @@ fn handle_search_key(key: KeyEvent, app: &mut App, tx: &mpsc::UnboundedSender<Ms
         KeyCode::PageDown => {
             let page = app.terminal_height.saturating_sub(6) as usize;
             let next = clamp_move(app.selected, page as isize, app.results.len());
-            if next == app.selected && app.search_has_more {
+            if next == app.selected && app.search_more_available() {
                 request_search_next(app, tx, socket);
             } else {
                 app.selected = next;
@@ -3688,7 +3736,7 @@ fn handle_browse_key(key: KeyEvent, app: &mut App, tx: &mpsc::UnboundedSender<Ms
         KeyCode::Char('n') => request_browse_next(app, tx, socket),
         KeyCode::Char('j') | KeyCode::Down => {
             let next = clamp_move(app.selected, cols as isize, app.results.len());
-            if next == app.selected && app.browse_has_more {
+            if next == app.selected && app.browse_more_available() {
                 request_browse_next(app, tx, socket);
             } else {
                 app.selected = next;
@@ -3705,7 +3753,7 @@ fn handle_browse_key(key: KeyEvent, app: &mut App, tx: &mpsc::UnboundedSender<Ms
         }
         KeyCode::PageDown => {
             let next = clamp_move(app.selected, page as isize, app.results.len());
-            if next == app.selected && app.browse_has_more {
+            if next == app.selected && app.browse_more_available() {
                 request_browse_next(app, tx, socket);
             } else {
                 app.selected = next;
@@ -4706,6 +4754,11 @@ fn request_facets(app: &mut App, tx: &mpsc::UnboundedSender<Msg>, socket: &Path)
     spawn_call(socket, "catalog_facets", json!({}), tx.clone(), Msg::Facets);
 }
 
+/// Ключ тайтла для дедупликации выдачи каталога и сайта (FR-211).
+fn url_key(url: &str) -> String {
+    url.trim_end_matches('/').to_string()
+}
+
 /// Параметры `catalog_query` для текущего экрана и фильтров (FR-210).
 ///
 /// В поиске учитывается текст запроса, в разделе каталога — его категория
@@ -4821,13 +4874,18 @@ fn request_browse(
 }
 
 /// Запрашивает следующую страницу результатов поиска.
+///
+/// При активном фильтре сначала листается локальный срез, затем — страницы
+/// сайта: фильтр агрегирует оба источника (FR-211).
 fn request_search_next(app: &mut App, tx: &mpsc::UnboundedSender<Msg>, socket: &Path) {
-    // Активный локальный срез листается по каталогу, без страниц сайта.
-    if app.filter_view.is_some() {
+    if app.filter_inflight {
+        return;
+    }
+    if app.filter_view.as_ref().is_some_and(|view| view.has_more) {
         request_filter_more(app, tx, socket);
         return;
     }
-    if app.filter_inflight || app.search_inflight || !app.search_has_more {
+    if app.search_inflight || !app.search_has_more {
         return;
     }
     let query = app.query.trim().to_string();
@@ -4868,13 +4926,18 @@ fn request_search_next(app: &mut App, tx: &mpsc::UnboundedSender<Msg>, socket: &
 }
 
 /// Запрашивает следующую страницу текущего раздела каталога.
+///
+/// При активном фильтре сначала листается локальный срез, затем — страницы
+/// сайта: фильтр агрегирует оба источника (FR-211).
 fn request_browse_next(app: &mut App, tx: &mpsc::UnboundedSender<Msg>, socket: &Path) {
-    // Активный локальный срез листается по каталогу, без страниц сайта.
-    if app.filter_view.is_some() {
+    if app.filter_inflight {
+        return;
+    }
+    if app.filter_view.as_ref().is_some_and(|view| view.has_more) {
         request_filter_more(app, tx, socket);
         return;
     }
-    if app.filter_inflight || app.browse_inflight || !app.browse_has_more {
+    if app.browse_inflight || !app.browse_has_more {
         return;
     }
     let Some(section) = app.browse_section else {
@@ -6963,6 +7026,99 @@ mod tests {
             Ok(json!({ "results": [{ "title": "Старое" }], "total": 1 })),
         );
         assert_eq!(app.results.len(), 3);
+    }
+
+    #[test]
+    fn filter_view_merges_catalog_and_site_matches() {
+        let mut app = App::new(None);
+        app.set_page(
+            vec![
+                json!({
+                    "url": "https://rezka.ag/series/rf",
+                    "title": "РФ с сайта",
+                    "year": 2021,
+                    "category": "series",
+                    "country": "Россия",
+                    "genres": ["Мелодрамы"],
+                }),
+                json!({
+                    "url": "https://rezka.ag/series/us",
+                    "title": "США",
+                    "year": 2020,
+                    "category": "series",
+                    "country": "США",
+                    "genres": ["Мелодрамы"],
+                }),
+                json!({
+                    "url": "https://rezka.ag/series/fresh",
+                    "title": "Свежее с сайта",
+                    "year": 2026,
+                    "category": "series",
+                    "country": "Россия",
+                    "genres": ["Мелодрамы"],
+                }),
+            ],
+            true,
+        );
+        app.filter.categories = vec![Category::Series];
+        app.filter.countries = vec!["Россия".into()];
+        app.filter.genres = vec!["Мелодрамы".into()];
+        app.filter_view = Some(FilterView {
+            results: vec![
+                json!({
+                    "url": "https://rezka.ag/series/rf/",
+                    "title": "РФ из каталога",
+                    "year": 2021,
+                    "category": "series",
+                }),
+                json!({
+                    "url": "https://rezka.ag/series/catalog-only",
+                    "title": "Только каталог",
+                    "year": 2022,
+                    "category": "series",
+                }),
+            ],
+            total: 66,
+            has_more: true,
+        });
+
+        app.rebuild_visible(true);
+        let titles: Vec<&str> = app
+            .results
+            .iter()
+            .map(|item| item["title"].as_str().unwrap_or(""))
+            .collect();
+        assert_eq!(
+            titles,
+            vec!["РФ из каталога", "Только каталог", "Свежее с сайта"],
+            "каталог первый, сайт добавляет только новые совпадения"
+        );
+        assert_eq!(app.result_count_label(), "3 из 66");
+    }
+
+    #[test]
+    fn filter_slice_is_paged_before_site_pages() {
+        let mut app = filter_app();
+        app.browse_section = Some(BrowseSection::Series);
+        app.filter.countries = vec!["Россия".into()];
+        app.filter_view = Some(FilterView {
+            results: Vec::new(),
+            total: 2,
+            has_more: true,
+        });
+        app.browse_has_more = true;
+        let (tx, _rx) = mpsc::unbounded_channel();
+        let socket = Path::new("");
+
+        request_browse_next(&mut app, &tx, socket);
+        assert!(app.filter_inflight, "сначала листаем локальный срез");
+        assert!(!app.browse_inflight);
+
+        app.filter_inflight = false;
+        app.filter_inflight_key = None;
+        app.filter_view.as_mut().unwrap().has_more = false;
+        request_browse_next(&mut app, &tx, socket);
+        assert!(app.browse_inflight, "после среза — страница сайта");
     }
 
     #[test]
