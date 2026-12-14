@@ -212,7 +212,9 @@
   [ADR-0026](../adr/0026-page-prefetch.md)
 - [x] Рейтинги в сетке: приоритетная очередь, TTL/LRU-кэш и настройки —
   FR-169/170/171 ([ADR-0027](../adr/0027-rating-priority-queue-and-cache.md))
-- [ ] Фильтры поиска (страны/жанры, chips, модель выражений) — FR-162/163/164
+- [x] Фильтры поиска: страны/жанры, модель выражений, chips — FR-162/163/164
+  ([план](performance-and-filters.md))
+- [ ] Filter Builder, server-side фильтры, пресеты и DSL — FR-165…168
   ([план](performance-and-filters.md))
 
 **Exit criteria:** полный паритет по

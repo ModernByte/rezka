@@ -62,3 +62,4 @@
 | [0033](0033-anti-ban-guard.md) | Анти-бан: пейсинг и circuit breaker на хост | accepted |
 | [0034](0034-local-catalog.md) | Локальный каталог метаданных и инкрементальный обход | accepted (фазы) |
 | [0035](0035-rating-batch-and-prefetch.md) | Пакетная загрузка и прогрев рейтингов | accepted |
+| [0036](0036-flat-filters-in-tui.md) | Плоские фильтры-чипы в TUI | accepted |

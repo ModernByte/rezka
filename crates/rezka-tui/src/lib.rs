@@ -9,7 +9,7 @@
 mod theme;
 mod ui;
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::io::{self, stdout};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -27,7 +27,9 @@ use ratatui::backend::CrosstermBackend;
 use ratatui::layout::Rect;
 use ratatui_image::picker::{Picker, ProtocolType};
 use ratatui_image::protocol::StatefulProtocol;
-use rezka_core::{BrowseSection, Quality, TtlCache};
+use rezka_core::{
+    BrowseSection, Category, FilterAtom, FilterExpr, Quality, SearchResult, TtlCache,
+};
 use rezka_ipc::{Client, Request};
 use serde_json::{Value, json};
 use tokio::sync::mpsc;
@@ -710,6 +712,353 @@ pub(crate) struct SettingsSelect {
     pub(crate) selected: usize,
 }
 
+/// Измерение плоских фильтров поиска/каталога (FR-164).
+///
+/// Между измерениями — `AND`, внутри измерения — `OR` (для года — диапазон).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum FilterDimension {
+    /// Тип тайтла.
+    Category,
+    /// Год выпуска.
+    Year,
+    /// Жанр.
+    Genre,
+    /// Страна производства.
+    Country,
+}
+
+impl FilterDimension {
+    /// Все измерения в порядке отображения.
+    pub(crate) const ALL: [FilterDimension; 4] = [
+        FilterDimension::Category,
+        FilterDimension::Year,
+        FilterDimension::Genre,
+        FilterDimension::Country,
+    ];
+
+    /// Подпись измерения.
+    pub(crate) fn label(self) -> &'static str {
+        match self {
+            FilterDimension::Category => "Категория",
+            FilterDimension::Year => "Год",
+            FilterDimension::Genre => "Жанр",
+            FilterDimension::Country => "Страна",
+        }
+    }
+}
+
+/// Вариант значения во вкладке фильтра.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct FilterOption {
+    /// Значение для переключения.
+    pub(crate) value: String,
+    /// Подпись в интерфейсе.
+    pub(crate) label: String,
+    /// Выбран ли вариант.
+    pub(crate) selected: bool,
+}
+
+/// Состояние плоских фильтров (FR-164).
+#[derive(Debug, Default, Clone)]
+pub(crate) struct FilterState {
+    /// Оверлей открыт.
+    pub(crate) open: bool,
+    /// Активное измерение (индекс в [`FilterDimension::ALL`]).
+    pub(crate) dimension: usize,
+    /// Подсвеченный вариант в каждом измерении.
+    pub(crate) cursor: [usize; 4],
+    /// Выбранные категории (`OR`).
+    pub(crate) categories: Vec<Category>,
+    /// Выбранные годы (`OR` → диапазон от минимума до максимума).
+    pub(crate) years: Vec<u16>,
+    /// Выбранные жанры (`OR`).
+    pub(crate) genres: Vec<String>,
+    /// Выбранные страны (`OR`).
+    pub(crate) countries: Vec<String>,
+}
+
+impl FilterState {
+    /// Есть ли хотя бы один активный фильтр.
+    pub(crate) fn is_active(&self) -> bool {
+        !self.categories.is_empty()
+            || !self.years.is_empty()
+            || !self.genres.is_empty()
+            || !self.countries.is_empty()
+    }
+
+    /// Сбрасывает все фильтры.
+    pub(crate) fn clear(&mut self) {
+        self.categories.clear();
+        self.years.clear();
+        self.genres.clear();
+        self.countries.clear();
+        self.cursor = [0; 4];
+    }
+
+    /// Сколько значений выбрано в измерении.
+    pub(crate) fn chosen(&self, dimension: FilterDimension) -> usize {
+        match dimension {
+            FilterDimension::Category => self.categories.len(),
+            FilterDimension::Year => self.years.len(),
+            FilterDimension::Genre => self.genres.len(),
+            FilterDimension::Country => self.countries.len(),
+        }
+    }
+
+    /// Сбрасывает активное измерение.
+    pub(crate) fn clear_dimension(&mut self) {
+        let Some(dimension) = FilterDimension::ALL.get(self.dimension).copied() else {
+            return;
+        };
+        match dimension {
+            FilterDimension::Category => self.categories.clear(),
+            FilterDimension::Year => self.years.clear(),
+            FilterDimension::Genre => self.genres.clear(),
+            FilterDimension::Country => self.countries.clear(),
+        }
+        if let Some(cursor) = self.cursor.get_mut(self.dimension) {
+            *cursor = 0;
+        }
+    }
+
+    /// Выражение фильтра: `AND` между измерениями, `OR` внутри.
+    pub(crate) fn expr(&self) -> FilterExpr {
+        let mut parts = Vec::new();
+        if !self.categories.is_empty() {
+            parts.push(FilterExpr::or(
+                self.categories
+                    .iter()
+                    .copied()
+                    .map(|category| FilterExpr::Atom(FilterAtom::Category(category))),
+            ));
+        }
+        if let (Some(from), Some(to)) = (
+            self.years.iter().min().copied(),
+            self.years.iter().max().copied(),
+        ) {
+            parts.push(FilterExpr::and([
+                FilterExpr::Atom(FilterAtom::YearFrom(from)),
+                FilterExpr::Atom(FilterAtom::YearTo(to)),
+            ]));
+        }
+        if !self.genres.is_empty() {
+            parts.push(FilterExpr::or(
+                self.genres
+                    .iter()
+                    .cloned()
+                    .map(|genre| FilterExpr::Atom(FilterAtom::Genre(genre))),
+            ));
+        }
+        if !self.countries.is_empty() {
+            parts.push(FilterExpr::or(
+                self.countries
+                    .iter()
+                    .cloned()
+                    .map(|country| FilterExpr::Atom(FilterAtom::Country(country))),
+            ));
+        }
+        FilterExpr::and(parts)
+    }
+
+    /// Подпись активных фильтров для строки chips.
+    pub(crate) fn summary(&self) -> String {
+        let mut parts = Vec::new();
+        if !self.categories.is_empty() {
+            parts.push(
+                self.categories
+                    .iter()
+                    .map(|category| category_label(*category))
+                    .collect::<Vec<_>>()
+                    .join("/"),
+            );
+        }
+        if let (Some(from), Some(to)) = (
+            self.years.iter().min().copied(),
+            self.years.iter().max().copied(),
+        ) {
+            parts.push(if from == to {
+                from.to_string()
+            } else {
+                format!("{from}–{to}")
+            });
+        }
+        if !self.genres.is_empty() {
+            parts.push(self.genres.join("/"));
+        }
+        if !self.countries.is_empty() {
+            parts.push(self.countries.join("/"));
+        }
+        parts.join(" · ")
+    }
+
+    /// Доступные варианты измерения по текущей выдаче.
+    pub(crate) fn options(
+        &self,
+        dimension: FilterDimension,
+        results: &[Option<SearchResult>],
+    ) -> Vec<FilterOption> {
+        match dimension {
+            FilterDimension::Category => {
+                let mut values: Vec<Category> = Vec::new();
+                for result in results.iter().flatten() {
+                    if let Some(category) = result.category
+                        && !values.contains(&category)
+                    {
+                        values.push(category);
+                    }
+                }
+                values.sort_by_key(|category| match category {
+                    Category::Film => 0,
+                    Category::Series => 1,
+                    Category::Cartoon => 2,
+                    Category::Anime => 3,
+                });
+                values
+                    .into_iter()
+                    .map(|category| FilterOption {
+                        value: category.as_str().to_string(),
+                        label: category_label(category).to_string(),
+                        selected: self.categories.contains(&category),
+                    })
+                    .collect()
+            }
+            FilterDimension::Year => {
+                let mut years: Vec<u16> = results
+                    .iter()
+                    .flatten()
+                    .filter_map(|result| result.year)
+                    .collect();
+                years.sort_unstable();
+                years.dedup();
+                years.reverse();
+                years
+                    .into_iter()
+                    .map(|year| FilterOption {
+                        value: year.to_string(),
+                        label: year.to_string(),
+                        selected: self.years.contains(&year),
+                    })
+                    .collect()
+            }
+            FilterDimension::Genre => distinct_options(
+                results
+                    .iter()
+                    .flatten()
+                    .flat_map(|result| result.genres.iter().map(String::as_str)),
+                &self.genres,
+            ),
+            FilterDimension::Country => distinct_options(
+                results
+                    .iter()
+                    .flatten()
+                    .filter_map(|result| result.country.as_deref()),
+                &self.countries,
+            ),
+        }
+    }
+
+    /// Переключает вариант измерения.
+    pub(crate) fn toggle(&mut self, dimension: FilterDimension, option: &FilterOption) {
+        match dimension {
+            FilterDimension::Category => {
+                let Some(category) = category_from_str(&option.value) else {
+                    return;
+                };
+                if let Some(index) = self.categories.iter().position(|value| *value == category) {
+                    self.categories.remove(index);
+                } else {
+                    self.categories.push(category);
+                }
+            }
+            FilterDimension::Year => {
+                let Ok(year) = option.value.parse::<u16>() else {
+                    return;
+                };
+                toggle_sorted(&mut self.years, year);
+            }
+            FilterDimension::Genre => {
+                toggle_text(&mut self.genres, &option.value);
+            }
+            FilterDimension::Country => {
+                toggle_text(&mut self.countries, &option.value);
+            }
+        }
+    }
+}
+
+/// Подпись категории для chips и вкладок.
+pub(crate) fn category_label(category: Category) -> &'static str {
+    match category {
+        Category::Film => "Фильмы",
+        Category::Series => "Сериалы",
+        Category::Cartoon => "Мультфильмы",
+        Category::Anime => "Аниме",
+    }
+}
+
+/// Обратное преобразование категории из значения варианта.
+fn category_from_str(value: &str) -> Option<Category> {
+    match value {
+        "film" => Some(Category::Film),
+        "series" => Some(Category::Series),
+        "cartoon" => Some(Category::Cartoon),
+        "anime" => Some(Category::Anime),
+        _ => None,
+    }
+}
+
+/// Уникальные текстовые значения без учёта регистра (кириллица — `to_lowercase`).
+fn distinct_options<'a>(
+    values: impl Iterator<Item = &'a str>,
+    selected: &[String],
+) -> Vec<FilterOption> {
+    let mut unique: BTreeMap<String, String> = BTreeMap::new();
+    for value in values {
+        let trimmed = value.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        unique
+            .entry(trimmed.to_lowercase())
+            .or_insert_with(|| trimmed.to_string());
+    }
+    let mut options: Vec<FilterOption> = unique
+        .into_values()
+        .map(|label| FilterOption {
+            selected: selected
+                .iter()
+                .any(|value| value.trim().to_lowercase() == label.to_lowercase()),
+            value: label.clone(),
+            label,
+        })
+        .collect();
+    options.sort_by_key(|option| option.label.to_lowercase());
+    options
+}
+
+/// Переключает значение в отсортированном списке.
+fn toggle_sorted<T: Ord>(values: &mut Vec<T>, value: T) {
+    if let Some(index) = values.iter().position(|item| *item == value) {
+        values.remove(index);
+    } else {
+        values.push(value);
+        values.sort_unstable();
+    }
+}
+
+/// Переключает текстовое значение без учёта регистра.
+fn toggle_text(values: &mut Vec<String>, value: &str) {
+    let needle = value.trim().to_lowercase();
+    if let Some(index) = values
+        .iter()
+        .position(|item| item.trim().to_lowercase() == needle)
+    {
+        values.remove(index);
+    } else {
+        values.push(value.trim().to_string());
+    }
+}
+
 /// Состояние интерфейса.
 pub(crate) struct App {
     /// Какая центральная область показана.
@@ -753,8 +1102,14 @@ pub(crate) struct App {
     pub(crate) input_mode: bool,
     /// Текущий поисковый запрос.
     pub(crate) query: String,
-    /// Результаты поиска или раздела каталога.
+    /// Результаты поиска или раздела каталога (после фильтров).
     pub(crate) results: Vec<Value>,
+    /// Все загруженные результаты до фильтрации (FR-164).
+    pub(crate) all_results: Vec<Value>,
+    /// Разобранные результаты для клиентских фильтров (индекс = `all_results`).
+    pub(crate) parsed_results: Vec<Option<SearchResult>>,
+    /// Плоские фильтры поиска/каталога (FR-164).
+    pub(crate) filter: FilterState,
     /// Текущий раздел каталога (`None` — обычный поиск).
     pub(crate) browse_section: Option<BrowseSection>,
     /// Постеры ячеек сетки по URL.
@@ -917,6 +1272,9 @@ impl App {
             input_mode: false,
             query: String::new(),
             results: Vec::new(),
+            all_results: Vec::new(),
+            parsed_results: Vec::new(),
+            filter: FilterState::default(),
             browse_section: None,
             grid_posters: HashMap::new(),
             grid_poster_tasks: HashMap::new(),
@@ -1105,17 +1463,97 @@ impl App {
         clamp_move(self.selected, delta, len)
     }
 
+    /// Заменяет или дополняет выдачу и пересобирает видимый список с фильтрами.
+    fn set_page(&mut self, items: Vec<Value>, replace: bool) {
+        if replace {
+            self.all_results.clear();
+            self.parsed_results.clear();
+        }
+        for item in items {
+            self.parsed_results
+                .push(serde_json::from_value(item.clone()).ok());
+            self.all_results.push(item);
+        }
+        self.rebuild_visible(!replace);
+    }
+
+    /// Пересобирает `results` из `all_results` по активному фильтру.
+    ///
+    /// При `keep_anchor` выбранный элемент сохраняется по URL: после подгрузки
+    /// страницы или смены фильтра курсор не прыгает на начало списка.
+    fn rebuild_visible(&mut self, keep_anchor: bool) {
+        let anchor = if keep_anchor {
+            self.results
+                .get(self.selected)
+                .and_then(|item| item["url"].as_str())
+                .map(str::to_string)
+        } else {
+            None
+        };
+        let expr = self.filter.expr();
+        self.results.clear();
+        for (index, parsed) in self.parsed_results.iter().enumerate() {
+            let matched = parsed
+                .as_ref()
+                .map(|result| expr.matches(result))
+                .unwrap_or(true);
+            if matched {
+                self.results.push(self.all_results[index].clone());
+            }
+        }
+        self.selected = anchor
+            .and_then(|url| {
+                self.results
+                    .iter()
+                    .position(|item| item["url"].as_str() == Some(url.as_str()))
+            })
+            .unwrap_or(0)
+            .min(self.results.len().saturating_sub(1));
+        self.grid_row_offset = 0;
+    }
+
+    /// Очищает выдачу и сбрасывает фильтры (новый запрос/раздел).
+    fn clear_results(&mut self) {
+        self.results.clear();
+        self.all_results.clear();
+        self.parsed_results.clear();
+        self.selected = 0;
+        self.filter.clear();
+        self.filter.open = false;
+    }
+
+    /// Применяет фильтр: пересобирает список, показывает счётчик тостом.
+    fn refresh_filter(&mut self) {
+        self.rebuild_visible(true);
+        let total = self.all_results.len();
+        let shown = self.results.len();
+        if self.filter.is_active() {
+            self.notify(format!("фильтр: {shown} из {total}"));
+        } else {
+            self.notify(format!("фильтры сброшены: {total}"));
+        }
+    }
+
+    /// Варианты активного измерения фильтра.
+    pub(crate) fn filter_options(&self, dimension: FilterDimension) -> Vec<FilterOption> {
+        self.filter.options(dimension, &self.parsed_results)
+    }
+
+    /// Счётчик для заголовка панели: «N» или «N из M».
+    pub(crate) fn result_count_label(&self) -> String {
+        if self.filter.is_active() {
+            format!("{} из {}", self.results.len(), self.all_results.len())
+        } else {
+            self.results.len().to_string()
+        }
+    }
+
     fn apply_search(&mut self, page: u32, result: Result<Value, String>) {
         self.loading = false;
         match result {
             Ok(value) => {
                 let items = value["results"].as_array().cloned().unwrap_or_default();
-                if page == 0 {
-                    self.results = items;
-                    self.selected = 0;
-                } else {
-                    self.results.extend(items);
-                }
+                self.set_page(items, page == 0);
                 self.search_page = page;
                 self.search_has_more = value["has_more"].as_bool().unwrap_or(false);
                 if self
@@ -1125,7 +1563,7 @@ impl App {
                 {
                     self.search_prefetch = None;
                 }
-                self.status = format!("найдено: {}", self.results.len());
+                self.status = format!("найдено: {}", self.all_results.len());
                 self.daemon_error = None;
             }
             Err(error) => {
@@ -1461,13 +1899,10 @@ impl App {
             Ok(value) => {
                 let items = value["results"].as_array().cloned().unwrap_or_default();
                 if page == 0 {
-                    self.results = items;
-                    self.selected = 0;
                     self.grid_row_offset = 0;
                     self.clear_grid_posters();
-                } else {
-                    self.results.extend(items);
                 }
+                self.set_page(items, page == 0);
                 self.browse_page = page;
                 self.browse_has_more = value["has_more"].as_bool().unwrap_or(false);
                 if self
@@ -1503,7 +1938,7 @@ impl App {
         self.grid_poster_tasks.remove(&url);
         // Ответ мог прийти после смены раздела — не кэшируем лишнее.
         if !self
-            .results
+            .all_results
             .iter()
             .any(|item| item["poster_url"].as_str() == Some(url.as_str()))
         {
@@ -2064,9 +2499,13 @@ pub async fn run(options: TuiOptions) -> Result<(), TuiError> {
                     // После правки запрос должен уйти заново, даже если текст
                     // вернулся к ранее искомому.
                     app.last_live_query.clear();
+                    // Фильтры относились к прежней выдаче — снимаем (FR-164).
+                    if app.filter.is_active() {
+                        app.filter.clear();
+                        app.rebuild_visible(true);
+                    }
                     if app.input_mode && app.query.trim().chars().count() < 3 {
-                        app.results.clear();
-                        app.selected = 0;
+                        app.clear_results();
                         app.status.clear();
                         app.loading = false;
                         app.search_page = 0;
@@ -2369,6 +2808,10 @@ fn handle_key(mut key: KeyEvent, app: &mut App, tx: &mpsc::UnboundedSender<Msg>,
         handle_combo_key(key, app);
         return;
     }
+    if app.filter.open {
+        handle_filter_key(key, app);
+        return;
+    }
     if app.settings_confirm_reset {
         match key.code {
             KeyCode::Char('y') | KeyCode::Char('Y') | KeyCode::Enter => {
@@ -2538,6 +2981,11 @@ fn handle_click(
     tx: &mpsc::UnboundedSender<Msg>,
     socket: &Path,
 ) {
+    // Оверлей фильтров перехватывает мышь: клик закрывает его.
+    if app.filter.open {
+        app.filter.open = false;
+        return;
+    }
     // Копируем области, чтобы не держать заимствование `app.hits`
     // во время изменения состояния.
     let hits = app.hits.clone();
@@ -2900,6 +3348,7 @@ fn handle_search_key(key: KeyEvent, app: &mut App, tx: &mpsc::UnboundedSender<Ms
         }
         KeyCode::Char('q') => app.quit = true,
         KeyCode::Char('?') => app.help = true,
+        KeyCode::Char('f') => open_filter_panel(app),
         KeyCode::Char('g') => {
             app.screen = Screen::Queue;
             app.job_selected = 0;
@@ -2941,6 +3390,7 @@ fn handle_browse_key(key: KeyEvent, app: &mut App, tx: &mpsc::UnboundedSender<Ms
     match key.code {
         KeyCode::Char('q') => app.quit = true,
         KeyCode::Char('?') => app.help = true,
+        KeyCode::Char('f') => open_filter_panel(app),
         KeyCode::Esc => {
             app.screen = Screen::Search;
             app.focus = Focus::Content;
@@ -2992,6 +3442,55 @@ fn handle_browse_key(key: KeyEvent, app: &mut App, tx: &mpsc::UnboundedSender<Ms
         KeyCode::Enter => open_title(app, tx, socket),
         _ => {}
     }
+}
+
+/// Открывает оверлей плоских фильтров (FR-164).
+fn open_filter_panel(app: &mut App) {
+    if app.all_results.is_empty() {
+        app.notify("нечего фильтровать: сначала загрузите выдачу");
+        return;
+    }
+    app.input_mode = false;
+    app.filter.open = true;
+}
+
+/// Клавиши оверлея фильтров.
+fn handle_filter_key(key: KeyEvent, app: &mut App) {
+    let count = FilterDimension::ALL.len();
+    let index = app.filter.dimension.min(count - 1);
+    let dimension = FilterDimension::ALL[index];
+    let options = app.filter_options(dimension);
+    let last = options.len().saturating_sub(1);
+    let mut cursor = app.filter.cursor[index];
+    match key.code {
+        KeyCode::Esc | KeyCode::Char('f') => app.filter.open = false,
+        KeyCode::Left | KeyCode::Char('h') => {
+            app.filter.dimension = if index == 0 { count - 1 } else { index - 1 };
+        }
+        KeyCode::Right | KeyCode::Char('l') => {
+            app.filter.dimension = (index + 1) % count;
+        }
+        KeyCode::Up | KeyCode::Char('k') => cursor = cursor.saturating_sub(1),
+        KeyCode::Down | KeyCode::Char('j') => cursor = (cursor + 1).min(last),
+        KeyCode::Home => cursor = 0,
+        KeyCode::End => cursor = last,
+        KeyCode::Enter | KeyCode::Char(' ') => {
+            if let Some(option) = options.get(cursor) {
+                app.filter.toggle(dimension, option);
+                app.refresh_filter();
+            }
+        }
+        KeyCode::Char('x') => {
+            app.filter.clear_dimension();
+            app.refresh_filter();
+        }
+        KeyCode::Char('X') => {
+            app.filter.clear();
+            app.refresh_filter();
+        }
+        _ => {}
+    }
+    app.filter.cursor[index] = cursor.min(last);
 }
 
 /// Переключает вид каталога (сетка → список → таблица) и сохраняет выбор.
@@ -3914,8 +4413,7 @@ fn request_browse(
     app.focus = Focus::Content;
     app.browse_section = Some(section);
     app.loading = true;
-    app.results.clear();
-    app.selected = 0;
+    app.clear_results();
     app.grid_row_offset = 0;
     app.clear_grid_posters();
     app.grid_visible.clear();
@@ -5799,5 +6297,155 @@ mod tests {
         assert!(app.browse_prefetch.is_none());
         assert!(app.prefetch_key.is_none());
         assert!(app.prefetch_promoted.is_none());
+    }
+
+    /// Выдача для тестов фильтров: (title, year, category, country, genres).
+    fn filter_app() -> App {
+        let mut app = App::new(None);
+        let results = vec![
+            json!({
+                "url": "https://rezka.ag/films/matrix",
+                "title": "Матрица",
+                "year": 1999,
+                "category": "film",
+                "country": "США",
+                "genres": ["Фантастика", "Боевик"],
+            }),
+            json!({
+                "url": "https://rezka.ag/series/dark",
+                "title": "Тьма",
+                "year": 2017,
+                "category": "series",
+                "country": "Германия",
+                "genres": ["Фантастика", "Триллер"],
+            }),
+            json!({
+                "url": "https://rezka.ag/series/kids",
+                "title": "Дети",
+                "year": 2020,
+                "category": "series",
+                "country": "США",
+                "genres": ["Драма"],
+            }),
+        ];
+        app.set_page(results, true);
+        app
+    }
+
+    #[test]
+    fn filter_and_between_dimensions_or_within() {
+        let mut app = filter_app();
+        app.filter.categories = vec![Category::Series];
+        app.filter.genres = vec!["Фантастика".into()];
+        app.rebuild_visible(true);
+        assert_eq!(app.results.len(), 1);
+        assert_eq!(app.results[0]["title"], "Тьма");
+
+        // Внутри измерения — OR: «Фантастика ИЛИ Драма».
+        app.filter.genres.push("Драма".into());
+        app.rebuild_visible(true);
+        assert_eq!(app.results.len(), 2);
+        assert_eq!(app.result_count_label(), "2 из 3");
+    }
+
+    #[test]
+    fn filter_year_selection_becomes_range() {
+        let mut app = filter_app();
+        app.filter.years = vec![1999, 2017];
+        app.rebuild_visible(true);
+        assert_eq!(app.results.len(), 2);
+        assert_eq!(app.filter.summary(), "1999–2017");
+        assert_eq!(app.filter.expr().canonical(), "and(year<=2017,year>=1999)");
+    }
+
+    #[test]
+    fn filter_options_are_derived_and_deduped() {
+        let mut app = filter_app();
+        let countries = app.filter_options(FilterDimension::Country);
+        let labels: Vec<&str> = countries.iter().map(|item| item.label.as_str()).collect();
+        assert_eq!(labels, vec!["Германия", "США"]);
+
+        let years = app.filter_options(FilterDimension::Year);
+        let years: Vec<&str> = years.iter().map(|item| item.label.as_str()).collect();
+        assert_eq!(years, vec!["2020", "2017", "1999"]);
+
+        // Переключение варианта меняет выбор и видимый список.
+        let option = app
+            .filter_options(FilterDimension::Category)
+            .into_iter()
+            .find(|item| item.value == "series")
+            .expect("категория сериалов есть в выдаче");
+        app.filter.toggle(FilterDimension::Category, &option);
+        app.rebuild_visible(true);
+        assert_eq!(app.results.len(), 2);
+        assert!(app.filter.is_active());
+    }
+
+    #[test]
+    fn filter_clear_dimension_and_all() {
+        let mut app = filter_app();
+        app.filter.categories = vec![Category::Film];
+        app.filter.countries = vec!["США".into()];
+        app.filter.dimension = FilterDimension::ALL
+            .iter()
+            .position(|dimension| *dimension == FilterDimension::Category)
+            .unwrap();
+        app.filter.clear_dimension();
+        assert!(app.filter.categories.is_empty());
+        assert!(!app.filter.countries.is_empty());
+        app.filter.clear();
+        assert!(!app.filter.is_active());
+        app.rebuild_visible(true);
+        assert_eq!(app.results.len(), 3);
+    }
+
+    #[test]
+    fn filter_keeps_selection_by_url_across_pages() {
+        let mut app = filter_app();
+        app.filter.categories = vec![Category::Series];
+        app.rebuild_visible(true);
+        app.selected = 1;
+        assert_eq!(app.results[1]["title"], "Дети");
+
+        // Следующая страница добавляет ещё один сериал — курсор остаётся.
+        app.set_page(
+            vec![json!({
+                "url": "https://rezka.ag/series/more",
+                "title": "Ещё",
+                "year": 2021,
+                "category": "series",
+            })],
+            false,
+        );
+        assert_eq!(app.results.len(), 3);
+        assert_eq!(app.results[app.selected]["title"], "Дети");
+    }
+
+    #[test]
+    fn filter_hotkey_opens_only_with_results() {
+        let mut app = App::new(None);
+        open_filter_panel(&mut app);
+        assert!(!app.filter.open);
+
+        let mut app = filter_app();
+        open_filter_panel(&mut app);
+        assert!(app.filter.open);
+        assert!(!app.input_mode);
+    }
+
+    #[test]
+    fn filter_overlay_enter_toggles_and_x_resets() {
+        let mut app = filter_app();
+        app.filter.open = true;
+        let enter = KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE);
+        handle_filter_key(enter, &mut app);
+        assert_eq!(app.filter.categories, vec![Category::Film]);
+        assert_eq!(app.results.len(), 1);
+        assert_eq!(app.results[0]["title"], "Матрица");
+
+        let reset = KeyEvent::new(KeyCode::Char('x'), KeyModifiers::NONE);
+        handle_filter_key(reset, &mut app);
+        assert!(!app.filter.is_active());
+        assert_eq!(app.results.len(), 3);
     }
 }
