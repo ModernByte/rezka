@@ -253,6 +253,8 @@ pub async fn run(options: DaemonOptions) -> Result<(), DaemonError> {
             "add".to_string(),
             "search".to_string(),
             "browse".to_string(),
+            "catalog_facets".to_string(),
+            "catalog_query".to_string(),
             "rating".to_string(),
             "rating_batch".to_string(),
             "history".to_string(),

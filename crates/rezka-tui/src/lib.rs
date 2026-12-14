@@ -756,6 +756,106 @@ pub(crate) struct FilterOption {
     pub(crate) label: String,
     /// Выбран ли вариант.
     pub(crate) selected: bool,
+    /// Сколько тайтлов каталога содержат значение (0 — неизвестно).
+    pub(crate) count: usize,
+}
+
+/// Фасеты локального каталога для оверлея фильтров (FR-210).
+#[derive(Debug, Clone, Default)]
+pub(crate) struct CatalogFacets {
+    /// Видимых тайтлов в каталоге.
+    pub(crate) total: usize,
+    /// Категории.
+    pub(crate) categories: Vec<FilterOption>,
+    /// Годы (по убыванию).
+    pub(crate) years: Vec<FilterOption>,
+    /// Жанры (по популярности).
+    pub(crate) genres: Vec<FilterOption>,
+    /// Страны (по популярности).
+    pub(crate) countries: Vec<FilterOption>,
+}
+
+impl CatalogFacets {
+    /// Разбирает ответ `catalog_facets`.
+    fn from_json(value: &Value) -> Self {
+        let entries = |key: &str| -> Vec<FilterOption> {
+            value[key]
+                .as_array()
+                .map(|items| {
+                    items
+                        .iter()
+                        .filter_map(|item| {
+                            let value = item["value"].as_str()?.to_string();
+                            let label = item["label"].as_str().unwrap_or(&value).to_string();
+                            let count = item["count"].as_u64().unwrap_or(0) as usize;
+                            Some(FilterOption {
+                                value,
+                                label,
+                                selected: false,
+                                count,
+                            })
+                        })
+                        .collect()
+                })
+                .unwrap_or_default()
+        };
+        let mut categories = entries("categories");
+        for option in &mut categories {
+            if let Some(category) = category_from_str(&option.value) {
+                option.label = category_label(category).to_string();
+            }
+        }
+        Self {
+            total: value["total"].as_u64().unwrap_or(0) as usize,
+            categories,
+            years: entries("years"),
+            genres: entries("genres"),
+            countries: entries("countries"),
+        }
+    }
+
+    /// Варианты измерения с учётом текущего выбора.
+    fn options(&self, dimension: FilterDimension, filter: &FilterState) -> Vec<FilterOption> {
+        let list = match dimension {
+            FilterDimension::Category => &self.categories,
+            FilterDimension::Year => &self.years,
+            FilterDimension::Genre => &self.genres,
+            FilterDimension::Country => &self.countries,
+        };
+        list.iter()
+            .map(|option| {
+                let mut option = option.clone();
+                option.selected = match dimension {
+                    FilterDimension::Category => filter
+                        .categories
+                        .iter()
+                        .any(|category| category.as_str() == option.value),
+                    FilterDimension::Year => option
+                        .value
+                        .parse::<u16>()
+                        .is_ok_and(|year| filter.years.contains(&year)),
+                    FilterDimension::Genre => filter.genres.iter().any(|genre| {
+                        genre.trim().to_lowercase() == option.value.trim().to_lowercase()
+                    }),
+                    FilterDimension::Country => filter.countries.iter().any(|country| {
+                        country.trim().to_lowercase() == option.value.trim().to_lowercase()
+                    }),
+                };
+                option
+            })
+            .collect()
+    }
+}
+
+/// Результат локального запроса по фильтрам (FR-210).
+#[derive(Debug, Clone, Default)]
+pub(crate) struct FilterView {
+    /// Загруженная часть совпадений.
+    pub(crate) results: Vec<Value>,
+    /// Всего совпадений в каталоге.
+    pub(crate) total: usize,
+    /// Есть ли ещё совпадения за пределами загруженной части.
+    pub(crate) has_more: bool,
 }
 
 /// Состояние плоских фильтров (FR-164).
@@ -919,6 +1019,7 @@ impl FilterState {
                         value: category.as_str().to_string(),
                         label: category_label(category).to_string(),
                         selected: self.categories.contains(&category),
+                        count: 0,
                     })
                     .collect()
             }
@@ -937,6 +1038,7 @@ impl FilterState {
                         value: year.to_string(),
                         label: year.to_string(),
                         selected: self.years.contains(&year),
+                        count: 0,
                     })
                     .collect()
             }
@@ -1030,6 +1132,7 @@ fn distinct_options<'a>(
                 .any(|value| value.trim().to_lowercase() == label.to_lowercase()),
             value: label.clone(),
             label,
+            count: 0,
         })
         .collect();
     options.sort_by_key(|option| option.label.to_lowercase());
@@ -1110,6 +1213,18 @@ pub(crate) struct App {
     pub(crate) parsed_results: Vec<Option<SearchResult>>,
     /// Плоские фильтры поиска/каталога (FR-164).
     pub(crate) filter: FilterState,
+    /// Фасеты локального каталога для оверлея фильтров (FR-210).
+    pub(crate) facets: Option<CatalogFacets>,
+    /// Идёт запрос фасетов.
+    pub(crate) facets_inflight: bool,
+    /// Видимый срез локального запроса по фильтрам (FR-210).
+    pub(crate) filter_view: Option<FilterView>,
+    /// Идёт запрос к каталогу по фильтрам.
+    pub(crate) filter_inflight: bool,
+    /// Ключ контекста запроса, который сейчас в полёте (FR-210).
+    filter_inflight_key: Option<String>,
+    /// Номер поколения фильтра: старые ответы отбрасываются.
+    pub(crate) filter_seq: u64,
     /// Текущий раздел каталога (`None` — обычный поиск).
     pub(crate) browse_section: Option<BrowseSection>,
     /// Постеры ячеек сетки по URL.
@@ -1275,6 +1390,12 @@ impl App {
             all_results: Vec::new(),
             parsed_results: Vec::new(),
             filter: FilterState::default(),
+            facets: None,
+            facets_inflight: false,
+            filter_view: None,
+            filter_inflight: false,
+            filter_inflight_key: None,
+            filter_seq: 0,
             browse_section: None,
             grid_posters: HashMap::new(),
             grid_poster_tasks: HashMap::new(),
@@ -1477,7 +1598,11 @@ impl App {
         self.rebuild_visible(!replace);
     }
 
-    /// Пересобирает `results` из `all_results` по активному фильтру.
+    /// Пересобирает `results` из активного представления.
+    ///
+    /// Если фильтр уже отработал по локальному каталогу, показываем его срез
+    /// (FR-210). Иначе фильтруем загруженную страницу на клиенте — это
+    /// fallback, когда каталог недоступен или в нём нет совпадений.
     ///
     /// При `keep_anchor` выбранный элемент сохраняется по URL: после подгрузки
     /// страницы или смены фильтра курсор не прыгает на начало списка.
@@ -1490,15 +1615,19 @@ impl App {
         } else {
             None
         };
-        let expr = self.filter.expr();
-        self.results.clear();
-        for (index, parsed) in self.parsed_results.iter().enumerate() {
-            let matched = parsed
-                .as_ref()
-                .map(|result| expr.matches(result))
-                .unwrap_or(true);
-            if matched {
-                self.results.push(self.all_results[index].clone());
+        if let Some(view) = &self.filter_view {
+            self.results = view.results.clone();
+        } else {
+            let expr = self.filter.expr();
+            self.results.clear();
+            for (index, parsed) in self.parsed_results.iter().enumerate() {
+                let matched = parsed
+                    .as_ref()
+                    .map(|result| expr.matches(result))
+                    .unwrap_or(true);
+                if matched {
+                    self.results.push(self.all_results[index].clone());
+                }
             }
         }
         self.selected = anchor
@@ -1520,31 +1649,144 @@ impl App {
         self.selected = 0;
         self.filter.clear();
         self.filter.open = false;
+        self.filter_view = None;
+        self.filter_inflight = false;
+        self.filter_inflight_key = None;
+        self.filter_seq = self.filter_seq.wrapping_add(1);
     }
 
-    /// Применяет фильтр: пересобирает список, показывает счётчик тостом.
+    /// Сбрасывает фильтры, возвращая базовую выдачу (смена запроса).
+    fn reset_filters(&mut self) {
+        self.filter.clear();
+        self.filter_view = None;
+        self.filter_inflight = false;
+        self.filter_inflight_key = None;
+        self.filter_seq = self.filter_seq.wrapping_add(1);
+        self.rebuild_visible(true);
+    }
+
+    /// Применяет фильтр: сразу показывает клиентский срез, затем уточняет его
+    /// запросом к локальному каталогу (FR-210).
     fn refresh_filter(&mut self) {
+        self.filter_seq = self.filter_seq.wrapping_add(1);
+        self.filter_view = None;
+        self.filter_inflight = false;
+        self.filter_inflight_key = None;
         self.rebuild_visible(true);
         let total = self.all_results.len();
         let shown = self.results.len();
         if self.filter.is_active() {
             self.notify(format!("фильтр: {shown} из {total}"));
         } else {
-            self.notify(format!("фильтры сброшены: {total}"));
+            self.notify(format!("фильтры сброшены: {shown}"));
         }
     }
 
     /// Варианты активного измерения фильтра.
+    ///
+    /// Приоритет — фасеты всего каталога (FR-210); пока они не пришли,
+    /// показываем значения из загруженной выдачи.
     pub(crate) fn filter_options(&self, dimension: FilterDimension) -> Vec<FilterOption> {
+        if let Some(facets) = &self.facets {
+            let options = facets.options(dimension, &self.filter);
+            if !options.is_empty() {
+                return options;
+            }
+        }
         self.filter.options(dimension, &self.parsed_results)
     }
 
     /// Счётчик для заголовка панели: «N» или «N из M».
     pub(crate) fn result_count_label(&self) -> String {
-        if self.filter.is_active() {
+        if let Some(view) = &self.filter_view {
+            format!("{} из {}", self.results.len(), view.total)
+        } else if self.filter.is_active() {
             format!("{} из {}", self.results.len(), self.all_results.len())
         } else {
             self.results.len().to_string()
+        }
+    }
+
+    /// Ключ текущего контекста фильтра: поколение, запрос/раздел, выражение.
+    ///
+    /// Ответ каталога с другим ключом — устаревший и не применяется.
+    fn filter_context_key(&self) -> String {
+        let query = if self.browse_section.is_none() {
+            self.query.trim()
+        } else {
+            ""
+        };
+        let section = self.browse_section.map(BrowseSection::as_str).unwrap_or("");
+        format!(
+            "{}|{query}|{section}|{}",
+            self.filter_seq,
+            self.filter.expr().canonical()
+        )
+    }
+
+    /// Применяет фасеты каталога (FR-210). Ошибка не критична: остаются
+    /// варианты из загруженной выдачи.
+    fn apply_facets(&mut self, result: Result<Value, String>) {
+        self.facets_inflight = false;
+        match result {
+            Ok(value) => {
+                let facets = CatalogFacets::from_json(&value);
+                if !facets.categories.is_empty()
+                    || !facets.years.is_empty()
+                    || !facets.genres.is_empty()
+                    || !facets.countries.is_empty()
+                {
+                    self.facets = Some(facets);
+                }
+            }
+            Err(_) => self.facets = None,
+        }
+    }
+
+    /// Применяет ответ `catalog_query` (FR-210).
+    fn apply_filter_view(&mut self, key: &str, append: bool, result: Result<Value, String>) {
+        if key != self.filter_context_key() {
+            return;
+        }
+        self.filter_inflight = false;
+        self.filter_inflight_key = None;
+        match result {
+            Ok(value) => {
+                let items = value["results"].as_array().cloned().unwrap_or_default();
+                let total = value["total"].as_u64().unwrap_or(0) as usize;
+                let has_more = value["has_more"].as_bool().unwrap_or(false);
+                if append && let Some(view) = &mut self.filter_view {
+                    view.results.extend(items);
+                    view.total = total;
+                    view.has_more = has_more;
+                } else {
+                    self.filter_view = Some(FilterView {
+                        results: items,
+                        total,
+                        has_more,
+                    });
+                }
+                // В каталоге пусто, но на загруженной странице совпадения
+                // могут быть — оставляем клиентскую фильтрацию.
+                if total == 0 {
+                    self.filter_view = None;
+                }
+                self.rebuild_visible(append);
+                let total = self
+                    .filter_view
+                    .as_ref()
+                    .map_or(self.all_results.len(), |view| view.total);
+                if total == 0 && self.results.is_empty() {
+                    self.notify("в каталоге нет совпадений");
+                } else {
+                    self.notify(format!("фильтр: {} из {}", self.results.len(), total));
+                }
+            }
+            Err(_) => {
+                self.filter_view = None;
+                self.rebuild_visible(true);
+                self.notify("каталог недоступен — фильтр по загруженной выдаче");
+            }
         }
     }
 
@@ -2287,6 +2529,17 @@ enum Msg {
         /// Результат или ошибка.
         result: Result<Value, String>,
     },
+    /// Фасеты локального каталога для оверлея фильтров (FR-210).
+    Facets(Result<Value, String>),
+    /// Результат локального запроса по фильтрам (FR-210).
+    FilterQuery {
+        /// Ключ контекста (поколение + запрос/раздел + выражение).
+        key: String,
+        /// Догрузка следующей страницы (`n`).
+        append: bool,
+        /// Результат или ошибка.
+        result: Result<Value, String>,
+    },
     /// Постер ячейки сетки.
     GridPoster {
         /// URL постера.
@@ -2426,6 +2679,12 @@ pub async fn run(options: TuiOptions) -> Result<(), TuiError> {
                         page,
                         result,
                     } => app.apply_browse(section, page, result),
+                    Msg::Facets(result) => app.apply_facets(result),
+                    Msg::FilterQuery {
+                        key,
+                        append,
+                        result,
+                    } => app.apply_filter_view(&key, append, result),
                     Msg::GridPoster { url, result } => app.apply_grid_poster(url, result),
                     Msg::GridRatings(results) => app.apply_grid_batch(results),
                     Msg::Title(result) => app.apply_title(result),
@@ -2500,9 +2759,8 @@ pub async fn run(options: TuiOptions) -> Result<(), TuiError> {
                     // вернулся к ранее искомому.
                     app.last_live_query.clear();
                     // Фильтры относились к прежней выдаче — снимаем (FR-164).
-                    if app.filter.is_active() {
-                        app.filter.clear();
-                        app.rebuild_visible(true);
+                    if app.filter.is_active() || app.filter_view.is_some() {
+                        app.reset_filters();
                     }
                     if app.input_mode && app.query.trim().chars().count() < 3 {
                         app.clear_results();
@@ -2809,7 +3067,7 @@ fn handle_key(mut key: KeyEvent, app: &mut App, tx: &mpsc::UnboundedSender<Msg>,
         return;
     }
     if app.filter.open {
-        handle_filter_key(key, app);
+        handle_filter_key(key, app, tx, socket);
         return;
     }
     if app.settings_confirm_reset {
@@ -3348,7 +3606,10 @@ fn handle_search_key(key: KeyEvent, app: &mut App, tx: &mpsc::UnboundedSender<Ms
         }
         KeyCode::Char('q') => app.quit = true,
         KeyCode::Char('?') => app.help = true,
-        KeyCode::Char('f') => open_filter_panel(app),
+        KeyCode::Char('f') => {
+            open_filter_panel(app);
+            request_facets(app, tx, socket);
+        }
         KeyCode::Char('g') => {
             app.screen = Screen::Queue;
             app.job_selected = 0;
@@ -3390,7 +3651,10 @@ fn handle_browse_key(key: KeyEvent, app: &mut App, tx: &mpsc::UnboundedSender<Ms
     match key.code {
         KeyCode::Char('q') => app.quit = true,
         KeyCode::Char('?') => app.help = true,
-        KeyCode::Char('f') => open_filter_panel(app),
+        KeyCode::Char('f') => {
+            open_filter_panel(app);
+            request_facets(app, tx, socket);
+        }
         KeyCode::Esc => {
             app.screen = Screen::Search;
             app.focus = Focus::Content;
@@ -3445,23 +3709,23 @@ fn handle_browse_key(key: KeyEvent, app: &mut App, tx: &mpsc::UnboundedSender<Ms
 }
 
 /// Открывает оверлей плоских фильтров (FR-164).
+///
+/// Доступен и на пустой выдаче: фасеты каталога позволяют искать «все
+/// мелодрамы из России» без текстового запроса (FR-210).
 fn open_filter_panel(app: &mut App) {
-    if app.all_results.is_empty() {
-        app.notify("нечего фильтровать: сначала загрузите выдачу");
-        return;
-    }
     app.input_mode = false;
     app.filter.open = true;
 }
 
 /// Клавиши оверлея фильтров.
-fn handle_filter_key(key: KeyEvent, app: &mut App) {
+fn handle_filter_key(key: KeyEvent, app: &mut App, tx: &mpsc::UnboundedSender<Msg>, socket: &Path) {
     let count = FilterDimension::ALL.len();
     let index = app.filter.dimension.min(count - 1);
     let dimension = FilterDimension::ALL[index];
     let options = app.filter_options(dimension);
     let last = options.len().saturating_sub(1);
     let mut cursor = app.filter.cursor[index];
+    let mut changed = false;
     match key.code {
         KeyCode::Esc | KeyCode::Char('f') => app.filter.open = false,
         KeyCode::Left | KeyCode::Char('h') => {
@@ -3478,19 +3742,25 @@ fn handle_filter_key(key: KeyEvent, app: &mut App) {
             if let Some(option) = options.get(cursor) {
                 app.filter.toggle(dimension, option);
                 app.refresh_filter();
+                changed = true;
             }
         }
         KeyCode::Char('x') => {
             app.filter.clear_dimension();
             app.refresh_filter();
+            changed = true;
         }
         KeyCode::Char('X') => {
             app.filter.clear();
             app.refresh_filter();
+            changed = true;
         }
         _ => {}
     }
     app.filter.cursor[index] = cursor.min(last);
+    if changed && app.filter.is_active() {
+        request_filter_view(app, tx, socket, false);
+    }
 }
 
 /// Переключает вид каталога (сетка → список → таблица) и сохраняет выбор.
@@ -4347,6 +4617,10 @@ fn spawn_call<F>(
 ) where
     F: FnOnce(Result<Value, String>) -> Msg + Send + 'static,
 {
+    // Пустой путь — тестовый сценарий без демона: не плодим задачи.
+    if socket.as_os_str().is_empty() {
+        return;
+    }
     let socket = socket.to_path_buf();
     tokio::spawn(async move {
         let result = call_once(&socket, cmd, params).await;
@@ -4384,6 +4658,11 @@ fn start_search(app: &mut App, tx: &mpsc::UnboundedSender<Msg>, socket: &Path) {
     if app.search_inflight && app.last_live_query == query {
         return;
     }
+    // Новый запрос — новая база: фильтры от прежней выдачи не применяем.
+    // Enter на том же запросе фильтры сохраняет.
+    if app.last_live_query != query && (app.filter.is_active() || app.filter_view.is_some()) {
+        app.reset_filters();
+    }
     app.loading = true;
     app.search_inflight = true;
     app.last_live_query = query.clone();
@@ -4400,6 +4679,99 @@ fn start_search(app: &mut App, tx: &mpsc::UnboundedSender<Msg>, socket: &Path) {
             result,
         },
     );
+}
+
+/// Сколько совпадений каталога загружать за один запрос фильтра (FR-210).
+const FILTER_PAGE_LIMIT: u32 = 120;
+
+/// Запрашивает фасеты локального каталога для оверлея фильтров (FR-210).
+fn request_facets(app: &mut App, tx: &mpsc::UnboundedSender<Msg>, socket: &Path) {
+    if app.facets_inflight {
+        return;
+    }
+    app.facets_inflight = true;
+    spawn_call(socket, "catalog_facets", json!({}), tx.clone(), Msg::Facets);
+}
+
+/// Параметры `catalog_query` для текущего экрана и фильтров (FR-210).
+///
+/// В поиске учитывается текст запроса, в разделе каталога — его категория
+/// (если пользователь не выбрал категорию чипами).
+fn filter_query_params(app: &App, offset: usize) -> Value {
+    let query = if app.browse_section.is_none() {
+        app.query.trim().to_string()
+    } else {
+        String::new()
+    };
+    let mut categories: Vec<String> = app
+        .filter
+        .categories
+        .iter()
+        .map(|category| category.as_str().to_string())
+        .collect();
+    if categories.is_empty()
+        && let Some(category) = app.browse_section.and_then(BrowseSection::category)
+    {
+        categories.push(category.as_str().to_string());
+    }
+    json!({
+        "query": query,
+        "categories": categories,
+        "years": app.filter.years,
+        "genres": app.filter.genres,
+        "countries": app.filter.countries,
+        "offset": offset,
+        "limit": FILTER_PAGE_LIMIT,
+    })
+}
+
+/// Запрашивает локальный срез по активным фильтрам (FR-210).
+///
+/// `append` — догрузка следующей страницы по `n`; иначе запрос с начала.
+fn request_filter_view(
+    app: &mut App,
+    tx: &mpsc::UnboundedSender<Msg>,
+    socket: &Path,
+    append: bool,
+) {
+    if !app.filter.is_active() {
+        return;
+    }
+    let key = app.filter_context_key();
+    // Тот же контекст уже в полёте — второй запрос не нужен. Другой контекст
+    // (быстрое переключение чипов) отправляем: старый ответ отбросится по
+    // ключу, а новый заменит срез.
+    if app.filter_inflight && app.filter_inflight_key.as_deref() == Some(key.as_str()) {
+        return;
+    }
+    let offset = if append {
+        app.filter_view
+            .as_ref()
+            .map_or(0, |view| view.results.len())
+    } else {
+        0
+    };
+    let params = filter_query_params(app, offset);
+    app.filter_inflight = true;
+    app.filter_inflight_key = Some(key.clone());
+    spawn_call(socket, "catalog_query", params, tx.clone(), move |result| {
+        Msg::FilterQuery {
+            key: key.clone(),
+            append,
+            result,
+        }
+    });
+}
+
+/// Догружает следующую страницу локального среза (FR-210).
+fn request_filter_more(app: &mut App, tx: &mpsc::UnboundedSender<Msg>, socket: &Path) {
+    let Some(view) = &app.filter_view else {
+        return;
+    };
+    if !view.has_more || app.filter_inflight {
+        return;
+    }
+    request_filter_view(app, tx, socket, true);
 }
 
 /// Переключает экран на раздел каталога и запрашивает первую страницу.
@@ -4437,7 +4809,12 @@ fn request_browse(
 
 /// Запрашивает следующую страницу результатов поиска.
 fn request_search_next(app: &mut App, tx: &mpsc::UnboundedSender<Msg>, socket: &Path) {
-    if app.search_inflight || !app.search_has_more {
+    // Активный локальный срез листается по каталогу, без страниц сайта.
+    if app.filter_view.is_some() {
+        request_filter_more(app, tx, socket);
+        return;
+    }
+    if app.filter_inflight || app.search_inflight || !app.search_has_more {
         return;
     }
     let query = app.query.trim().to_string();
@@ -4479,7 +4856,12 @@ fn request_search_next(app: &mut App, tx: &mpsc::UnboundedSender<Msg>, socket: &
 
 /// Запрашивает следующую страницу текущего раздела каталога.
 fn request_browse_next(app: &mut App, tx: &mpsc::UnboundedSender<Msg>, socket: &Path) {
-    if app.browse_inflight || !app.browse_has_more {
+    // Активный локальный срез листается по каталогу, без страниц сайта.
+    if app.filter_view.is_some() {
+        request_filter_more(app, tx, socket);
+        return;
+    }
+    if app.filter_inflight || app.browse_inflight || !app.browse_has_more {
         return;
     }
     let Some(section) = app.browse_section else {
@@ -4514,6 +4896,10 @@ fn request_browse_next(app: &mut App, tx: &mpsc::UnboundedSender<Msg>, socket: &
 
 /// Запускает фоновую загрузку следующей страницы, если она нужна (FR-154).
 fn request_prefetch(app: &mut App, tx: &mpsc::UnboundedSender<Msg>, socket: &Path) {
+    // Активный фильтр листает локальный каталог — страницы сайта не нужны.
+    if app.filter.is_active() || app.filter_view.is_some() {
+        return;
+    }
     // После неудачной предзагрузки — пауза, чтобы не долбить сайт.
     if let Some(until) = app.prefetch_retry_at {
         if Instant::now() < until {
@@ -6422,10 +6808,11 @@ mod tests {
     }
 
     #[test]
-    fn filter_hotkey_opens_only_with_results() {
+    fn filter_hotkey_opens_even_without_results() {
         let mut app = App::new(None);
         open_filter_panel(&mut app);
-        assert!(!app.filter.open);
+        assert!(app.filter.open, "фасеты каталога доступны без выдачи");
+        assert!(!app.input_mode);
 
         let mut app = filter_app();
         open_filter_panel(&mut app);
@@ -6437,15 +6824,149 @@ mod tests {
     fn filter_overlay_enter_toggles_and_x_resets() {
         let mut app = filter_app();
         app.filter.open = true;
+        let (tx, _rx) = mpsc::unbounded_channel();
+        let socket = Path::new("");
         let enter = KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE);
-        handle_filter_key(enter, &mut app);
+        handle_filter_key(enter, &mut app, &tx, socket);
         assert_eq!(app.filter.categories, vec![Category::Film]);
         assert_eq!(app.results.len(), 1);
         assert_eq!(app.results[0]["title"], "Матрица");
 
         let reset = KeyEvent::new(KeyCode::Char('x'), KeyModifiers::NONE);
-        handle_filter_key(reset, &mut app);
+        handle_filter_key(reset, &mut app, &tx, socket);
         assert!(!app.filter.is_active());
         assert_eq!(app.results.len(), 3);
+    }
+
+    #[test]
+    fn filter_options_prefer_catalog_facets() {
+        let mut app = filter_app();
+        app.facets = Some(CatalogFacets::from_json(&json!({
+            "total": 65313,
+            "categories": [
+                { "value": "series", "count": 40000 },
+                { "value": "film", "count": 25313 }
+            ],
+            "years": [{ "value": "2020", "count": 100 }],
+            "genres": [
+                { "value": "Драмы", "count": 17545 },
+                { "value": "Мелодрамы", "count": 5090 }
+            ],
+            "countries": [{ "value": "Россия", "count": 8029 }]
+        })));
+
+        let genres = app.filter_options(FilterDimension::Genre);
+        let labels: Vec<&str> = genres.iter().map(|item| item.label.as_str()).collect();
+        assert!(labels.contains(&"Мелодрамы"));
+        assert_eq!(
+            genres
+                .iter()
+                .find(|item| item.value == "Мелодрамы")
+                .map(|item| item.count),
+            Some(5090)
+        );
+
+        let countries = app.filter_options(FilterDimension::Country);
+        assert_eq!(countries[0].label, "Россия");
+        assert_eq!(countries[0].count, 8029);
+
+        let categories = app.filter_options(FilterDimension::Category);
+        assert!(
+            categories
+                .iter()
+                .any(|item| item.value == "series" && item.label == "Сериалы")
+        );
+    }
+
+    #[test]
+    fn filter_view_replaces_results_and_restores_base() {
+        let mut app = filter_app();
+        app.filter.genres = vec!["Мелодрамы".into()];
+        app.filter_view = Some(FilterView {
+            results: vec![json!({
+                "url": "https://rezka.ag/series/melodrama",
+                "title": "Мелодрама",
+                "year": 2020,
+                "category": "series",
+            })],
+            total: 1888,
+            has_more: true,
+        });
+        app.rebuild_visible(true);
+        assert_eq!(app.results.len(), 1);
+        assert_eq!(app.results[0]["title"], "Мелодрама");
+        assert_eq!(app.result_count_label(), "1 из 1888");
+
+        app.filter.clear();
+        app.filter_view = None;
+        app.rebuild_visible(true);
+        assert_eq!(app.results.len(), 3);
+        assert_eq!(app.result_count_label(), "3");
+    }
+
+    #[test]
+    fn apply_filter_view_appends_pages_and_ignores_stale() {
+        let mut app = filter_app();
+        app.filter.countries = vec!["Россия".into()];
+        app.rebuild_visible(true);
+        let key = app.filter_context_key();
+
+        app.apply_filter_view(
+            &key,
+            false,
+            Ok(json!({
+                "results": [
+                    { "url": "https://rezka.ag/series/a", "title": "А", "year": 2020 },
+                    { "url": "https://rezka.ag/series/b", "title": "Б", "year": 2019 }
+                ],
+                "total": 3,
+                "has_more": true
+            })),
+        );
+        assert_eq!(app.results.len(), 2);
+        assert_eq!(app.result_count_label(), "2 из 3");
+        assert!(app.filter_view.as_ref().unwrap().has_more);
+
+        app.apply_filter_view(
+            &key,
+            true,
+            Ok(json!({
+                "results": [
+                    { "url": "https://rezka.ag/series/c", "title": "В", "year": 2018 }
+                ],
+                "total": 3,
+                "has_more": false
+            })),
+        );
+        assert_eq!(app.results.len(), 3);
+        assert!(!app.filter_view.as_ref().unwrap().has_more);
+
+        // Старый ответ после смены фильтра не применяется.
+        app.filter_seq = app.filter_seq.wrapping_add(1);
+        let stale = key;
+        app.apply_filter_view(
+            &stale,
+            false,
+            Ok(json!({ "results": [{ "title": "Старое" }], "total": 1 })),
+        );
+        assert_eq!(app.results.len(), 3);
+    }
+
+    #[test]
+    fn filter_query_params_use_query_and_section_category() {
+        let mut app = filter_app();
+        app.query = "матрица".into();
+        app.filter.genres = vec!["Фантастика".into()];
+        let params = filter_query_params(&app, 0);
+        assert_eq!(params["query"], "матрица");
+        assert_eq!(params["genres"][0], "Фантастика");
+        assert_eq!(params["categories"].as_array().unwrap().len(), 0);
+
+        app.browse_section = Some(BrowseSection::Series);
+        let params = filter_query_params(&app, 120);
+        assert_eq!(params["query"], "");
+        assert_eq!(params["categories"][0], "series");
+        assert_eq!(params["offset"], 120);
+        assert_eq!(params["limit"], FILTER_PAGE_LIMIT);
     }
 }
