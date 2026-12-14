@@ -22,7 +22,9 @@ use rezka_core::{BrowseSection, Priority};
 /// v14: команды `history`/`history_clear` — история загрузок (FR-100/095).
 /// v15: команда `stats` — агрегированная статистика (FR-104).
 /// v16: команды `config_get`/`config_set`/`config_reset` — конфиг через демон.
-pub const PROTOCOL_VERSION: u32 = 16;
+/// v17: команды `catalog_facets`/`catalog_query` — фасеты и локальный запрос
+/// по плоским фильтрам (FR-210).
+pub const PROTOCOL_VERSION: u32 = 17;
 
 /// Входящий запрос от клиента.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -293,6 +295,41 @@ pub struct SearchParams {
     pub page: u32,
 }
 
+/// Размер страницы локального запроса по умолчанию (FR-210).
+pub const DEFAULT_CATALOG_LIMIT: u32 = 120;
+
+/// Максимальный размер страницы локального запроса (FR-210).
+pub const MAX_CATALOG_LIMIT: u32 = 500;
+
+/// Параметры команды `catalog_query` (FR-210).
+///
+/// Пустой `query` допустим: тогда фильтры применяются ко всему каталогу.
+/// Между измерениями — `AND`, внутри — `OR`; годы схлопываются в диапазон.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CatalogQueryParams {
+    /// Подстрока в названии (все слова через `AND`).
+    #[serde(default)]
+    pub query: String,
+    /// Категории (`film`, `series`, `cartoon`, `anime`).
+    #[serde(default)]
+    pub categories: Vec<String>,
+    /// Жанры (`OR`).
+    #[serde(default)]
+    pub genres: Vec<String>,
+    /// Страны (`OR`).
+    #[serde(default)]
+    pub countries: Vec<String>,
+    /// Годы (`OR` → диапазон от минимума до максимума).
+    #[serde(default)]
+    pub years: Vec<u16>,
+    /// Смещение от начала выдачи.
+    #[serde(default)]
+    pub offset: u32,
+    /// Размер страницы (0 — [`DEFAULT_CATALOG_LIMIT`]).
+    #[serde(default)]
+    pub limit: u32,
+}
+
 /// Параметры команды `poster`.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PosterParams {
@@ -557,6 +594,27 @@ mod tests {
         assert_eq!(params.limit, Some(7));
         let default: HistoryParams = serde_json::from_str("{}").unwrap();
         assert_eq!(default.limit, None);
+    }
+
+    #[test]
+    fn catalog_query_params_parse() {
+        let params: CatalogQueryParams = serde_json::from_str(
+            r#"{"query":"тьма","genres":["Драмы"],"countries":["Россия"],
+                "years":[2015,2016],"categories":["series"],"offset":120,"limit":10}"#,
+        )
+        .unwrap();
+        assert_eq!(params.query, "тьма");
+        assert_eq!(params.genres, vec!["Драмы".to_string()]);
+        assert_eq!(params.countries, vec!["Россия".to_string()]);
+        assert_eq!(params.years, vec![2015, 2016]);
+        assert_eq!(params.categories, vec!["series".to_string()]);
+        assert_eq!(params.offset, 120);
+        assert_eq!(params.limit, 10);
+
+        let empty: CatalogQueryParams = serde_json::from_str("{}").unwrap();
+        assert_eq!(empty, CatalogQueryParams::default());
+        assert_eq!(DEFAULT_CATALOG_LIMIT, 120);
+        assert_eq!(MAX_CATALOG_LIMIT, 500);
     }
 
     #[test]

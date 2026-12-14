@@ -530,6 +530,8 @@ fn draw_search(frame: &mut Frame<'_>, area: Rect, app: &mut App) {
                 2 => "ещё 2 символа — и поиск начнётся сам".to_string(),
                 _ => "пауза 500 мс — поиск начнётся сам".to_string(),
             }
+        } else if app.filter.is_active() {
+            "нет совпадений с фильтром · f — изменить".to_string()
         } else if app.query.trim().chars().count() >= 3 {
             "нажмите Enter или подождите немного".to_string()
         } else {
@@ -607,7 +609,7 @@ fn draw_browse(frame: &mut Frame<'_>, area: Rect, app: &mut App) {
 
 /// Строка активных chips под шапкой поиска/каталога (FR-164).
 fn draw_filter_chips(frame: &mut Frame<'_>, area: Rect, app: &App) {
-    let line = Line::from(vec![
+    let mut spans = vec![
         Span::styled(" фильтр: ", Style::default().fg(theme::MUTED)),
         Span::styled(
             app.filter.summary(),
@@ -616,8 +618,14 @@ fn draw_filter_chips(frame: &mut Frame<'_>, area: Rect, app: &App) {
                 .add_modifier(Modifier::BOLD),
         ),
         Span::styled("  · f — изменить", Style::default().fg(theme::DIM)),
-    ]);
-    frame.render_widget(Paragraph::new(line), area);
+    ];
+    if app.filter_inflight {
+        spans.push(Span::styled(
+            " · ищу в каталоге…",
+            Style::default().fg(theme::MUTED),
+        ));
+    }
+    frame.render_widget(Paragraph::new(Line::from(spans)), area);
 }
 
 /// Сетка каталога: адаптивное число колонок, постер + название под ним.
@@ -2196,8 +2204,9 @@ fn draw_filters(frame: &mut Frame<'_>, area: Rect, app: &App) {
     let block = theme::panel(" Фильтры ");
     let inner = block.inner(popup);
     frame.render_widget(block, popup);
-    let [tabs_area, list_area, hint_area] = Layout::vertical([
-        Constraint::Length(2),
+    let [tabs_area, source_area, list_area, hint_area] = Layout::vertical([
+        Constraint::Length(1),
+        Constraint::Length(1),
         Constraint::Min(1),
         Constraint::Length(1),
     ])
@@ -2230,6 +2239,24 @@ fn draw_filters(frame: &mut Frame<'_>, area: Rect, app: &App) {
         tabs.push(Span::raw(" "));
     }
     frame.render_widget(Paragraph::new(Line::from(tabs)), tabs_area);
+
+    let mut source = if app.facets_inflight {
+        "загружаю варианты из каталога…".to_string()
+    } else if let Some(facets) = &app.facets {
+        format!("варианты из локального каталога · {} тайтлов", facets.total)
+    } else {
+        "варианты из загруженной выдачи".to_string()
+    };
+    if app.filter_inflight {
+        source.push_str(" · ищу совпадения…");
+    }
+    frame.render_widget(
+        Paragraph::new(Line::from(Span::styled(
+            format!(" {source}"),
+            Style::default().fg(theme::MUTED),
+        ))),
+        source_area,
+    );
 
     let Some(dimension) = FilterDimension::ALL.get(current).copied() else {
         return;
@@ -2266,8 +2293,13 @@ fn draw_filters(frame: &mut Frame<'_>, area: Rect, app: &App) {
                 Style::default().fg(theme::TEXT)
             };
             let prefix = if active { "▌ " } else { "  " };
+            let count = if option.count > 0 {
+                format!(" ({})", option.count)
+            } else {
+                String::new()
+            };
             lines.push(Line::from(Span::styled(
-                format!("{prefix}{marker} {}", option.label),
+                format!("{prefix}{marker} {}{count}", option.label),
                 style,
             )));
         }

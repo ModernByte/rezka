@@ -57,6 +57,8 @@
 | `add` | добавить тайтл в очередь |
 | `search` | поиск тайтлов (метаданные: постер, описание, год, рейтинг) |
 | `browse` | страница раздела каталога (популярное/фильмы/сериалы/…) |
+| `catalog_facets` | значения и счётчики фильтров по локальному каталогу (FR-210) |
+| `catalog_query` | локальный запрос по тексту и плоским фильтрам (FR-210) |
 | `rating` | лёгкий рейтинг тайтла (для сетки каталога) |
 | `rating_batch` | пачка лёгких рейтингов одним запросом (FR-173) |
 | `resolve` | только получить информацию (без постановки) |
@@ -78,11 +80,11 @@
 | `subscribe` | подписка на поток событий |
 | `doctor` | диагностика |
 
-> **Реализация v0.62:** работают `hello`, `ping`, `add`, `search`, `resolve`,
-> `poster`, `probe`, `browse`, `rating`, `rating_batch`, `list`, `get`,
-> `history`, `history_clear`, `stats`, `config_get`, `config_set`,
-> `config_reset`, `pause`, `resume`, `cancel`, `retry`, `remove`,
-> `set_priority`, `subscribe`, `doctor`;
+> **Реализация v0.75:** работают `hello`, `ping`, `add`, `search`, `resolve`,
+> `poster`, `probe`, `browse`, `catalog_facets`, `catalog_query`, `rating`,
+> `rating_batch`, `list`, `get`, `history`, `history_clear`, `stats`,
+> `config_get`, `config_set`, `config_reset`, `pause`, `resume`, `cancel`,
+> `retry`, `remove`, `set_priority`, `subscribe`, `doctor`;
 > загрузчик в демоне обновляет статусы и прогресс, `get` отдаёт `files`.
 > Остальные команды — контракт на будущее.
 
@@ -103,6 +105,55 @@
 ```
 
 Ошибка сети/разметки — `search_failed` (`retryable` только для transient).
+
+### Фасеты каталога (`catalog_facets`)
+
+```json
+{ "id": "cf1", "cmd": "catalog_facets", "params": {} }
+```
+
+Ответ — значения и число видимых тайтлов по каждому измерению:
+
+```json
+{ "total": 65313,
+  "categories": [ { "value": "series", "count": 40000 } ],
+  "years": [ { "value": "2024", "count": 3210 } ],
+  "genres": [ { "value": "Драмы", "count": 17545 } ],
+  "countries": [ { "value": "Россия", "count": 8029 } ] }
+```
+
+- Счётчики — по всему `catalog.db`; тайтлы с
+  `missed_passes >= hide_after_misses` не учитываются.
+- `categories` — `film`/`series`/`cartoon`/`anime`; годы — по убыванию;
+  жанры/страны — по убыванию количества.
+- Каталог недоступен → `conflict`.
+
+### Локальный запрос (`catalog_query`)
+
+```json
+{ "id": "cq1", "cmd": "catalog_query", "params": {
+    "query": "", "categories": ["series"], "genres": ["Мелодрамы"],
+    "countries": ["Россия"], "years": [2015, 2016], "offset": 0, "limit": 120 } }
+```
+
+Ответ:
+
+```json
+{ "query": "", "results": [ { "url": "…", "title": "…", "year": 2020,
+    "category": "series", "country": "Россия",
+    "genres": ["Мелодрамы"], "poster_url": "…" } ],
+  "total": 1888, "offset": 0, "limit": 120, "has_more": true,
+  "source": "local" }
+```
+
+- Все поля `params` необязательны (`serde(default)`); пустой запрос допустим.
+- `AND` между измерениями, `OR` внутри; годы схлопываются в диапазон
+  `min(years)..=max(years)`, поэтому выбор `[2015, 2016]` включает оба года.
+- `query` — все слова подстрокой по названию/оригинальному названию.
+- `limit = 0` → 120; максимум 500. `offset` — смещение от начала выдачи.
+- Больше 64 значений в одном измерении или неизвестная категория →
+  `bad_request`; каталог недоступен → `conflict`.
+- Сеть не используется: команда обслуживает фильтры TUI (FR-210).
 
 ### Рейтинг (`rating`)
 
@@ -469,7 +520,8 @@ v10 — команда `browse` (разделы каталога); v11 — ко�
 (рейтинг для сетки); v12 — `add.subtitle_langs` и языки субтитров в
 ответе (`files[].language`, FR-031/044); v13 — команда `rating_batch`
 (FR-173); v14 — команды `history`/`history_clear` (FR-100/095); v15 — команда
-`stats` (FR-104); v16 — `config_get`/`config_set`/`config_reset`.
+`stats` (FR-104); v16 — `config_get`/`config_set`/`config_reset`;
+v17 — `catalog_facets`/`catalog_query` (FR-210).
 
 ## Ошибки
 

@@ -11,10 +11,10 @@ use rezka_core::{
     Quality, RangeEnd, SearchQuery, Source, Store, StreamProtocol, TitleKind, VoiceId,
 };
 use rezka_ipc::{
-    AddParams, BrowseParams, ConfigGetParams, ConfigSetParams, ErrorBody, ErrorCode, GetParams,
-    Handler, HistoryParams, JobCmdParams, MAX_RATING_BATCH, PosterParams, ProbeParams,
-    RatingBatchParams, RatingParams, RemoveParams, Request, ResolveParams, Response, SearchParams,
-    SetPriorityParams,
+    AddParams, BrowseParams, CatalogQueryParams, ConfigGetParams, ConfigSetParams,
+    DEFAULT_CATALOG_LIMIT, ErrorBody, ErrorCode, GetParams, Handler, HistoryParams, JobCmdParams,
+    MAX_CATALOG_LIMIT, MAX_RATING_BATCH, PosterParams, ProbeParams, RatingBatchParams,
+    RatingParams, RemoveParams, Request, ResolveParams, Response, SearchParams, SetPriorityParams,
 };
 use rezka_resolver::{
     QualityProbe, RealQuality, ResolveError, ResolveOpts, ResolvedTitle, ResolvedVoice, Resolver,
@@ -65,6 +65,9 @@ const DEFAULT_HISTORY_LIMIT: u32 = 50;
 
 /// Максимум записей истории за один запрос.
 const MAX_HISTORY_LIMIT: u32 = 500;
+
+/// Максимум значений в одном измерении фильтра каталога (FR-210).
+const MAX_CATALOG_FILTERS: usize = 64;
 
 pub struct DaemonHandler {
     store: Arc<Mutex<Store>>,
@@ -619,6 +622,131 @@ impl DaemonHandler {
                 )
             }
         }
+    }
+
+    /// `catalog_facets`: значения и счётчики плоских фильтров (FR-210).
+    ///
+    /// Считаются по всему видимому `catalog.db`, поэтому в TUI видны все
+    /// жанры/страны/годы, а не только попавшие на загруженную страницу.
+    fn catalog_facets(&self, request: Request) -> Response {
+        let Some(catalog) = &self.catalog else {
+            return Response::err(
+                request.id,
+                ErrorBody::new(
+                    ErrorCode::Conflict,
+                    "локальный каталог недоступен".to_string(),
+                    false,
+                ),
+            );
+        };
+        let facets = match catalog.lock() {
+            Ok(catalog) => match catalog.facets(self.catalog_hide_after_misses) {
+                Ok(facets) => facets,
+                Err(err) => {
+                    tracing::error!(error = %err, "не удалось прочитать фасеты каталога");
+                    return internal_error(request.id);
+                }
+            },
+            Err(_) => return internal_error(request.id),
+        };
+        let entries = |items: &[crate::catalog::FacetCount]| -> Vec<Value> {
+            items
+                .iter()
+                .map(|item| json!({ "value": item.value, "count": item.count }))
+                .collect()
+        };
+        Response::ok(
+            request.id,
+            json!({
+                "total": facets.total,
+                "categories": entries(&facets.categories),
+                "years": entries(&facets.years),
+                "genres": entries(&facets.genres),
+                "countries": entries(&facets.countries),
+            }),
+        )
+    }
+
+    /// `catalog_query`: локальный запрос по тексту и плоским фильтрам (FR-210).
+    ///
+    /// Не ходит в сеть: ищет по уже собранному каталогу. Пустой текст допустим
+    /// — так работают «все мелодрамы из России».
+    fn catalog_query(&self, request: Request) -> Response {
+        let params: CatalogQueryParams = match serde_json::from_value(request.params.clone()) {
+            Ok(params) => params,
+            Err(err) => {
+                return bad_request(request.id, format!("некорректные параметры: {err}"));
+            }
+        };
+        if params.genres.len() > MAX_CATALOG_FILTERS
+            || params.countries.len() > MAX_CATALOG_FILTERS
+            || params.years.len() > MAX_CATALOG_FILTERS
+            || params.categories.len() > MAX_CATALOG_FILTERS
+        {
+            return bad_request(
+                request.id,
+                format!("слишком много значений фильтра (максимум {MAX_CATALOG_FILTERS})"),
+            );
+        }
+        let mut categories = Vec::with_capacity(params.categories.len());
+        for value in &params.categories {
+            let value = value.trim();
+            if value.is_empty() {
+                continue;
+            }
+            match parse_category(value) {
+                Some(category) => categories.push(category.as_str().to_string()),
+                None => {
+                    return bad_request(request.id, format!("неизвестная категория: {value}"));
+                }
+            }
+        }
+        let limit = if params.limit == 0 {
+            DEFAULT_CATALOG_LIMIT
+        } else {
+            params.limit.min(MAX_CATALOG_LIMIT)
+        };
+        let Some(catalog) = &self.catalog else {
+            return Response::err(
+                request.id,
+                ErrorBody::new(
+                    ErrorCode::Conflict,
+                    "локальный каталог недоступен".to_string(),
+                    false,
+                ),
+            );
+        };
+        let query = crate::catalog::CatalogQuery {
+            text: params.query.trim().to_string(),
+            categories,
+            genres: params.genres,
+            countries: params.countries,
+            years: params.years,
+            offset: params.offset as usize,
+            limit: limit as usize,
+        };
+        let page = match catalog.lock() {
+            Ok(catalog) => match catalog.query(&query, self.catalog_hide_after_misses) {
+                Ok(page) => page,
+                Err(err) => {
+                    tracing::error!(error = %err, "не удалось выполнить запрос к каталогу");
+                    return internal_error(request.id);
+                }
+            },
+            Err(_) => return internal_error(request.id),
+        };
+        Response::ok(
+            request.id,
+            json!({
+                "query": query.text,
+                "results": page.results,
+                "total": page.total,
+                "offset": query.offset,
+                "limit": query.limit,
+                "has_more": page.has_more,
+                "source": "local",
+            }),
+        )
     }
 
     /// `history`: история завершённых задач (FR-100).
@@ -1304,6 +1432,8 @@ impl Handler for DaemonHandler {
             "add" => self.add(request).await,
             "search" => self.search(request).await,
             "browse" => self.browse(request).await,
+            "catalog_facets" => self.catalog_facets(request),
+            "catalog_query" => self.catalog_query(request),
             "rating" => self.rating(request).await,
             "rating_batch" => self.rating_batch(request).await,
             "resolve" => self.resolve(request).await,
@@ -2781,6 +2911,128 @@ mod tests {
         let result = ok_result(call(&handler, "search", json!({ "query": "матрица" })).await);
         assert_eq!(result["results"].as_array().unwrap().len(), 2);
         assert_ne!(result["source"], "local");
+    }
+
+    fn catalog_handler() -> DaemonHandler {
+        let catalog = Arc::new(Mutex::new(Catalog::open_in_memory().unwrap()));
+        catalog
+            .lock()
+            .unwrap()
+            .upsert_results(&[
+                rezka_core::SearchResult {
+                    url: "https://rezka.ag/films/matrix".into(),
+                    title: "Матрица".into(),
+                    original_title: None,
+                    year: Some(1999),
+                    category: Some(Category::Film),
+                    rating: None,
+                    country: Some("США".into()),
+                    genres: vec!["Фантастика".into()],
+                    poster_url: None,
+                    description: None,
+                },
+                rezka_core::SearchResult {
+                    url: "https://rezka.ag/series/dark".into(),
+                    title: "Тьма".into(),
+                    original_title: None,
+                    year: Some(2017),
+                    category: Some(Category::Series),
+                    rating: None,
+                    country: Some("Германия".into()),
+                    genres: vec!["Фантастика".into(), "Триллер".into()],
+                    poster_url: None,
+                    description: None,
+                },
+                rezka_core::SearchResult {
+                    url: "https://rezka.ag/series/melodrama".into(),
+                    title: "Мелодрама".into(),
+                    original_title: None,
+                    year: Some(2020),
+                    category: Some(Category::Series),
+                    rating: None,
+                    country: Some("Россия".into()),
+                    genres: vec!["Мелодрамы".into()],
+                    poster_url: None,
+                    description: None,
+                },
+            ])
+            .unwrap();
+        search_handler().with_catalog(catalog)
+    }
+
+    #[tokio::test]
+    async fn catalog_facets_list_all_values() {
+        let handler = catalog_handler();
+        let result = ok_result(call(&handler, "catalog_facets", json!({})).await);
+        assert_eq!(result["total"], 3);
+        assert_eq!(result["categories"].as_array().unwrap().len(), 2);
+        assert_eq!(result["years"].as_array().unwrap().len(), 3);
+        let genres = result["genres"].as_array().unwrap();
+        assert!(
+            genres
+                .iter()
+                .any(|item| item["value"] == "Мелодрамы" && item["count"] == 1)
+        );
+        let countries = result["countries"].as_array().unwrap();
+        assert!(
+            countries
+                .iter()
+                .any(|item| item["value"] == "Россия" && item["count"] == 1)
+        );
+    }
+
+    #[tokio::test]
+    async fn catalog_query_filters_without_network() {
+        let handler = catalog_handler();
+        let result = ok_result(
+            call(
+                &handler,
+                "catalog_query",
+                json!({
+                    "genres": ["Мелодрамы"],
+                    "countries": ["Россия"],
+                    "limit": 10
+                }),
+            )
+            .await,
+        );
+        assert_eq!(result["total"], 1);
+        assert_eq!(result["has_more"], false);
+        assert_eq!(result["source"], "local");
+        assert_eq!(result["results"][0]["title"], "Мелодрама");
+    }
+
+    #[tokio::test]
+    async fn catalog_query_paginates_and_validates() {
+        let handler = catalog_handler();
+        let result = ok_result(
+            call(
+                &handler,
+                "catalog_query",
+                json!({ "offset": 1, "limit": 1 }),
+            )
+            .await,
+        );
+        assert_eq!(result["total"], 3);
+        assert_eq!(result["results"].as_array().unwrap().len(), 1);
+        assert_eq!(result["has_more"], true);
+
+        let bad = call(
+            &handler,
+            "catalog_query",
+            json!({ "categories": ["documentary"] }),
+        )
+        .await;
+        assert_eq!(bad.error.unwrap().code, "bad_request");
+    }
+
+    #[tokio::test]
+    async fn catalog_commands_require_local_catalog() {
+        let (handler, _store) = shared_handler();
+        let facets = call(&handler, "catalog_facets", json!({})).await;
+        assert_eq!(facets.error.unwrap().code, "conflict");
+        let query = call(&handler, "catalog_query", json!({})).await;
+        assert_eq!(query.error.unwrap().code, "conflict");
     }
 
     #[tokio::test]

@@ -18,6 +18,7 @@ use rezka_core::{
 use rezka_resolver::{ResolveOpts, Resolver};
 use rezka_search::SearchProvider;
 use rusqlite::params;
+use rusqlite::types::Value as SqlValue;
 
 use crate::rating_cache::RatingCache;
 
@@ -35,6 +36,62 @@ pub struct CatalogStats {
     pub hidden: usize,
     /// Обойдено страниц.
     pub pages: usize,
+}
+
+/// Фильтры запроса к локальному каталогу (FR-210).
+///
+/// Между измерениями — `AND`, внутри — `OR`; годы схлопываются в диапазон.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct CatalogQuery {
+    /// Подстрока в названии (все слова через `AND`).
+    pub text: String,
+    /// Категории (`OR`).
+    pub categories: Vec<String>,
+    /// Жанры (`OR`).
+    pub genres: Vec<String>,
+    /// Страны (`OR`).
+    pub countries: Vec<String>,
+    /// Годы (`OR` → диапазон).
+    pub years: Vec<u16>,
+    /// Смещение от начала выдачи.
+    pub offset: usize,
+    /// Размер страницы.
+    pub limit: usize,
+}
+
+/// Страница локального запроса по фильтрам.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct CatalogQueryPage {
+    /// Найденные тайтлы.
+    pub results: Vec<SearchResult>,
+    /// Всего совпадений (без учёта `offset`/`limit`).
+    pub total: usize,
+    /// Есть ли ещё совпадения после этой страницы.
+    pub has_more: bool,
+}
+
+/// Фасеты всего видимого локального каталога (FR-210).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct CatalogFacets {
+    /// Видимых тайтлов.
+    pub total: usize,
+    /// Категории и их количество.
+    pub categories: Vec<FacetCount>,
+    /// Годы и их количество (по убыванию года).
+    pub years: Vec<FacetCount>,
+    /// Жанры и их количество.
+    pub genres: Vec<FacetCount>,
+    /// Страны и их количество.
+    pub countries: Vec<FacetCount>,
+}
+
+/// Значение фасета и число видимых тайтлов.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FacetCount {
+    /// Значение (категория/год/жанр/страна).
+    pub value: String,
+    /// Сколько видимых тайтлов содержат значение.
+    pub count: usize,
 }
 
 impl Catalog {
@@ -216,7 +273,8 @@ impl Catalog {
     /// Ищет в локальном каталоге: все слова запроса — подстрокой в названии.
     ///
     /// Тайтлы с `missed_passes >= hide_after_misses` (давно не встречались на
-    /// сайте) не показываются.
+    /// сайте) не показываются. Тонкая обёртка над [`Catalog::query`] для
+    /// локального поиска (FR-205).
     pub fn search(
         &self,
         text: &str,
@@ -225,64 +283,103 @@ impl Catalog {
         limit: usize,
         hide_after_misses: u32,
     ) -> rusqlite::Result<Vec<SearchResult>> {
-        let tokens: Vec<String> = text
-            .split_whitespace()
-            .map(str::to_lowercase)
-            .filter(|token| !token.is_empty())
-            .collect();
-        if tokens.is_empty() {
-            return Ok(Vec::new());
-        }
-        let mut sql = String::from(
+        let query = CatalogQuery {
+            text: text.to_string(),
+            categories: category.map(str::to_string).into_iter().collect(),
+            years: year.into_iter().collect(),
+            limit,
+            ..CatalogQuery::default()
+        };
+        Ok(self.query(&query, hide_after_misses)?.results)
+    }
+
+    /// Запрос по локальному каталогу с плоскими фильтрами (FR-210).
+    ///
+    /// Возвращает страницу результатов и общее число совпадений. Пустой
+    /// текстовый запрос допустим: так ищутся «все мелодрамы из России».
+    pub fn query(
+        &self,
+        query: &CatalogQuery,
+        hide_after_misses: u32,
+    ) -> rusqlite::Result<CatalogQueryPage> {
+        let (where_sql, mut values) = catalog_where(query, hide_after_misses);
+        let total: i64 = self.conn.query_row(
+            &format!("SELECT COUNT(*) FROM catalog WHERE {where_sql}"),
+            rusqlite::params_from_iter(values.iter()),
+            |row| row.get(0),
+        )?;
+        let limit = query.limit.max(1);
+        let offset = query.offset;
+        values.push(SqlValue::Integer(limit as i64));
+        values.push(SqlValue::Integer(offset as i64));
+        let sql = format!(
             "SELECT url, title, original_title, year, category, country, genres, poster_url
-             FROM catalog WHERE missed_passes < ?",
+             FROM catalog WHERE {where_sql}
+             ORDER BY (year IS NULL), year DESC, title
+             LIMIT ? OFFSET ?"
         );
-        for _ in &tokens {
-            sql.push_str(" AND (title_lower LIKE ? OR original_lower LIKE ?)");
-        }
-        if category.is_some() {
-            sql.push_str(" AND category = ?");
-        }
-        if year.is_some() {
-            sql.push_str(" AND year = ?");
-        }
-        sql.push_str(" ORDER BY year DESC, title LIMIT ?");
-
-        let mut values: Vec<rusqlite::types::Value> = vec![rusqlite::types::Value::Integer(
-            i64::from(hide_after_misses),
-        )];
-        for token in &tokens {
-            let pattern = format!("%{token}%");
-            values.push(rusqlite::types::Value::Text(pattern.clone()));
-            values.push(rusqlite::types::Value::Text(pattern));
-        }
-        if let Some(category) = category {
-            values.push(rusqlite::types::Value::Text(category.to_string()));
-        }
-        if let Some(year) = year {
-            values.push(rusqlite::types::Value::Integer(year as i64));
-        }
-        values.push(rusqlite::types::Value::Integer(limit.max(1) as i64));
-
         let mut stmt = self.conn.prepare(&sql)?;
-        let rows = stmt.query_map(rusqlite::params_from_iter(values), |row| {
-            let category: Option<String> = row.get(4)?;
-            let genres: Option<String> = row.get(6)?;
-            let genres = genres
-                .as_deref()
-                .and_then(|json| serde_json::from_str::<Vec<String>>(json).ok())
-                .unwrap_or_default();
-            Ok(SearchResult {
-                url: row.get(0)?,
-                title: row.get(1)?,
-                original_title: row.get(2)?,
-                year: row.get::<_, Option<i64>>(3)?.map(|year| year as u16),
-                category: category.as_deref().and_then(parse_category_str),
-                rating: None,
-                country: row.get(5)?,
-                genres,
-                poster_url: row.get(7)?,
-                description: None,
+        let rows = stmt.query_map(rusqlite::params_from_iter(values), search_result_from_row)?;
+        let results: Vec<SearchResult> = rows.collect::<rusqlite::Result<_>>()?;
+        let total = total.max(0) as usize;
+        Ok(CatalogQueryPage {
+            has_more: offset.saturating_add(results.len()) < total,
+            results,
+            total,
+        })
+    }
+
+    /// Фасеты всего видимого каталога (FR-210): значения и число тайтлов.
+    ///
+    /// Считаются по всей базе, а не по загруженной странице выдачи, поэтому
+    /// в чипах видны все жанры/страны/годы, а не только попавшие на экран.
+    pub fn facets(&self, hide_after_misses: u32) -> rusqlite::Result<CatalogFacets> {
+        let total: i64 = self.conn.query_row(
+            "SELECT COUNT(*) FROM catalog WHERE missed_passes < ?1",
+            [i64::from(hide_after_misses)],
+            |row| row.get(0),
+        )?;
+        let categories = self.facet_query(
+            "SELECT category, COUNT(*) FROM catalog
+             WHERE missed_passes < ?1 AND category IS NOT NULL AND category <> ''
+             GROUP BY category ORDER BY COUNT(*) DESC, category",
+            hide_after_misses,
+        )?;
+        let years = self.facet_query(
+            "SELECT CAST(year AS TEXT), COUNT(*) FROM catalog
+             WHERE missed_passes < ?1 AND year IS NOT NULL
+             GROUP BY year ORDER BY year DESC",
+            hide_after_misses,
+        )?;
+        let countries = self.facet_query(
+            "SELECT country, COUNT(*) FROM catalog
+             WHERE missed_passes < ?1 AND country IS NOT NULL AND country <> ''
+             GROUP BY country ORDER BY COUNT(*) DESC, country",
+            hide_after_misses,
+        )?;
+        let genres = self.facet_query(
+            "SELECT g.value, COUNT(*) FROM catalog c,
+                 json_each(CASE WHEN json_valid(c.genres) THEN c.genres ELSE '[]' END) g
+             WHERE c.missed_passes < ?1 AND g.value <> ''
+             GROUP BY g.value ORDER BY COUNT(*) DESC, g.value",
+            hide_after_misses,
+        )?;
+        Ok(CatalogFacets {
+            total: total.max(0) as usize,
+            categories,
+            years,
+            genres,
+            countries,
+        })
+    }
+
+    /// Один запрос фасетов (`значение, COUNT(*)`).
+    fn facet_query(&self, sql: &str, hide_after_misses: u32) -> rusqlite::Result<Vec<FacetCount>> {
+        let mut stmt = self.conn.prepare(sql)?;
+        let rows = stmt.query_map([i64::from(hide_after_misses)], |row| {
+            Ok(FacetCount {
+                value: row.get(0)?,
+                count: row.get::<_, i64>(1)?.max(0) as usize,
             })
         })?;
         rows.collect()
@@ -375,6 +472,75 @@ fn parse_category_str(name: &str) -> Option<Category> {
         "anime" => Some(Category::Anime),
         _ => None,
     }
+}
+
+/// `WHERE`-условие запроса к каталогу и его параметры (FR-210).
+fn catalog_where(query: &CatalogQuery, hide_after_misses: u32) -> (String, Vec<SqlValue>) {
+    let mut clauses = vec!["missed_passes < ?".to_string()];
+    let mut values = vec![SqlValue::Integer(i64::from(hide_after_misses))];
+    for token in query.text.split_whitespace().map(str::to_lowercase) {
+        if token.is_empty() {
+            continue;
+        }
+        clauses.push("(title_lower LIKE ? OR original_lower LIKE ?)".to_string());
+        let pattern = format!("%{token}%");
+        values.push(SqlValue::Text(pattern.clone()));
+        values.push(SqlValue::Text(pattern));
+    }
+    push_in_clause(&mut clauses, &mut values, "category", &query.categories);
+    push_in_clause(&mut clauses, &mut values, "country", &query.countries);
+    if let (Some(from), Some(to)) = (query.years.iter().min(), query.years.iter().max()) {
+        clauses.push("year BETWEEN ? AND ?".to_string());
+        values.push(SqlValue::Integer(i64::from(*from)));
+        values.push(SqlValue::Integer(i64::from(*to)));
+    }
+    if !query.genres.is_empty() {
+        let mut likes = Vec::with_capacity(query.genres.len());
+        for genre in &query.genres {
+            likes.push("genres LIKE ?".to_string());
+            values.push(SqlValue::Text(format!("%\"{genre}\"%")));
+        }
+        clauses.push(format!("({})", likes.join(" OR ")));
+    }
+    (clauses.join(" AND "), values)
+}
+
+/// Добавляет `column IN (...)` с плейсхолдерами и значениями.
+fn push_in_clause(
+    clauses: &mut Vec<String>,
+    values: &mut Vec<SqlValue>,
+    column: &str,
+    items: &[String],
+) {
+    if items.is_empty() {
+        return;
+    }
+    let placeholders = vec!["?"; items.len()].join(", ");
+    clauses.push(format!("{column} IN ({placeholders})"));
+    values.extend(items.iter().map(|item| SqlValue::Text(item.clone())));
+}
+
+/// Читает `SearchResult` из колонок `url, title, original_title, year,
+/// category, country, genres, poster_url`.
+fn search_result_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<SearchResult> {
+    let category: Option<String> = row.get(4)?;
+    let genres: Option<String> = row.get(6)?;
+    let genres = genres
+        .as_deref()
+        .and_then(|json| serde_json::from_str::<Vec<String>>(json).ok())
+        .unwrap_or_default();
+    Ok(SearchResult {
+        url: row.get(0)?,
+        title: row.get(1)?,
+        original_title: row.get(2)?,
+        year: row.get::<_, Option<i64>>(3)?.map(|year| year as u16),
+        category: category.as_deref().and_then(parse_category_str),
+        rating: None,
+        country: row.get(5)?,
+        genres,
+        poster_url: row.get(7)?,
+        description: None,
+    })
 }
 
 fn upsert_item(
@@ -715,6 +881,201 @@ mod tests {
             results: items,
             has_more,
         }
+    }
+
+    /// Тайтл с заданными полями для тестов фильтров.
+    fn rich_item(
+        url: &str,
+        title: &str,
+        year: u16,
+        category: Category,
+        country: &str,
+        genres: &[&str],
+    ) -> SearchResult {
+        SearchResult {
+            url: url.into(),
+            title: title.into(),
+            original_title: None,
+            year: Some(year),
+            category: Some(category),
+            rating: None,
+            country: Some(country.into()),
+            genres: genres.iter().map(|genre| (*genre).into()).collect(),
+            poster_url: None,
+            description: None,
+        }
+    }
+
+    fn filter_catalog() -> Catalog {
+        let catalog = Catalog::open_in_memory().unwrap();
+        catalog
+            .upsert_page(
+                BrowseSection::Films,
+                0,
+                &page(
+                    vec![
+                        rich_item(
+                            "u1",
+                            "Матрица",
+                            1999,
+                            Category::Film,
+                            "США",
+                            &["Фантастика", "Боевики"],
+                        ),
+                        rich_item(
+                            "u2",
+                            "Тьма",
+                            2017,
+                            Category::Series,
+                            "Германия",
+                            &["Фантастика", "Триллер"],
+                        ),
+                        rich_item("u3", "Дети", 2020, Category::Series, "США", &["Драмы"]),
+                        rich_item(
+                            "u4",
+                            "Мелодрама",
+                            1990,
+                            Category::Film,
+                            "Россия",
+                            &["Мелодрамы", "Драмы"],
+                        ),
+                    ],
+                    false,
+                ),
+            )
+            .unwrap();
+        catalog
+    }
+
+    #[test]
+    fn query_filters_and_counts_matches() {
+        let catalog = filter_catalog();
+
+        let all = catalog
+            .query(
+                &CatalogQuery {
+                    limit: 10,
+                    ..CatalogQuery::default()
+                },
+                3,
+            )
+            .unwrap();
+        assert_eq!(all.total, 4);
+        assert_eq!(all.results.len(), 4);
+        assert!(!all.has_more);
+
+        let series_usa = catalog
+            .query(
+                &CatalogQuery {
+                    categories: vec!["series".into()],
+                    countries: vec!["США".into()],
+                    ..CatalogQuery::default()
+                },
+                3,
+            )
+            .unwrap();
+        assert_eq!(series_usa.total, 1);
+        assert_eq!(series_usa.results[0].title, "Дети");
+
+        let fantastic = catalog
+            .query(
+                &CatalogQuery {
+                    genres: vec!["Фантастика".into()],
+                    ..CatalogQuery::default()
+                },
+                3,
+            )
+            .unwrap();
+        assert_eq!(fantastic.total, 2);
+
+        let years = catalog
+            .query(
+                &CatalogQuery {
+                    years: vec![1999, 2017],
+                    ..CatalogQuery::default()
+                },
+                3,
+            )
+            .unwrap();
+        assert_eq!(years.total, 2);
+
+        let text = catalog
+            .query(
+                &CatalogQuery {
+                    text: "мелодрама".into(),
+                    countries: vec!["Россия".into()],
+                    ..CatalogQuery::default()
+                },
+                3,
+            )
+            .unwrap();
+        assert_eq!(text.total, 1);
+        assert_eq!(text.results[0].title, "Мелодрама");
+    }
+
+    #[test]
+    fn query_paginates_with_offset_and_reports_total() {
+        let catalog = filter_catalog();
+        let page = catalog
+            .query(
+                &CatalogQuery {
+                    offset: 1,
+                    limit: 2,
+                    ..CatalogQuery::default()
+                },
+                3,
+            )
+            .unwrap();
+        assert_eq!(page.total, 4);
+        assert_eq!(page.results.len(), 2);
+        assert!(page.has_more);
+        // Сортировка: свежие годы первыми.
+        assert_eq!(page.results[0].title, "Тьма");
+    }
+
+    #[test]
+    fn facets_cover_whole_catalog_and_skip_hidden() {
+        let catalog = filter_catalog();
+        let facets = catalog.facets(3).unwrap();
+        assert_eq!(facets.total, 4);
+        let genre = |name: &str| {
+            facets
+                .genres
+                .iter()
+                .find(|facet| facet.value == name)
+                .map_or(0, |facet| facet.count)
+        };
+        assert_eq!(genre("Фантастика"), 2);
+        assert_eq!(genre("Драмы"), 2);
+        assert_eq!(genre("Мелодрамы"), 1);
+        let country = |name: &str| {
+            facets
+                .countries
+                .iter()
+                .find(|facet| facet.value == name)
+                .map_or(0, |facet| facet.count)
+        };
+        assert_eq!(country("США"), 2);
+        assert_eq!(country("Россия"), 1);
+        assert_eq!(facets.categories.len(), 2);
+        assert_eq!(facets.years.len(), 4);
+
+        // Давно не встречавшийся тайтл скрыт из фасетов и запроса.
+        catalog
+            .conn
+            .execute("UPDATE catalog SET missed_passes = 3 WHERE url = 'u1'", [])
+            .unwrap();
+        let facets = catalog.facets(3).unwrap();
+        assert_eq!(facets.total, 3);
+        assert_eq!(
+            facets
+                .genres
+                .iter()
+                .find(|facet| facet.value == "Фантастика")
+                .map(|facet| facet.count),
+            Some(1)
+        );
+        assert_eq!(catalog.query(&CatalogQuery::default(), 3).unwrap().total, 3);
     }
 
     #[test]

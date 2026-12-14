@@ -63,3 +63,4 @@
 | [0034](0034-local-catalog.md) | Локальный каталог метаданных и инкрементальный обход | accepted (фазы) |
 | [0035](0035-rating-batch-and-prefetch.md) | Пакетная загрузка и прогрев рейтингов | accepted |
 | [0036](0036-flat-filters-in-tui.md) | Плоские фильтры-чипы в TUI | accepted |
+| [0037](0037-catalog-facets-and-local-filter-query.md) | Фасеты каталога и локальный запрос по фильтрам | accepted |
