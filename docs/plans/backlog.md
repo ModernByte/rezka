@@ -164,6 +164,7 @@
 | FR-163 | Модель фильтров `FilterAtom`/`FilterExpr` + матчер | [010](../specs/010-search-and-metadata.md) | Done |
 | FR-164 | Плоские фильтры и chips в TUI | [011](../specs/011-tui.md) | Done |
 | FR-210 | Фасеты каталога и локальный запрос по фильтрам (без сайта) | [010](../specs/010-search-and-metadata.md) | Done |
+| FR-211 | Агрегация фильтра: каталог + сайт, дедуп по URL, листание обоих | [010](../specs/010-search-and-metadata.md) | Done |
 
 ## P3 — Улучшения (Фазы 2.5–4)
 
