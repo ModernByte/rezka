@@ -387,8 +387,14 @@ pub(crate) enum GridPoster {
     Loading,
     /// Готов к отрисовке.
     Ready(Box<StatefulProtocol>),
-    /// Загрузка не удалась (показываем заглушку).
-    Failed,
+    /// Загрузка не удалась: показываем заглушку и повторяем после паузы,
+    /// пока не исчерпаны попытки (FR-212).
+    Failed {
+        /// Сколько раз загрузка уже провалилась.
+        attempts: u8,
+        /// Когда случилась последняя ошибка.
+        at: Instant,
+    },
 }
 
 /// Рейтинг ячейки сетки: значение или `None`, если рейтинга нет.
@@ -1225,6 +1231,9 @@ pub(crate) struct App {
     filter_inflight_key: Option<String>,
     /// Номер поколения фильтра: старые ответы отбрасываются.
     pub(crate) filter_seq: u64,
+    /// Сколько страниц сайта автоматически догружено после пустого среза
+    /// каталога (FR-213). Сбрасывается при смене фильтра.
+    pub(crate) filter_autopage: u8,
     /// Текущий раздел каталога (`None` — обычный поиск).
     pub(crate) browse_section: Option<BrowseSection>,
     /// Постеры ячеек сетки по URL.
@@ -1396,6 +1405,7 @@ impl App {
             filter_inflight: false,
             filter_inflight_key: None,
             filter_seq: 0,
+            filter_autopage: 0,
             browse_section: None,
             grid_posters: HashMap::new(),
             grid_poster_tasks: HashMap::new(),
@@ -1680,6 +1690,7 @@ impl App {
         self.filter_view = None;
         self.filter_inflight = false;
         self.filter_inflight_key = None;
+        self.filter_autopage = 0;
         self.filter_seq = self.filter_seq.wrapping_add(1);
     }
 
@@ -1689,6 +1700,7 @@ impl App {
         self.filter_view = None;
         self.filter_inflight = false;
         self.filter_inflight_key = None;
+        self.filter_autopage = 0;
         self.filter_seq = self.filter_seq.wrapping_add(1);
         self.rebuild_visible(true);
     }
@@ -1700,6 +1712,7 @@ impl App {
         self.filter_view = None;
         self.filter_inflight = false;
         self.filter_inflight_key = None;
+        self.filter_autopage = 0;
         self.rebuild_visible(true);
         let total = self.all_results.len();
         let shown = self.results.len();
@@ -1752,6 +1765,23 @@ impl App {
     /// Есть ли ещё результаты у текущего поиска (сайт + локальный срез).
     pub(crate) fn search_more_available(&self) -> bool {
         self.filter_view.as_ref().is_some_and(|view| view.has_more) || self.search_has_more
+    }
+
+    /// Нужно ли догрузить страницу сайта из-за пустого среза каталога (FR-213).
+    ///
+    /// Только на экранах с выдачей: в настройках/очереди фоновая догрузка
+    /// бессмысленна.
+    pub(crate) fn autopage_pending(&self) -> bool {
+        matches!(self.screen, Screen::Search | Screen::Browse)
+            && self.filter.is_active()
+            && self.filter_view.is_none()
+            && self.results.is_empty()
+            && self.filter_autopage < FILTER_SITE_AUTOPAGES
+            && if self.browse_section.is_some() {
+                self.browse_has_more && !self.browse_inflight
+            } else {
+                self.search_has_more && !self.search_inflight
+            }
     }
 
     /// Ключ текущего контекста фильтра: поколение, запрос/раздел, выражение.
@@ -1814,7 +1844,8 @@ impl App {
                     });
                 }
                 // В каталоге пусто, но на загруженной странице совпадения
-                // могут быть — оставляем клиентскую фильтрацию.
+                // могут быть — оставляем клиентскую фильтрацию и, если она
+                // тоже пуста, догружаем страницы сайта (FR-213).
                 if total == 0 {
                     self.filter_view = None;
                 }
@@ -1824,7 +1855,11 @@ impl App {
                     .as_ref()
                     .map_or(self.all_results.len(), |view| view.total);
                 if total == 0 && self.results.is_empty() {
-                    self.notify("в каталоге нет совпадений");
+                    self.notify(if self.autopage_pending() {
+                        "в каталоге пусто — ищу на сайте".to_string()
+                    } else {
+                        "в каталоге и на сайте нет совпадений".to_string()
+                    });
                 } else {
                     let total = total.max(self.results.len());
                     self.notify(format!("фильтр: {} из {}", self.results.len(), total));
@@ -2241,7 +2276,17 @@ impl App {
         }
         let state = match result {
             Ok(protocol) => GridPoster::Ready(Box::new(protocol)),
-            Err(_) => GridPoster::Failed,
+            Err(_) => {
+                let attempts = match self.grid_posters.get(&url) {
+                    Some(GridPoster::Failed { attempts, .. }) => attempts.saturating_add(1),
+                    // Перед стартом ставится `Loading` — значит, попытка первая.
+                    _ => 1,
+                };
+                GridPoster::Failed {
+                    attempts,
+                    at: Instant::now(),
+                }
+            }
         };
         self.grid_posters.insert(url, state);
     }
@@ -2711,6 +2756,7 @@ pub async fn run(options: TuiOptions) -> Result<(), TuiError> {
         request_grid_posters(&mut app, &tx, &socket);
         request_grid_ratings(&mut app, &tx, &socket);
         request_prefetch(&mut app, &tx, &socket);
+        auto_page_empty_filter(&mut app, &tx, &socket);
         tokio::select! {
             Some(msg) = rx.recv() => {
                 match msg {
@@ -4745,6 +4791,10 @@ fn start_search(app: &mut App, tx: &mpsc::UnboundedSender<Msg>, socket: &Path) {
 /// Сколько совпадений каталога загружать за один запрос фильтра (FR-210).
 const FILTER_PAGE_LIMIT: u32 = 120;
 
+/// Сколько страниц сайта догружаем автоматически, если локальный срез каталога
+/// пуст, а совпадений ещё нет (FR-213).
+const FILTER_SITE_AUTOPAGES: u8 = 5;
+
 /// Запрашивает фасеты локального каталога для оверлея фильтров (FR-210).
 fn request_facets(app: &mut App, tx: &mpsc::UnboundedSender<Msg>, socket: &Path) {
     if app.facets_inflight {
@@ -4970,6 +5020,24 @@ fn request_browse_next(app: &mut App, tx: &mpsc::UnboundedSender<Msg>, socket: &
     );
 }
 
+/// Догружает страницу сайта, когда локальный срез по фильтру пуст (FR-213).
+///
+/// Каталог наполняется в фоне, поэтому по свежему фильтру в нём может не быть
+/// совпадений. Вместо «0 результатов» листаем страницы сайта сами — не больше
+/// [`FILTER_SITE_AUTOPAGES`] подряд, чтобы не молотить сайт на заведомо
+/// пустом фильтре.
+fn auto_page_empty_filter(app: &mut App, tx: &mpsc::UnboundedSender<Msg>, socket: &Path) {
+    if !app.autopage_pending() {
+        return;
+    }
+    app.filter_autopage = app.filter_autopage.saturating_add(1);
+    if app.browse_section.is_some() {
+        request_browse_next(app, tx, socket);
+    } else {
+        request_search_next(app, tx, socket);
+    }
+}
+
 /// Запускает фоновую загрузку следующей страницы, если она нужна (FR-154).
 fn request_prefetch(app: &mut App, tx: &mpsc::UnboundedSender<Msg>, socket: &Path) {
     // Активный фильтр листает локальный каталог — страницы сайта не нужны.
@@ -5140,6 +5208,16 @@ fn parse_rating_batch(value: Value) -> Vec<(String, Result<Value, String>)> {
 /// Сколько постеров сетки грузим одновременно.
 const GRID_POSTER_CONCURRENCY: usize = 6;
 
+/// Сколько раз пробуем загрузить постер после ошибки (FR-212).
+const GRID_POSTER_ATTEMPTS: u8 = 3;
+
+/// Пауза перед повтором неудачного постера.
+const GRID_POSTER_RETRY_DELAY: Duration = Duration::from_secs(3);
+
+/// Потолок кэша постеров сетки: готовые и неудачные вне экрана вытесняются,
+/// чтобы память не росла на всю прокрученную выдачу.
+const GRID_POSTER_CACHE_CAPACITY: usize = 512;
+
 /// Сколько рейтингов сетки грузим одновременно по умолчанию.
 const GRID_RATING_CONCURRENCY: usize = 6;
 
@@ -5217,16 +5295,30 @@ fn plan_queue(
     }
 }
 
+/// Нужно ли (пере)загружать постер: ещё не пробовали, или прошлая попытка
+/// провалилась, но попытки и пауза перед повтором позволяют (FR-212).
+fn poster_pending(state: Option<&GridPoster>, now: Instant) -> bool {
+    match state {
+        None => true,
+        Some(GridPoster::Loading) | Some(GridPoster::Ready(_)) => false,
+        Some(GridPoster::Failed { attempts, at }) => {
+            *attempts < GRID_POSTER_ATTEMPTS
+                && now.saturating_duration_since(*at) >= GRID_POSTER_RETRY_DELAY
+        }
+    }
+}
+
 /// Планирует загрузки постеров (обёртка над [`plan_queue`]).
 fn plan_grid_posters(
     visible: &[String],
     known: &HashMap<String, GridPoster>,
     in_flight: &[String],
     limit: usize,
+    now: Instant,
 ) -> QueuePlan {
     let pending: Vec<String> = visible
         .iter()
-        .filter(|url| !known.contains_key(*url) && !in_flight.contains(*url))
+        .filter(|url| !in_flight.contains(*url) && poster_pending(known.get(*url), now))
         .cloned()
         .collect();
     plan_queue(visible, pending, in_flight, limit)
@@ -5252,6 +5344,7 @@ fn request_grid_posters(app: &mut App, tx: &mpsc::UnboundedSender<Msg>, socket: 
         &app.grid_posters,
         &in_flight,
         GRID_POSTER_CONCURRENCY,
+        Instant::now(),
     );
 
     for url in plan.cancel {
@@ -5279,6 +5372,15 @@ fn request_grid_posters(app: &mut App, tx: &mpsc::UnboundedSender<Msg>, socket: 
             let _ = tx.send(Msg::GridPoster { url: echo, result });
         });
         app.grid_poster_tasks.insert(url, task);
+    }
+
+    // Кэш не должен расти на всю прокрученную выдачу: вне экрана и вне загрузки
+    // готовые/неудачные постеры вытесняются, при возврате загрузятся заново.
+    if app.grid_posters.len() > GRID_POSTER_CACHE_CAPACITY {
+        let on_screen: HashSet<&str> = visible.iter().map(String::as_str).collect();
+        let busy: HashSet<&str> = app.grid_poster_tasks.keys().map(String::as_str).collect();
+        app.grid_posters
+            .retain(|url, _| on_screen.contains(url.as_str()) || busy.contains(url.as_str()));
     }
 }
 
@@ -6149,7 +6251,7 @@ mod tests {
     fn grid_poster_plan_prioritizes_selected_and_respects_limit() {
         let visible = vec!["b".to_string(), "a".to_string(), "c".to_string()];
         let known = HashMap::new();
-        let plan = plan_grid_posters(&visible, &known, &[], 2);
+        let plan = plan_grid_posters(&visible, &known, &[], 2, Instant::now());
         assert_eq!(plan.start, vec!["b".to_string(), "a".to_string()]);
         assert!(plan.cancel.is_empty());
     }
@@ -6160,7 +6262,7 @@ mod tests {
         let mut known = HashMap::new();
         known.insert("a".to_string(), GridPoster::Loading);
         let in_flight = vec!["b".to_string()];
-        let plan = plan_grid_posters(&visible, &known, &in_flight, 6);
+        let plan = plan_grid_posters(&visible, &known, &in_flight, 6, Instant::now());
         // "a" уже в кэше, "b" грузится — остаётся только "c", слоты не тратятся.
         assert_eq!(plan.start, vec!["c".to_string()]);
         assert!(plan.cancel.is_empty());
@@ -6175,7 +6277,7 @@ mod tests {
             .iter()
             .map(|url| url.to_string())
             .collect::<Vec<_>>();
-        let plan = plan_grid_posters(&visible, &HashMap::new(), &in_flight, 6);
+        let plan = plan_grid_posters(&visible, &HashMap::new(), &in_flight, 6, Instant::now());
         assert_eq!(plan.cancel, vec!["a".to_string(), "b".to_string()]);
         assert_eq!(plan.start, visible);
     }
@@ -6184,7 +6286,7 @@ mod tests {
     fn grid_poster_plan_keeps_offscreen_tasks_when_slots_are_free() {
         let visible = vec!["d".to_string()];
         let in_flight = vec!["a".to_string(), "b".to_string()];
-        let plan = plan_grid_posters(&visible, &HashMap::new(), &in_flight, 6);
+        let plan = plan_grid_posters(&visible, &HashMap::new(), &in_flight, 6, Instant::now());
         assert!(plan.cancel.is_empty(), "лишние слоты есть — не рвём работу");
         assert_eq!(plan.start, vec!["d".to_string()]);
     }
@@ -6195,7 +6297,7 @@ mod tests {
         // в кэш — при возврате на экран будут готовы.
         let visible = vec!["c".to_string()];
         let in_flight = vec!["a".to_string(), "c".to_string()];
-        let plan = plan_grid_posters(&visible, &HashMap::new(), &in_flight, 6);
+        let plan = plan_grid_posters(&visible, &HashMap::new(), &in_flight, 6, Instant::now());
         assert_eq!(plan, QueuePlan::default());
     }
 
@@ -6207,7 +6309,7 @@ mod tests {
             "c".to_string(),
             "d".to_string(),
         ];
-        let plan = plan_grid_posters(&visible, &HashMap::new(), &[], 2);
+        let plan = plan_grid_posters(&visible, &HashMap::new(), &[], 2, Instant::now());
         assert_eq!(plan.start, vec!["a".to_string(), "b".to_string()]);
         assert!(plan.cancel.is_empty());
     }
@@ -6249,8 +6351,13 @@ mod tests {
         let mut app = App::new(None);
         app.grid_posters
             .insert("p0".to_string(), GridPoster::Loading);
-        app.grid_posters
-            .insert("p1".to_string(), GridPoster::Failed);
+        app.grid_posters.insert(
+            "p1".to_string(),
+            GridPoster::Failed {
+                attempts: 3,
+                at: Instant::now(),
+            },
+        );
         app.clear_grid_posters();
         assert!(app.grid_posters.is_empty());
         assert!(app.grid_poster_tasks.is_empty());
@@ -7122,6 +7229,102 @@ mod tests {
     }
 
     #[test]
+    fn empty_filter_slice_pages_site_up_to_bound() {
+        let mut app = filter_app();
+        app.browse_section = Some(BrowseSection::Series);
+        app.filter.countries = vec!["Россия".into()];
+        app.filter_view = None;
+        app.results.clear();
+        app.browse_has_more = true;
+        let (tx, _rx) = mpsc::unbounded_channel();
+        let socket = Path::new("");
+
+        assert!(app.autopage_pending(), "пусто по фильтру — листаем сайт");
+        for expected in 1..=FILTER_SITE_AUTOPAGES {
+            assert!(app.autopage_pending());
+            auto_page_empty_filter(&mut app, &tx, socket);
+            assert_eq!(app.filter_autopage, expected);
+            assert!(app.browse_inflight, "страница сайта запрошена");
+            app.browse_inflight = false;
+            app.loading = false;
+        }
+        assert!(
+            !app.autopage_pending(),
+            "после {} страниц останавливаемся",
+            FILTER_SITE_AUTOPAGES
+        );
+    }
+
+    #[test]
+    fn autopage_waits_for_catalog_slice_and_site_pages() {
+        let mut app = filter_app();
+        app.browse_section = Some(BrowseSection::Films);
+
+        // Нет активного фильтра — листать нечего.
+        assert!(!app.autopage_pending());
+
+        app.filter.genres = vec!["Мелодрамы".into()];
+        app.results.clear();
+
+        // У сайта нет следующей страницы — не начинаем.
+        app.browse_has_more = false;
+        assert!(!app.autopage_pending());
+
+        // Срез каталога уже есть — сайт не нужен.
+        app.browse_has_more = true;
+        app.filter_view = Some(FilterView {
+            results: vec![json!({ "url": "u1", "title": "Есть" })],
+            total: 1,
+            has_more: false,
+        });
+        assert!(!app.autopage_pending());
+
+        // В срезе пусто, но совпадения нашлись на загруженной странице.
+        app.filter_view = None;
+        app.results = vec![json!({ "url": "u2", "title": "Сайт" })];
+        assert!(!app.autopage_pending());
+    }
+
+    #[test]
+    fn grid_poster_plan_retries_failed_with_delay_and_limit() {
+        let visible = vec!["a".to_string()];
+        let now = Instant::now();
+        let mut known = HashMap::new();
+        known.insert(
+            "a".to_string(),
+            GridPoster::Failed {
+                attempts: 1,
+                at: now,
+            },
+        );
+        // Сразу после ошибки не долбим демон повторно.
+        assert!(
+            plan_grid_posters(&visible, &known, &[], 6, now)
+                .start
+                .is_empty()
+        );
+        // После паузы — одна повторная попытка.
+        let later = now + GRID_POSTER_RETRY_DELAY;
+        assert_eq!(
+            plan_grid_posters(&visible, &known, &[], 6, later).start,
+            visible
+        );
+        // Исчерпали попытки — ячейка остаётся с заглушкой.
+        known.insert(
+            "a".to_string(),
+            GridPoster::Failed {
+                attempts: GRID_POSTER_ATTEMPTS,
+                at: now,
+            },
+        );
+        assert!(
+            plan_grid_posters(&visible, &known, &[], 6, later)
+                .start
+                .is_empty()
+        );
+    }
+
+    #[test]
     fn poster_response_accepted_for_filter_view_results() {
         let mut app = App::new(None);
         // Базовая страница не содержит тайтл из каталога, а фильтр — содержит.
@@ -7145,7 +7348,7 @@ mod tests {
         app.grid_posters.insert("p1".into(), GridPoster::Loading);
         app.apply_grid_poster("p1".into(), Err("network".into()));
         assert!(
-            matches!(app.grid_posters.get("p1"), Some(GridPoster::Failed)),
+            matches!(app.grid_posters.get("p1"), Some(GridPoster::Failed { .. })),
             "постер из среза фильтра должен попадать в кэш"
         );
 

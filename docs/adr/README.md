@@ -65,3 +65,6 @@
 | [0036](0036-flat-filters-in-tui.md) | Плоские фильтры-чипы в TUI | accepted |
 | [0037](0037-catalog-facets-and-local-filter-query.md) | Фасеты каталога и локальный запрос по фильтрам | accepted |
 | [0038](0038-aggregated-filter-results.md) | Агрегация выдачи фильтра из каталога и сайта | accepted |
+| [0039](0039-crawl-frontier-fairness.md) | Справедливый фронтьер обхода каталога | accepted |
+| [0040](0040-grid-poster-retry-and-cache.md) | Повтор неудачных постеров и ограниченный кэш сетки | accepted |
+| [0041](0041-filter-autopage-on-empty-slice.md) | Авто-догрузка сайта при пустом срезе каталога | accepted |
