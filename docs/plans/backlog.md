@@ -162,7 +162,7 @@
 | FR-171 | Настройки `[tui].rating_concurrency` / `rating_cache_ttl_hours` | [012](../specs/012-config.md) | Done |
 | FR-162 | Парсинг стран и жанров в результатах поиска | [010](../specs/010-search-and-metadata.md) | Done |
 | FR-163 | Модель фильтров `FilterAtom`/`FilterExpr` + матчер | [010](../specs/010-search-and-metadata.md) | Done |
-| FR-164 | Плоские фильтры и chips в TUI | [011](../specs/011-tui.md) | Todo |
+| FR-164 | Плоские фильтры и chips в TUI | [011](../specs/011-tui.md) | Done |
 
 ## P3 — Улучшения (Фазы 2.5–4)
 

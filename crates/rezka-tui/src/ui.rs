@@ -12,8 +12,8 @@ use serde_json::Value;
 
 use crate::theme;
 use crate::{
-    App, BrowseView, Combo, Focus, GridPoster, LayoutMode, PendingRemove, Screen, SettingsPane,
-    SidebarItem, TitleBlock, browse_label, subtitle_choice_label,
+    App, BrowseView, Combo, FilterDimension, Focus, GridPoster, LayoutMode, PendingRemove, Screen,
+    SettingsPane, SidebarItem, TitleBlock, browse_label, subtitle_choice_label,
 };
 
 /// Рисует текущий экран.
@@ -39,6 +39,10 @@ pub fn draw(frame: &mut Frame<'_>, app: &mut App) {
 
     if app.combo.is_some() {
         draw_combo(frame, area, app);
+    }
+
+    if app.filter.open {
+        draw_filters(frame, area, app);
     }
 
     if app.help {
@@ -489,10 +493,17 @@ fn draw_content(frame: &mut Frame<'_>, area: Rect, app: &mut App) {
 }
 
 fn draw_search(frame: &mut Frame<'_>, area: Rect, app: &mut App) {
+    let chips_h = u16::from(app.filter.is_active());
+    let [chips_area, area] =
+        Layout::vertical([Constraint::Length(chips_h), Constraint::Min(3)]).areas(area);
+    if chips_h > 0 {
+        draw_filter_chips(frame, chips_area, app);
+    }
     let [list_area, detail_area] =
         Layout::vertical([Constraint::Min(3), Constraint::Length(12)]).areas(area);
 
-    let list_inner = theme::panel(" Результаты ").inner(list_area);
+    let title = format!(" Результаты · {} ", app.result_count_label());
+    let list_inner = theme::panel(title.clone()).inner(list_area);
     app.hits.results = (0..app.results.len())
         .map(|index| Rect {
             x: list_inner.x,
@@ -536,7 +547,7 @@ fn draw_search(frame: &mut Frame<'_>, area: Rect, app: &mut App) {
         state.select(Some(app.selected.min(app.results.len() - 1)));
     }
     frame.render_stateful_widget(
-        list.block(theme::panel(" Результаты "))
+        list.block(theme::panel(title))
             .highlight_style(
                 Style::default()
                     .bg(theme::ACCENT_TINT)
@@ -581,11 +592,32 @@ fn draw_search(frame: &mut Frame<'_>, area: Rect, app: &mut App) {
 
 /// Каталог: сетка, список или таблица (`[tui].browse_view`).
 fn draw_browse(frame: &mut Frame<'_>, area: Rect, app: &mut App) {
+    let chips_h = u16::from(app.filter.is_active());
+    let [chips_area, area] =
+        Layout::vertical([Constraint::Length(chips_h), Constraint::Min(1)]).areas(area);
+    if chips_h > 0 {
+        draw_filter_chips(frame, chips_area, app);
+    }
     match app.browse_view {
         BrowseView::Grid => draw_browse_grid(frame, area, app),
         BrowseView::List => draw_browse_list(frame, area, app),
         BrowseView::Table => draw_browse_table(frame, area, app),
     }
+}
+
+/// Строка активных chips под шапкой поиска/каталога (FR-164).
+fn draw_filter_chips(frame: &mut Frame<'_>, area: Rect, app: &App) {
+    let line = Line::from(vec![
+        Span::styled(" фильтр: ", Style::default().fg(theme::MUTED)),
+        Span::styled(
+            app.filter.summary(),
+            Style::default()
+                .fg(theme::ACCENT)
+                .add_modifier(Modifier::BOLD),
+        ),
+        Span::styled("  · f — изменить", Style::default().fg(theme::DIM)),
+    ]);
+    frame.render_widget(Paragraph::new(line), area);
 }
 
 /// Сетка каталога: адаптивное число колонок, постер + название под ним.
@@ -598,7 +630,11 @@ fn draw_browse_grid(frame: &mut Frame<'_>, area: Rect, app: &mut App) {
     } else {
         ""
     };
-    let title = format!(" {} · {}{more} ", browse_label(section), app.results.len());
+    let title = format!(
+        " {} · {}{more} ",
+        browse_label(section),
+        app.result_count_label()
+    );
     let block = theme::panel(title);
     let inner = block.inner(area);
     frame.render_widget(block, area);
@@ -690,7 +726,11 @@ fn browse_panel_title(app: &App) -> String {
     } else {
         ""
     };
-    format!(" {} · {}{more} ", browse_label(section), app.results.len())
+    format!(
+        " {} · {}{more} ",
+        browse_label(section),
+        app.result_count_label()
+    )
 }
 
 /// Строка списка: название, год, рейтинг.
@@ -2149,6 +2189,100 @@ fn draw_settings_select(frame: &mut Frame<'_>, area: Rect, select: &crate::Setti
     );
 }
 
+/// Оверлей плоских фильтров (FR-164).
+fn draw_filters(frame: &mut Frame<'_>, area: Rect, app: &App) {
+    let popup = centered(area, 66, 56);
+    frame.render_widget(Clear, popup);
+    let block = theme::panel(" Фильтры ");
+    let inner = block.inner(popup);
+    frame.render_widget(block, popup);
+    let [tabs_area, list_area, hint_area] = Layout::vertical([
+        Constraint::Length(2),
+        Constraint::Min(1),
+        Constraint::Length(1),
+    ])
+    .areas(inner);
+
+    // Вкладки измерений: активное — акцентом, с числом выбранных значений.
+    let mut tabs: Vec<Span<'static>> = Vec::new();
+    let current = app
+        .filter
+        .dimension
+        .min(FilterDimension::ALL.len().saturating_sub(1));
+    for (index, dimension) in FilterDimension::ALL.iter().enumerate() {
+        let chosen = app.filter.chosen(*dimension);
+        let label = if chosen > 0 {
+            format!(" {} ({chosen}) ", dimension.label())
+        } else {
+            format!(" {} ", dimension.label())
+        };
+        let style = if index == current {
+            Style::default()
+                .fg(theme::ACCENT)
+                .bg(theme::ACCENT_TINT)
+                .add_modifier(Modifier::BOLD)
+        } else if chosen > 0 {
+            Style::default().fg(theme::ACCENT)
+        } else {
+            Style::default().fg(theme::MUTED)
+        };
+        tabs.push(Span::styled(label, style));
+        tabs.push(Span::raw(" "));
+    }
+    frame.render_widget(Paragraph::new(Line::from(tabs)), tabs_area);
+
+    let Some(dimension) = FilterDimension::ALL.get(current).copied() else {
+        return;
+    };
+    let options = app.filter_options(dimension);
+    if options.is_empty() {
+        frame.render_widget(
+            Paragraph::new(Line::from(Span::styled(
+                "в выдаче нет данных для этого измерения",
+                Style::default().fg(theme::MUTED),
+            ))),
+            list_area,
+        );
+    } else {
+        let height = usize::from(list_area.height.max(1));
+        let cursor = app.filter.cursor[current].min(options.len() - 1);
+        let start = if cursor < height {
+            0
+        } else {
+            cursor + 1 - height
+        };
+        let mut lines: Vec<Line<'static>> = Vec::with_capacity(height);
+        for (index, option) in options.iter().enumerate().skip(start).take(height) {
+            let active = index == cursor;
+            let marker = if option.selected { "☑" } else { "☐" };
+            let style = if active {
+                Style::default()
+                    .bg(theme::SELECT_BG)
+                    .fg(theme::TEXT)
+                    .add_modifier(Modifier::BOLD)
+            } else if option.selected {
+                Style::default().fg(theme::ACCENT)
+            } else {
+                Style::default().fg(theme::TEXT)
+            };
+            let prefix = if active { "▌ " } else { "  " };
+            lines.push(Line::from(Span::styled(
+                format!("{prefix}{marker} {}", option.label),
+                style,
+            )));
+        }
+        frame.render_widget(Paragraph::new(Text::from(lines)), list_area);
+    }
+
+    frame.render_widget(
+        Paragraph::new(Line::from(Span::styled(
+            "Enter — вкл/выкл · ←→ — измерение · x — сброс · X — всё · f/Esc — закрыть",
+            Style::default().fg(theme::DIM),
+        ))),
+        hint_area,
+    );
+}
+
 /// Подтверждение полного сброса настроек (FR-135).
 fn draw_settings_confirm(frame: &mut Frame<'_>, area: Rect) {
     let popup = centered(area, 60, 24);
@@ -2670,13 +2804,23 @@ fn draw_daemon_banner(frame: &mut Frame<'_>, area: Rect, app: &App) {
 }
 
 fn draw_footer(frame: &mut Frame<'_>, area: Rect, app: &App, mode: LayoutMode) {
-    let line = if app.input_mode {
+    let line = if app.filter.open {
+        key_hints(&[
+            ("←→", "Измерение"),
+            ("↑↓", "Вариант"),
+            ("Enter", "Вкл/выкл"),
+            ("x", "Сброс"),
+            ("X", "Всё"),
+            ("Esc", "Закрыть"),
+        ])
+    } else if app.input_mode {
         key_hints(&[("Enter", "искать"), ("Esc", "отмена"), ("^C", "выход")])
     } else if app.screen == Screen::Browse {
         key_hints(&[
             ("↑↓←→", "Навигация"),
             ("Enter", "Открыть"),
             ("v", "Вид"),
+            ("f", "Фильтр"),
             ("n", "Ещё"),
             ("/", "Поиск"),
             ("g", "Очередь"),
@@ -2716,6 +2860,7 @@ fn draw_footer(frame: &mut Frame<'_>, area: Rect, app: &App, mode: LayoutMode) {
             ("Space", "Пауза"),
             ("c", "Отмена"),
             ("r", "Повтор"),
+            ("f", "Фильтр"),
             ("n", "Ещё"),
             ("/", "Поиск"),
             ("?", "Помощь"),
@@ -2926,6 +3071,7 @@ fn draw_help(frame: &mut Frame<'_>, area: Rect) {
         theme::heading("Rezka — помощь"),
         Line::from(""),
         Line::from("/        поиск"),
+        Line::from("f        фильтры (категория/год/жанр/страна)"),
         Line::from("Enter    открыть карточку / скачать"),
         Line::from("j/k ↑↓   перемещение"),
         Line::from("Space    пауза / возобновить"),
@@ -3083,6 +3229,44 @@ mod tests {
         assert!(text.contains("Очередь загрузок"), "очередь");
         assert!(text.contains("Одни из нас"), "название тайтла");
         assert!(text.contains("Онлайн"), "статус демона");
+    }
+
+    #[test]
+    fn filter_chips_and_overlay_render() {
+        let mut app = App::new(None);
+        app.online = true;
+        app.screen = crate::Screen::Search;
+        app.set_page(
+            vec![
+                json!({
+                    "url": "https://rezka.ag/films/a",
+                    "title": "Фильм",
+                    "year": 2020,
+                    "category": "film",
+                    "country": "США",
+                    "genres": ["Боевик"],
+                }),
+                json!({
+                    "url": "https://rezka.ag/series/b",
+                    "title": "Сериал",
+                    "year": 2021,
+                    "category": "series",
+                    "country": "Германия",
+                    "genres": ["Драма"],
+                }),
+            ],
+            true,
+        );
+        app.filter.categories = vec![rezka_core::Category::Series];
+        app.filter.open = true;
+        app.rebuild_visible(true);
+
+        let text = buffer_text(&mut app, 140, 45);
+        assert!(text.contains("Фильтры"), "заголовок оверлея");
+        assert!(text.contains("Категория"), "вкладка измерения");
+        assert!(text.contains("Сериалы"), "вариант категории");
+        assert!(text.contains("☑"), "отметка выбранного варианта");
+        assert!(text.contains("1 из 2"), "счётчик фильтра");
     }
 
     #[test]
