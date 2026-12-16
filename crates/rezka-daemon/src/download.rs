@@ -259,7 +259,41 @@ impl JobExecutor {
         }
         self.transition(job, JobStatus::Downloading)?;
         self.download_all(job).await?;
-        Ok(())
+        self.ensure_episodes_downloaded(job)
+    }
+
+    /// Проверяет, что все **видео**-артефакты скачаны.
+    ///
+    /// Иначе задача не имеет права называться `completed`: именно так
+    /// «Большая медведица» получила «Завершено», не скачав ни одной серии —
+    /// четыре `episode_skipped` и статус `completed`. Пропущенные субтитры
+    /// (`on_subtitle_fail = skip_subs`) завершение не блокируют.
+    fn ensure_episodes_downloaded(&self, job: &Arc<Mutex<DownloadJob>>) -> Result<(), JobError> {
+        let job = lock_job(job)?;
+        let missing: Vec<String> = job
+            .artifacts
+            .iter()
+            .filter(|artifact| {
+                artifact.kind == ArtifactKind::Video && artifact.status != ArtifactStatus::Completed
+            })
+            .map(|artifact| match (artifact.season, artifact.episode) {
+                (Some(season), Some(episode)) => format!("S{season:02}E{episode:02}"),
+                _ => artifact.filename.clone(),
+            })
+            .collect();
+        if missing.is_empty() {
+            return Ok(());
+        }
+        Err(job_error(
+            "episodes_incomplete",
+            format!(
+                "не скачано серий: {} ({})",
+                missing.len(),
+                missing.join(", ")
+            ),
+            ErrorCategory::Permanent,
+            false,
+        ))
     }
 
     /// Статус задачи в хранилище (источник истины для `pause`/`cancel`).
@@ -1018,9 +1052,9 @@ impl JobExecutor {
                     .transition(ArtifactStatus::Skipped)
                     .map_err(map_artifact_transition)?;
             }
-            // Пропущенная серия не должна оставлять после себя `.part`:
-            // иначе после завершения задачи на диске остаются «битые» файлы.
-            remove_partial_files(&artifact.target_path);
+            // `.part` оставляем: пропуск — это «серия не удалась сейчас», а не
+            // приговор. Иначе `retry` начинает с нуля и теряет гигабайты
+            // прогресса (ровно это случилось с «Большой медведицей»).
             let mut events = Vec::new();
             let reason = error
                 .as_ref()
@@ -2836,10 +2870,14 @@ mod tests {
         });
         let executor = executor(store.clone(), resolver, downloader, &dir);
 
-        executor.execute(job.clone()).await.unwrap();
+        // Пропуск серии — не «успех»: задача обязана завершиться ошибкой,
+        // иначе «Завершено» врёт, а `retry` недоступен.
+        let error = executor.execute(job.clone()).await.unwrap_err();
+        assert_eq!(error.code, "episodes_incomplete");
+        assert!(error.message.contains("S01E02"), "{}", error.message);
 
         let stored = stored(&store, &job);
-        assert_eq!(stored.status, JobStatus::Completed);
+        assert_eq!(stored.status, JobStatus::Failed);
         assert_eq!(stored.artifacts[0].status, ArtifactStatus::Completed);
         assert_eq!(stored.artifacts[1].status, ArtifactStatus::Skipped);
         assert_eq!(stored.progress.skipped_files, 1);

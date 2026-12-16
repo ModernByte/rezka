@@ -163,6 +163,9 @@ backend = "rust"              # rust | aria2
 - [x] Resume проверяется по полному размеру файла; смена подписанного URL не
       выбрасывает `.part` (ADR-0043).
 - [x] Сервер без Range → перезапуск с явным предупреждением (`restarted`).
+- [x] `completed` выставляется только когда все видео-серии скачаны;
+      иначе `failed` (`episodes_incomplete`) и `retry` без потери `.part`
+      (ADR-0044).
 - [x] Ошибка диска → `DownloadError::Disk` (job переводится в `Blocked`).
 - [x] HLS: сегменты склеиваются в один файл, resume с середины, fMP4 → `.mp4`.
 - [x] HLS: шифрованный/live/master плейлист — понятная `Permanent` ошибка.

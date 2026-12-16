@@ -1197,7 +1197,7 @@ impl DaemonHandler {
             }
         };
 
-        jobs.retain(|job| Self::applies(action, job.status));
+        jobs.retain(|job| Self::applies(action, job));
         if !all && jobs.is_empty() {
             return Response::err(
                 request.id,
@@ -1366,7 +1366,8 @@ impl DaemonHandler {
         )
     }
 
-    fn applies(action: JobAction, status: JobStatus) -> bool {
+    fn applies(action: JobAction, job: &DownloadJob) -> bool {
+        let status = job.status;
         match action {
             JobAction::Pause => matches!(
                 status,
@@ -1385,7 +1386,17 @@ impl DaemonHandler {
                     | JobStatus::Paused
                     | JobStatus::Interrupted
             ),
-            JobAction::Retry => status == JobStatus::Failed,
+            // Повторить можно и «завершённую» задачу, в которой остались
+            // нескачанные серии: раньше такие задачи висели как `completed`
+            // и `retry` для них был недоступен.
+            JobAction::Retry => {
+                status == JobStatus::Failed
+                    || (status == JobStatus::Completed
+                        && job.artifacts.iter().any(|artifact| {
+                            artifact.kind == ArtifactKind::Video
+                                && artifact.status != RezkaArtifactStatus::Completed
+                        }))
+            }
         }
     }
 
@@ -1398,9 +1409,13 @@ impl DaemonHandler {
                 job.status = JobStatus::Ready;
                 job.error = None;
                 for artifact in &mut job.artifacts {
-                    if artifact.status == rezka_core::ArtifactStatus::Failed {
-                        let _ = artifact.transition(rezka_core::ArtifactStatus::Pending);
-                        artifact.downloaded_bytes = 0;
+                    // `Skipped` тоже возвращаем в работу: `.part` больше не
+                    // удаляется, поэтому повтор продолжает с того же места.
+                    if matches!(
+                        artifact.status,
+                        RezkaArtifactStatus::Failed | RezkaArtifactStatus::Skipped
+                    ) {
+                        let _ = artifact.transition(RezkaArtifactStatus::Pending);
                     }
                 }
                 if job.artifacts.is_empty() {
@@ -2588,6 +2603,62 @@ mod tests {
         let result = ok_result(call(&handler, "retry", json!({ "id": id })).await);
         assert_eq!(result["affected"], 1);
         assert_eq!(job_status(&handler, &id).await, "ready");
+    }
+
+    #[tokio::test]
+    async fn retry_restarts_completed_job_with_skipped_episodes() {
+        let (handler, store) = shared_handler();
+        let id = add_movie(&handler).await;
+        {
+            let store = store.lock().unwrap();
+            let mut job = store.get_job(&JobId::new(id.clone())).unwrap().unwrap();
+            job.status = JobStatus::Completed;
+            let mut artifact = FileArtifact::new(
+                ArtifactId::new("a1"),
+                JobId::new(id.clone()),
+                ArtifactKind::Video,
+            );
+            artifact.status = RezkaArtifactStatus::Skipped;
+            artifact.downloaded_bytes = 1024;
+            job.artifacts.push(artifact);
+            store.save_job(&job).unwrap();
+        }
+
+        let result = ok_result(call(&handler, "retry", json!({ "id": id })).await);
+        assert_eq!(result["affected"], 1);
+        assert_eq!(job_status(&handler, &id).await, "ready");
+        let job = store
+            .lock()
+            .unwrap()
+            .get_job(&JobId::new(id.clone()))
+            .unwrap()
+            .unwrap();
+        assert_eq!(job.artifacts[0].status, RezkaArtifactStatus::Pending);
+        // Прогресс сохраняется: `.part` больше не удаляется при пропуске.
+        assert_eq!(job.artifacts[0].downloaded_bytes, 1024);
+    }
+
+    #[tokio::test]
+    async fn retry_rejects_completed_job_with_all_episodes() {
+        let (handler, store) = shared_handler();
+        let id = add_movie(&handler).await;
+        {
+            let store = store.lock().unwrap();
+            let mut job = store.get_job(&JobId::new(id.clone())).unwrap().unwrap();
+            job.status = JobStatus::Completed;
+            let mut artifact = FileArtifact::new(
+                ArtifactId::new("a1"),
+                JobId::new(id.clone()),
+                ArtifactKind::Video,
+            );
+            artifact.status = RezkaArtifactStatus::Completed;
+            job.artifacts.push(artifact);
+            store.save_job(&job).unwrap();
+        }
+
+        let response = call(&handler, "retry", json!({ "id": id })).await;
+        assert!(!response.ok);
+        assert_eq!(response.error.unwrap().code, "conflict");
     }
 
     #[tokio::test]

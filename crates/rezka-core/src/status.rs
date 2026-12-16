@@ -139,6 +139,9 @@ impl ArtifactStatus {
                 | (Verifying, Completed | Failed)
                 | (Failed, Pending | Skipped)
                 | (Interrupted, Queued | Failed | Skipped)
+                // `retry` возвращает пропущенную серию в работу: `.part`
+                // сохраняется, поэтому повтор продолжает с того же места.
+                | (Skipped, Pending)
         )
     }
 }

@@ -2703,14 +2703,24 @@ fn draw_queue_file(frame: &mut Frame<'_>, area: Rect, file: &Value) {
         .filter(|size| *size > 0)
         .map(|size| (downloaded as f64 / size as f64).clamp(0.0, 1.0))
         .unwrap_or(0.0);
-    let info = match size {
-        Some(size) => format!(
-            "{:>3.0}%  {} / {}",
-            fraction * 100.0,
-            format_bytes(downloaded),
-            format_bytes(size)
-        ),
-        None => format!("{:>3.0}%  {}", fraction * 100.0, format_bytes(downloaded)),
+    // Пропущенная серия — не «процент готовности»: показываем честный статус,
+    // иначе 94 % выглядят как почти скачанная серия, которой на диске нет.
+    let info = if status == "skipped" {
+        if downloaded > 0 {
+            format!("Пропущено · {} скачано", format_bytes(downloaded))
+        } else {
+            "Пропущено".to_string()
+        }
+    } else {
+        match size {
+            Some(size) => format!(
+                "{:>3.0}%  {} / {}",
+                fraction * 100.0,
+                format_bytes(downloaded),
+                format_bytes(size)
+            ),
+            None => format!("{:>3.0}%  {}", fraction * 100.0, format_bytes(downloaded)),
+        }
     };
 
     let info_width = 34u16.min(area.width.saturating_sub(20));
@@ -2772,6 +2782,7 @@ fn status_icon(status: &str) -> (&'static str, ratatui::style::Color) {
         "completed" => ("\u{f00c}", theme::GREEN),
         "failed" => ("\u{f00d}", ratatui::style::Color::Rgb(239, 68, 68)),
         "paused" | "interrupted" => ("\u{f04c}", theme::MUTED),
+        "skipped" => ("⊘", ratatui::style::Color::Rgb(234, 179, 8)),
         "downloading" | "resolving" => ("\u{f04b}", theme::ACCENT),
         _ => ("\u{f10c}", theme::MUTED),
     }

@@ -71,7 +71,7 @@ on_episode_fail = "skip"            # skip | retry | fail
 - `on_episode_fail` применяется после исчерпания внутренних повторов
   downloader'а (`max_attempts`/`retry_delay_secs`):
   - `skip` (по умолчанию) — артефакт → `Skipped`, эмитится `EpisodeSkipped`,
-    загрузка продолжается со следующей серии;
+    `.part` **сохраняется**, загрузка продолжается со следующей серии;
   - `retry` — серия повторно resolve'ится (свежий URL) и скачивается ещё раз;
     вторая ошибка → `Failed`;
   - `fail` — задача → `Failed`.
@@ -80,6 +80,10 @@ on_episode_fail = "skip"            # skip | retry | fail
   (свежая подписанная ссылка) и скачивается ещё раз; политика
   `on_episode_fail` применяется только после этого. Иначе ~10 минут сетевых
   обрывов (15+30+60+120 с backoff) молча удаляли `.part` и серию.
+- Задача завершается `completed` только если все видео-артефакты `completed`
+  (ADR-0044). Если есть `Skipped`/`Failed` серии — задача → `Failed` с кодом
+  `episodes_incomplete` и списком серий; `retry` возвращает `Skipped → Pending`
+  и продолжает с сохранённого `.part`.
 - Ошибки категории `Disk` всегда завершают задачу, независимо от политики.
 - `skip` доступен только для сериалов: для фильма `on_episode_fail = skip`
   эквивалентен `fail`.
@@ -105,6 +109,8 @@ on_episode_fail = "skip"            # skip | retry | fail
 - [x] Субтитры: `ignore`/`skip` и `skip`/`retry`/`fail` (FR-031/032).
 - [x] `Transient` на видео → повторный resolve, а не `Skipped`;
       `Permanent` → политика `on_episode_fail`.
+- [x] `skip` оставляет `.part`; задача с пропущенными сериями не бывает
+      `completed`, а `retry` возобновляет её без потери прогресса.
 
 ## Открытые вопросы
 
