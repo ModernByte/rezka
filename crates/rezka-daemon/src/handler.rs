@@ -601,6 +601,11 @@ impl DaemonHandler {
 impl DaemonHandler {
     /// `resolve`: метаданные тайтла без постановки в очередь (карточка).
     /// `browse`: страница раздела каталога без текстового запроса.
+    ///
+    /// Сначала отдаём страницу из локального `catalog.db` (FR-223): если
+    /// каталог уже обойдён, сайт для листания не нужен. На сайт идём только
+    /// когда локальной страницы нет; при ошибке сайта локальный каталог
+    /// служит резервом, чтобы раздел не был пустым.
     async fn browse(&self, request: Request) -> Response {
         let params: BrowseParams = match serde_json::from_value(request.params.clone()) {
             Ok(params) => params,
@@ -608,16 +613,20 @@ impl DaemonHandler {
                 return bad_request(request.id, format!("некорректные параметры: {err}"));
             }
         };
+        let local = self.catalog.as_ref().and_then(|catalog| {
+            catalog.lock().ok().and_then(|catalog| {
+                catalog
+                    .browse_section(params.section, params.page, self.catalog_hide_after_misses)
+                    .ok()
+            })
+        });
+        if let Some(page) = &local
+            && !page.results.is_empty()
+        {
+            return Self::browse_page_ok(&request.id, params.section, params.page, page);
+        }
         match self.search.browse(params.section, params.page).await {
-            Ok(page) => Response::ok(
-                request.id,
-                json!({
-                    "section": params.section.as_str(),
-                    "page": params.page,
-                    "results": page.results,
-                    "has_more": page.has_more,
-                }),
-            ),
+            Ok(page) => Self::browse_page_ok(&request.id, params.section, params.page, &page),
             Err(err) => {
                 let retryable = matches!(err, SearchError::Transient(_));
                 tracing::warn!(error = %err, section = params.section.as_str(), "раздел не загрузился");
@@ -627,6 +636,23 @@ impl DaemonHandler {
                 )
             }
         }
+    }
+
+    fn browse_page_ok(
+        id: &str,
+        section: rezka_core::BrowseSection,
+        page: u32,
+        data: &rezka_core::SearchPage,
+    ) -> Response {
+        Response::ok(
+            id,
+            json!({
+                "section": section.as_str(),
+                "page": page,
+                "results": data.results,
+                "has_more": data.has_more,
+            }),
+        )
     }
 
     /// `browse_home`: подборка главной (`?filter=…`) во всех категориях
@@ -3650,6 +3676,71 @@ mod tests {
         assert_eq!(result["section"], "films");
         assert_eq!(result["page"], 0);
         assert_eq!(result["results"].as_array().unwrap().len(), 2);
+    }
+
+    fn catalog_browse_page(title: &str, has_more: bool) -> rezka_core::SearchPage {
+        rezka_core::SearchPage {
+            results: vec![rezka_core::SearchResult {
+                url: format!("https://rezka.ag/films/{title}"),
+                title: title.into(),
+                original_title: None,
+                year: Some(2024),
+                category: Some(Category::Film),
+                rating: None,
+                country: None,
+                genres: Vec::new(),
+                poster_url: None,
+                description: None,
+                release: None,
+                quality_label: None,
+            }],
+            has_more,
+        }
+    }
+
+    #[tokio::test]
+    async fn browse_prefers_local_catalog_without_site() {
+        let catalog = Arc::new(Mutex::new(Catalog::open_in_memory().unwrap()));
+        {
+            let catalog = catalog.lock().unwrap();
+            catalog
+                .upsert_page(
+                    rezka_core::BrowseSection::Films,
+                    0,
+                    &catalog_browse_page("Локальный фильм", true),
+                )
+                .unwrap();
+            catalog
+                .upsert_page(
+                    rezka_core::BrowseSection::Films,
+                    1,
+                    &catalog_browse_page("Второй локальный", false),
+                )
+                .unwrap();
+        }
+        // Провайдер поиска не поддерживает browse: успех доказывает, что
+        // страница отдана из локального каталога, а не с сайта.
+        let (handler, _store) = shared_handler();
+        let handler = handler.with_catalog(catalog);
+        let result =
+            ok_result(call(&handler, "browse", json!({ "section": "films", "page": 0 })).await);
+        assert_eq!(result["results"][0]["title"], "Локальный фильм");
+        assert_eq!(result["has_more"], true);
+
+        let second =
+            ok_result(call(&handler, "browse", json!({ "section": "films", "page": 1 })).await);
+        assert_eq!(second["results"][0]["title"], "Второй локальный");
+        assert_eq!(second["has_more"], false);
+    }
+
+    #[tokio::test]
+    async fn browse_falls_back_to_site_when_local_empty() {
+        let catalog = Arc::new(Mutex::new(Catalog::open_in_memory().unwrap()));
+        let handler = search_handler().with_catalog(catalog);
+        let result =
+            ok_result(call(&handler, "browse", json!({ "section": "films", "page": 0 })).await);
+        assert_eq!(result["results"].as_array().unwrap().len(), 2);
+        assert_eq!(result["has_more"], true);
     }
 
     #[tokio::test]

@@ -1,6 +1,6 @@
 # SPEC 010: Поиск и метаданные HDrezka
 
-- **Статус:** accepted (поиск — v0.24.0; карточка `resolve` — v0.25.0; фильтры — v0.66.0; чипы в TUI — v0.74.0; фасеты каталога — v0.75; агрегация каталог + сайт — v0.76; бейджи постера — v0.80)
+- **Статус:** accepted (поиск — v0.24.0; карточка `resolve` — v0.25.0; фильтры — v0.66.0; чипы в TUI — v0.74.0; фасеты каталога — v0.75; агрегация каталог + сайт — v0.76; бейджи постера — v0.80; разделы из локального каталога — v0.80.1)
 - **Дата:** 2026-12-03
 - **Требования:** FR-120, FR-121, FR-122, FR-123, FR-124, FR-125, FR-127, FR-162, FR-163, FR-164, FR-205, FR-210, FR-211, FR-221
 - **Связанные:** [ADR-0009](../adr/0009-api-first-data-access.md), [ADR-0037](../adr/0037-catalog-facets-and-local-filter-query.md), [ADR-0038](../adr/0038-aggregated-filter-results.md), [SPEC 004](004-resolver.md), [`../research/hdrezka-data-access.md`](../research/hdrezka-data-access.md)
@@ -76,6 +76,13 @@ struct SearchPage {
    `popular/`, `films/`, `series/`, `cartoons/`, `animation/`; страница
    `page` (с нуля) — путь `…/page/N/`. Разметка та же, что у поиска
    (`b-content__inline_item`), поэтому используется общий парсер.
+   **Local-first (FR-223, v0.80.1, [ADR-0047](../adr/0047-local-catalog-browse-and-hourly-refresh.md)):**
+   сначала `Catalog::browse_section(section, page, hide_after_misses)` ищет
+   видимые тайтлы с этими `section`/`page` в `catalog.db` (порядок `rowid`);
+   `has_more` истинно, если в `crawl_state` есть страница этого раздела с
+   большим номером. Непустая локальная страница возвращается без запроса к
+   сайту; сайт запрашивается только при пустой/отсутствующей локальной
+   странице.
 9. **Подборки главной** (`browse_home`, FR-217): `?filter=last|popular|soon|
    watching`, страница — `/page/N/?filter=…`, категория — `&genre=1|2|3|82`
    (фильмы/сериалы/мультфильмы/аниме; без категории — все). «Сейчас смотрят»
@@ -118,6 +125,15 @@ struct SearchPage {
 - `catalog_query` — страница совпадений по тексту и плоским фильтрам
   (`categories`/`years`/`genres`/`countries`) с `offset`/`limit`, `total` и
   `has_more`. Сеть не используется.
+- `catalog_facets` и `catalog_query` работают без сети; `browse` отдаёт
+  разделы из каталога local-first (FR-223).
+- **Обход без сплошного TTL-переобхода** (FR-207/217, [ADR-0047](../adr/0047-local-catalog-browse-and-hourly-refresh.md)):
+  `next_target` выбирает только необойдённую страницу в пределах `pages` для
+  разделов без `section_state.complete`. Покрытый до `pages` раздел больше не
+  переобходится по `page_ttl_hours` (поле сохранено в конфиге для
+  совместимости и не используется); новые поступления подхватывает
+  `check_new_titles` раз в `[catalog].new_check_secs` (3600) через
+  `touch_page`, не наращивая `missed_passes`.
 - Семантика та же, что у `FilterExpr`: `AND` между измерениями, `OR` внутри;
   годы схлопываются в диапазон `min..=max`. Текст — все слова подстрокой по
   названию/оригинальному названию.
@@ -210,7 +226,13 @@ fetch_posters = true
   - `403` трактуется как `Challenge` (анти-бот), а не «backend»;
   - глобальный предохранитель (ADR-0033): пейсинг 300 мс на хост, circuit
     breaker на 403/429/5xx/challenge с backoff 30с→10мин, `Retry-After`;
-  - `HttpOptions` позволяет переопределить таймауты, User-Agent и лимиты.
+    распространяется на клиент основного сайта (поиск, каталог, resolve,
+    загрузки);
+  - `HttpOptions` позволяет переопределить таймауты, User-Agent и лимиты, а
+    флаг `guard` (по умолчанию `true`) отключает предохранитель для
+    статических ассетов (FR-224, [ADR-0048](../adr/0048-asset-http-guard-bypass.md)):
+    `HttpPosterSource` ходит на CDN с `guard = false` и
+    `per_host_limit = 10`.
   - В v0.16 транспорт вынесен в `rezka-net` (ADR-0012); `rezka-search`
     реэкспортирует `HttpClient`/`HttpOptions` и переводит `HttpError` в
     `SearchError`.

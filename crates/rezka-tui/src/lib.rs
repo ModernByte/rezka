@@ -1744,15 +1744,6 @@ impl App {
                 }
             }
         }
-        // Подборки главной («Популярное», «Сейчас смотрят») смешивают
-        // категории: стабильно группируем их, чтобы ячейки шли «блоками»
-        // фильмов/сериалов/… с подписью категории.
-        if matches!(
-            self.browse_section,
-            Some(BrowseSection::Popular | BrowseSection::Watching)
-        ) {
-            self.results.sort_by_key(category_rank);
-        }
         self.selected = anchor
             .and_then(|url| {
                 self.results
@@ -3445,6 +3436,7 @@ fn activate_sidebar_item(app: &mut App, tx: &mpsc::UnboundedSender<Msg>, socket:
             app.screen = Screen::History;
             app.focus = Focus::Content;
             app.history_selected = 0;
+            app.grid_row_offset = 0;
             request_history(tx, socket);
         }
         SidebarItem::Settings => {
@@ -4962,18 +4954,6 @@ fn request_facets(app: &mut App, tx: &mpsc::UnboundedSender<Msg>, socket: &Path)
 /// Ключ тайтла для дедупликации выдачи каталога и сайта (FR-211).
 fn url_key(url: &str) -> String {
     url.trim_end_matches('/').to_string()
-}
-
-/// Ранг категории для группировки подборок: фильмы, сериалы, мультфильмы,
-/// аниме, прочее. Стабильная сортировка сохраняет порядок сайта внутри группы.
-fn category_rank(item: &Value) -> u8 {
-    match item["category"].as_str() {
-        Some("film") => 0,
-        Some("series") => 1,
-        Some("cartoon") => 2,
-        Some("anime") => 3,
-        _ => 4,
-    }
 }
 
 /// Параметры `catalog_query` для текущего экрана и фильтров (FR-210).

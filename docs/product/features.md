@@ -327,6 +327,8 @@
 | FR-220 | Адаптивная высота ячейки сетки: три ряда постеров даже в невысоком терминале (рамки окон) | Улучшение | P3 | [011](../specs/011-tui.md) |
 | FR-221 | Бейджи на постере: серия/«все серии» (`release`) и метка качества/лицензии (`quality_label`) из выдачи сайта, хранение в каталоге `v5` | Функция | P2 | [010](../specs/010-search-and-metadata.md), [ADR-0046](../adr/0046-poster-badges-and-live-speed.md) |
 | FR-222 | Живая скорость и ETA в очереди (дельта байт между опросами, затухание в паузах), спарклайн выбранной задачи и плавный прогресс-бар | Улучшение | P2 | [011](../specs/011-tui.md), [ADR-0046](../adr/0046-poster-badges-and-live-speed.md) |
+| FR-223 | Разделы «Фильмы»/«Сериалы»/… отдаются local-first из `catalog.db` без запроса к сайту; покрытый каталог не переобходится по TTL, новое проверяется раз в час (`new_check_secs`) | Исправление | P0 | [010](../specs/010-search-and-metadata.md), [ADR-0047](../adr/0047-local-catalog-browse-and-hourly-refresh.md) |
+| FR-224 | Постеры с CDN грузятся параллельно без пейсинга основного сайта (`HttpOptions.guard = false`, `per_host_limit = 10`) | Исправление | P1 | [010](../specs/010-search-and-metadata.md), [ADR-0048](../adr/0048-asset-http-guard-bypass.md) |
 
 ---
 

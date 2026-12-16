@@ -13,7 +13,7 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 use rezka_ipc::PosterInfo;
-use rezka_net::{HttpClient, HttpError, ensure_safe_url};
+use rezka_net::{HttpClient, HttpError, HttpOptions, ensure_safe_url};
 use sha2::{Digest, Sha256};
 use url::Url;
 
@@ -111,16 +111,29 @@ pub trait PosterSource: Send + Sync {
     async fn fetch(&self, url: &Url) -> Result<Vec<u8>, String>;
 }
 
+/// Максимум одновременных загрузок постеров с одного CDN-хоста.
+///
+/// Постеры — статические картинки на `static.hdrezka.ac`, а не страницы
+/// сайта. Общий предохранитель с пейсингом 300 мс сериализовал выдачу сетки
+/// (12 постеров грузились секундами), поэтому для них свой лимит без
+/// глобального пейсинга сайта (ADR-0033).
+pub const POSTER_PER_HOST_LIMIT: usize = 10;
+
 /// Источник поверх общего HTTP-клиента (https, лимиты, редиректы).
 pub struct HttpPosterSource {
     client: HttpClient,
 }
 
 impl HttpPosterSource {
-    /// Создаёт источник со стандартными настройками транспорта.
+    /// Создаёт источник с настройками для статики: без пейсинга сайта, но с
+    /// ограниченной параллельностью на CDN-хост.
     pub fn new() -> Result<Self, PosterError> {
         Ok(Self {
-            client: HttpClient::new()?,
+            client: HttpClient::with_options(HttpOptions {
+                per_host_limit: POSTER_PER_HOST_LIMIT,
+                guard: false,
+                ..HttpOptions::default()
+            })?,
         })
     }
 

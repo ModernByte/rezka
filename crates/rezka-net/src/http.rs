@@ -36,6 +36,15 @@ pub struct HttpOptions {
     pub max_body_bytes: usize,
     /// Максимум одновременных запросов к одному хосту (≥ 1).
     pub per_host_limit: usize,
+    /// Использовать ли глобальный предохранитель сайта (пейсинг и circuit
+    /// breaker, [ADR-0033]).
+    ///
+    /// Основной клиент сайта оставляет `true`. Статические ассеты (постеры)
+    /// идут на отдельный CDN-хост и не должны сериализоваться общей очередью
+    /// сайта: для них `false` + собственный `per_host_limit`.
+    ///
+    /// [ADR-0033]: ../../docs/adr/0033-anti-ban-guard.md
+    pub guard: bool,
 }
 
 impl Default for HttpOptions {
@@ -52,6 +61,7 @@ impl Default for HttpOptions {
             max_redirects: 5,
             max_body_bytes: DEFAULT_MAX_BODY_BYTES,
             per_host_limit: 4,
+            guard: true,
         }
     }
 }
@@ -134,6 +144,7 @@ pub struct HttpClient {
     accept_language: String,
     max_body_bytes: usize,
     per_host_limit: usize,
+    guard: bool,
     hosts: Arc<Mutex<HashMap<String, Arc<tokio::sync::Semaphore>>>>,
 }
 
@@ -186,8 +197,30 @@ impl HttpClient {
             accept_language: options.accept_language,
             max_body_bytes: options.max_body_bytes,
             per_host_limit: options.per_host_limit,
+            guard: options.guard,
             hosts: Arc::new(Mutex::new(HashMap::new())),
         })
+    }
+
+    /// Проходит пейсинг/breaker, если он включён для этого клиента.
+    async fn guard_before(&self, host: &str) -> Result<(), HttpError> {
+        if self.guard {
+            crate::guard::before_request(host).await?;
+        }
+        Ok(())
+    }
+
+    /// Сообщает предохранителю результат, если он включён.
+    fn guard_note(
+        &self,
+        host: &str,
+        status: u16,
+        retry_after: Option<Duration>,
+        error: Option<&HttpError>,
+    ) {
+        if self.guard {
+            crate::guard::note_result(host, status, retry_after, error);
+        }
     }
 
     /// Загружает URL и возвращает тело как текст (UTF-8, с потерями).
@@ -216,7 +249,7 @@ impl HttpClient {
     pub async fn get_bytes(&self, url: &Url) -> Result<Vec<u8>, HttpError> {
         ensure_safe_url(url)?;
         let host = url.host_str().unwrap_or_default().to_string();
-        crate::guard::before_request(&host).await?;
+        self.guard_before(&host).await?;
         let _permit = self.acquire_host(url).await?;
 
         let response = self
@@ -235,12 +268,12 @@ impl HttpClient {
         let body = match self.read_success(response).await {
             Ok(body) => body,
             Err(err) => {
-                crate::guard::note_result(&host, status.as_u16(), retry_after, Some(&err));
+                self.guard_note(&host, status.as_u16(), retry_after, Some(&err));
                 return Err(err);
             }
         };
         if looks_like_challenge(&String::from_utf8_lossy(&body)) {
-            crate::guard::note_result(
+            self.guard_note(
                 &host,
                 status.as_u16(),
                 retry_after,
@@ -248,7 +281,7 @@ impl HttpClient {
             );
             return Err(HttpError::Challenge("страница проверки браузера".into()));
         }
-        crate::guard::note_result(&host, status.as_u16(), retry_after, None);
+        self.guard_note(&host, status.as_u16(), retry_after, None);
         Ok(body)
     }
 
@@ -263,7 +296,7 @@ impl HttpClient {
     ) -> Result<serde_json::Value, HttpError> {
         ensure_safe_url(url)?;
         let host = url.host_str().unwrap_or_default().to_string();
-        crate::guard::before_request(&host).await?;
+        self.guard_before(&host).await?;
         let _permit = self.acquire_host(url).await?;
 
         let response = self
@@ -288,14 +321,14 @@ impl HttpClient {
         let body = match self.read_success(response).await {
             Ok(body) => body,
             Err(err) => {
-                crate::guard::note_result(&host, status.as_u16(), retry_after, Some(&err));
+                self.guard_note(&host, status.as_u16(), retry_after, Some(&err));
                 return Err(err);
             }
         };
         let text = String::from_utf8_lossy(&body);
 
         if looks_like_challenge(&text) {
-            crate::guard::note_result(
+            self.guard_note(
                 &host,
                 status.as_u16(),
                 retry_after,
@@ -303,7 +336,7 @@ impl HttpClient {
             );
             return Err(HttpError::Challenge("страница проверки браузера".into()));
         }
-        crate::guard::note_result(&host, status.as_u16(), retry_after, None);
+        self.guard_note(&host, status.as_u16(), retry_after, None);
         serde_json::from_str(&text).map_err(|err| HttpError::Parse(format!("ожидался JSON: {err}")))
     }
 
@@ -321,7 +354,7 @@ impl HttpClient {
     ) -> Result<HttpStream, HttpError> {
         ensure_safe_url(url)?;
         let host = url.host_str().unwrap_or_default().to_string();
-        crate::guard::before_request(&host).await?;
+        self.guard_before(&host).await?;
         let permit = self.acquire_host(url).await?;
 
         let mut request = self.streaming.get(url.as_str()).header(
@@ -350,7 +383,7 @@ impl HttpClient {
         };
 
         if status == reqwest::StatusCode::RANGE_NOT_SATISFIABLE {
-            crate::guard::note_result(&host, status.as_u16(), retry_after, None);
+            self.guard_note(&host, status.as_u16(), retry_after, None);
             return Err(HttpError::RangeNotSatisfiable(format!("HTTP {status}")));
         }
         if !status.is_success() {
@@ -358,7 +391,7 @@ impl HttpClient {
                 .await
                 .unwrap_or_default();
             let err = classify_status(status, &String::from_utf8_lossy(&body));
-            crate::guard::note_result(&host, status.as_u16(), retry_after, Some(&err));
+            self.guard_note(&host, status.as_u16(), retry_after, Some(&err));
             return Err(err);
         }
 
@@ -370,11 +403,11 @@ impl HttpClient {
             } else {
                 HttpError::Parse("вместо файла получена HTML-страница".into())
             };
-            crate::guard::note_result(&host, status.as_u16(), retry_after, Some(&err));
+            self.guard_note(&host, status.as_u16(), retry_after, Some(&err));
             return Err(err);
         }
 
-        crate::guard::note_result(&host, status.as_u16(), retry_after, None);
+        self.guard_note(&host, status.as_u16(), retry_after, None);
         Ok(HttpStream {
             response,
             _permit: permit,
@@ -396,7 +429,7 @@ impl HttpClient {
     ) -> Result<RangedBody, HttpError> {
         ensure_safe_url(url)?;
         let host = url.host_str().unwrap_or_default().to_string();
-        crate::guard::before_request(&host).await?;
+        self.guard_before(&host).await?;
         let permit = self.acquire_host(url).await?;
 
         let response = self
@@ -414,7 +447,7 @@ impl HttpClient {
         let status = response.status();
         let retry_after = retry_after(response.headers());
         if status == reqwest::StatusCode::RANGE_NOT_SATISFIABLE {
-            crate::guard::note_result(&host, status.as_u16(), retry_after, None);
+            self.guard_note(&host, status.as_u16(), retry_after, None);
             return Err(HttpError::RangeNotSatisfiable(format!("HTTP {status}")));
         }
         if !status.is_success() {
@@ -422,7 +455,7 @@ impl HttpClient {
                 .await
                 .unwrap_or_default();
             let err = classify_status(status, &String::from_utf8_lossy(&body));
-            crate::guard::note_result(&host, status.as_u16(), retry_after, Some(&err));
+            self.guard_note(&host, status.as_u16(), retry_after, Some(&err));
             return Err(err);
         }
         if is_html_response(&response) {
@@ -433,10 +466,10 @@ impl HttpClient {
             } else {
                 HttpError::Parse("вместо файла получена HTML-страница".into())
             };
-            crate::guard::note_result(&host, status.as_u16(), retry_after, Some(&err));
+            self.guard_note(&host, status.as_u16(), retry_after, Some(&err));
             return Err(err);
         }
-        crate::guard::note_result(&host, status.as_u16(), retry_after, None);
+        self.guard_note(&host, status.as_u16(), retry_after, None);
 
         let partial = status == reqwest::StatusCode::PARTIAL_CONTENT;
         let total = response
@@ -865,6 +898,43 @@ mod tests {
         assert_eq!(first.unwrap(), "ok");
         assert_eq!(second.unwrap(), "ok");
         assert_eq!(max.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn guard_can_be_disabled_for_asset_client() {
+        let listener = TcpListener::bind("127.0.0.2:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            if let Ok((mut socket, _)) = listener.accept().await {
+                let mut buf = [0u8; 4096];
+                let _ = socket.read(&mut buf).await;
+                let _ = socket
+                    .write_all(http_response("200 OK", "ok").as_bytes())
+                    .await;
+                let _ = socket.shutdown().await;
+            }
+        });
+        let host = "127.0.0.2";
+        crate::guard::note_result(host, 429, Some(Duration::from_secs(60)), None);
+        let url = Url::parse(&format!("http://{addr}/poster.jpg")).unwrap();
+
+        let guarded = HttpClient::new().unwrap();
+        assert!(
+            matches!(guarded.get_text(&url).await, Err(HttpError::RateLimited(_))),
+            "основной клиент уважает breaker сайта"
+        );
+
+        let assets = HttpClient::with_options(HttpOptions {
+            guard: false,
+            per_host_limit: 10,
+            ..HttpOptions::default()
+        })
+        .unwrap();
+        assert_eq!(
+            assets.get_text(&url).await.unwrap(),
+            "ok",
+            "клиент статики не блокируется предохранителем сайта"
+        );
     }
 
     #[tokio::test]
