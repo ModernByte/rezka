@@ -171,6 +171,12 @@ pub struct SearchResult {
     pub poster_url: Option<String>,
     /// Краткое описание.
     pub description: Option<String>,
+    /// Инфо с постера: «1 сезон, 16 серия» / «Завершен (все серии)».
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub release: Option<String>,
+    /// Метка качества/типа с постера («Лицензия», «TS», …), если сайт отдаёт.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub quality_label: Option<String>,
 }
 
 /// Страница результатов поиска.

@@ -3148,6 +3148,8 @@ mod tests {
                     genres: vec!["Фантастика".into()],
                     poster_url: None,
                     description: Some("Хакер узнаёт правду о мире".into()),
+                    release: None,
+                    quality_label: None,
                 },
                 rezka_core::SearchResult {
                     url: "https://rezka.ag/series/matrix".into(),
@@ -3160,6 +3162,8 @@ mod tests {
                     genres: Vec::new(),
                     poster_url: None,
                     description: None,
+                    release: None,
+                    quality_label: None,
                 },
             ],
             has_more: true,
@@ -3189,6 +3193,8 @@ mod tests {
                 genres: Vec::new(),
                 poster_url: None,
                 description: None,
+                release: None,
+                quality_label: None,
             }])
             .unwrap();
         let handler = search_handler().with_catalog(catalog);
@@ -3223,6 +3229,8 @@ mod tests {
                     genres: vec!["Фантастика".into()],
                     poster_url: None,
                     description: None,
+                    release: None,
+                    quality_label: None,
                 },
                 rezka_core::SearchResult {
                     url: "https://rezka.ag/series/dark".into(),
@@ -3235,6 +3243,8 @@ mod tests {
                     genres: vec!["Фантастика".into(), "Триллер".into()],
                     poster_url: None,
                     description: None,
+                    release: None,
+                    quality_label: None,
                 },
                 rezka_core::SearchResult {
                     url: "https://rezka.ag/series/melodrama".into(),
@@ -3247,6 +3257,8 @@ mod tests {
                     genres: vec!["Мелодрамы".into()],
                     poster_url: None,
                     description: None,
+                    release: None,
+                    quality_label: None,
                 },
             ])
             .unwrap();

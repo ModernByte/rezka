@@ -1183,6 +1183,64 @@ fn toggle_text(values: &mut Vec<String>, value: &str) {
     }
 }
 
+/// Сколько секунд истории скорости держим для графика.
+const SPEED_HISTORY: usize = 60;
+
+/// Живая скорость задачи: дельты скачанных байт между опросами `list`.
+///
+/// Демон обновляет `speed_bps` только при приходе чанков, поэтому в паузах и
+/// при переходе на следующую серию/задачу значение «залипало». Здесь скорость
+/// считается по фактическому приросту байт и затухает до нуля, если прогресса
+/// нет; история используется для графика.
+#[derive(Debug, Default, Clone)]
+pub(crate) struct SpeedTracker {
+    bytes: u64,
+    at: Option<Instant>,
+    ema: Option<f64>,
+    history: VecDeque<u64>,
+}
+
+impl SpeedTracker {
+    fn sample(&mut self, bytes: u64, downloading: bool, now: Instant) {
+        let Some(at) = self.at else {
+            self.at = Some(now);
+            self.bytes = bytes;
+            return;
+        };
+        let dt = now.duration_since(at).as_secs_f64();
+        if dt < 0.2 {
+            return;
+        }
+        // Пауза/завершение/долгий простой — скорость честно ноль, а не
+        // последнее значение (иначе она «залипает» при переходе к следующей).
+        if !downloading || dt > 5.0 {
+            self.bytes = bytes;
+            self.at = Some(now);
+            self.ema = Some(0.0);
+            self.push_history(0);
+            return;
+        }
+        let previous = self.bytes;
+        self.bytes = bytes;
+        self.at = Some(now);
+        let instant = if bytes > previous {
+            (bytes - previous) as f64 / dt
+        } else {
+            0.0
+        };
+        let ema = self.ema.map_or(instant, |prev| prev * 0.6 + instant * 0.4);
+        self.ema = Some(ema);
+        self.push_history(ema.max(0.0).round() as u64);
+    }
+
+    fn push_history(&mut self, value: u64) {
+        self.history.push_back(value);
+        while self.history.len() > SPEED_HISTORY {
+            self.history.pop_front();
+        }
+    }
+}
+
 /// Состояние интерфейса.
 pub(crate) struct App {
     /// Какая центральная область показана.
@@ -1315,6 +1373,8 @@ pub(crate) struct App {
     pub(crate) voice_selected: usize,
     /// Задачи очереди.
     pub(crate) jobs: Vec<Value>,
+    /// Живая скорость по задачам (дельты байт между опросами) и её история.
+    pub(crate) job_speeds: HashMap<String, SpeedTracker>,
     /// Выбранная задача в очереди.
     pub(crate) job_selected: usize,
     /// Показан оверлей деталей выбранной задачи (FR-133).
@@ -1462,6 +1522,7 @@ impl App {
             title: None,
             voice_selected: 0,
             jobs: Vec::new(),
+            job_speeds: HashMap::new(),
             job_selected: 0,
             details_open: false,
             history: Vec::new(),
@@ -2172,10 +2233,46 @@ impl App {
         }
     }
 
+    /// Обновляет живую скорость по текущему списку задач.
+    fn sample_job_speeds(&mut self) {
+        let now = Instant::now();
+        let mut seen = HashSet::new();
+        for job in &self.jobs {
+            let Some(id) = job["id"].as_str() else {
+                continue;
+            };
+            let bytes = job["downloaded_bytes"].as_u64().unwrap_or(0);
+            let downloading = job["status"].as_str() == Some("downloading");
+            self.job_speeds
+                .entry(id.to_string())
+                .or_default()
+                .sample(bytes, downloading, now);
+            seen.insert(id.to_string());
+        }
+        self.job_speeds.retain(|id, _| seen.contains(id));
+    }
+
+    /// Живая скорость задачи (байт/с); `Some(0)` — качаем, но прогресса нет.
+    pub(crate) fn job_speed(&self, id: &str) -> Option<u64> {
+        self.job_speeds
+            .get(id)
+            .and_then(|tracker| tracker.ema)
+            .map(|speed| speed.max(0.0) as u64)
+    }
+
+    /// История скорости задачи для графика (последние ~60 значений).
+    pub(crate) fn speed_history(&self, id: &str) -> Vec<u64> {
+        self.job_speeds
+            .get(id)
+            .map(|tracker| tracker.history.iter().copied().collect())
+            .unwrap_or_default()
+    }
+
     fn apply_jobs(&mut self, result: Result<Value, String>) {
         match result {
             Ok(value) => {
                 self.jobs = value["jobs"].as_array().cloned().unwrap_or_default();
+                self.sample_job_speeds();
                 if self.jobs.is_empty() {
                     self.job_selected = 0;
                 } else if self.job_selected >= self.jobs.len() {
@@ -6469,6 +6566,24 @@ mod tests {
         assert_eq!(plan.cancel.len(), 10);
         assert_eq!(plan.start.len(), 6);
         assert_eq!(plan.start, pending[..6].to_vec());
+    }
+
+    #[test]
+    fn speed_tracker_computes_and_decays() {
+        let mut tracker = SpeedTracker::default();
+        let t0 = Instant::now();
+        tracker.sample(0, true, t0);
+        tracker.sample(1_000_000, true, t0 + Duration::from_secs(1));
+        let fast = tracker.ema.expect("скорость посчитана");
+        assert!(fast > 900_000.0, "{fast}");
+        // Байты не растут — скорость затухает, а не залипает.
+        tracker.sample(1_000_000, true, t0 + Duration::from_secs(2));
+        let slow = tracker.ema.expect("скорость есть");
+        assert!(slow < fast, "{slow} < {fast}");
+        // Задача больше не качается — честный ноль.
+        tracker.sample(1_000_000, false, t0 + Duration::from_secs(3));
+        assert_eq!(tracker.ema, Some(0.0));
+        assert!(tracker.history.len() >= 3);
     }
 
     #[test]

@@ -121,6 +121,13 @@ impl Catalog {
                 "ALTER TABLE catalog ADD COLUMN missed_passes INTEGER NOT NULL DEFAULT 0;",
             )?;
         }
+        if (2..5).contains(&version) {
+            // v3/v4 → v5: бейджи релиза/качества с постера (FR-221).
+            conn.execute_batch(
+                "ALTER TABLE catalog ADD COLUMN release TEXT;
+                 ALTER TABLE catalog ADD COLUMN quality_label TEXT;",
+            )?;
+        }
         conn.execute_batch(
             "CREATE TABLE IF NOT EXISTS catalog (
                  url TEXT PRIMARY KEY,
@@ -136,6 +143,8 @@ impl Catalog {
                  section TEXT,
                  page INTEGER,
                  missed_passes INTEGER NOT NULL DEFAULT 0,
+                 release TEXT,
+                 quality_label TEXT,
                  first_seen_at INTEGER NOT NULL,
                  last_seen_at INTEGER NOT NULL
              );
@@ -162,7 +171,7 @@ impl Catalog {
                  SELECT section, 1, COALESCE(MAX(fetched_at), 0)
                  FROM crawl_state WHERE has_more = 0 GROUP BY section
                  ON CONFLICT(section) DO NOTHING;
-             PRAGMA user_version = 4;",
+             PRAGMA user_version = 5;",
         )?;
         Ok(Self { conn })
     }
@@ -373,7 +382,8 @@ impl Catalog {
         values.push(SqlValue::Integer(limit as i64));
         values.push(SqlValue::Integer(offset as i64));
         let sql = format!(
-            "SELECT url, title, original_title, year, category, country, genres, poster_url
+            "SELECT url, title, original_title, year, category, country, genres, poster_url,
+                    release, quality_label
              FROM catalog WHERE {where_sql}
              ORDER BY (year IS NULL), year DESC, title
              LIMIT ? OFFSET ?"
@@ -623,6 +633,8 @@ fn search_result_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<SearchRes
         genres,
         poster_url: row.get(7)?,
         description: None,
+        release: row.get(8)?,
+        quality_label: row.get(9)?,
     })
 }
 
@@ -636,8 +648,8 @@ fn upsert_item(
     tx.execute(
         "INSERT INTO catalog(url, title, title_lower, original_title, original_lower,
              year, category, country, genres, poster_url, section, page,
-             first_seen_at, last_seen_at)
-         VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?13)
+             release, quality_label, first_seen_at, last_seen_at)
+         VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?15)
          ON CONFLICT(url) DO UPDATE SET
              title = excluded.title,
              title_lower = excluded.title_lower,
@@ -650,6 +662,8 @@ fn upsert_item(
              poster_url = excluded.poster_url,
              section = excluded.section,
              page = excluded.page,
+             release = excluded.release,
+             quality_label = excluded.quality_label,
              missed_passes = 0,
              last_seen_at = excluded.last_seen_at",
         params![
@@ -667,6 +681,8 @@ fn upsert_item(
             item.poster_url,
             section,
             page as i64,
+            item.release,
+            item.quality_label,
             now,
         ],
     )?;
@@ -1053,6 +1069,8 @@ mod tests {
             genres: vec!["Боевики".into()],
             poster_url: None,
             description: None,
+            release: None,
+            quality_label: None,
         }
     }
 
@@ -1083,6 +1101,8 @@ mod tests {
             genres: genres.iter().map(|genre| (*genre).into()).collect(),
             poster_url: None,
             description: None,
+            release: None,
+            quality_label: None,
         }
     }
 
@@ -1331,7 +1351,7 @@ mod tests {
             .conn
             .query_row("PRAGMA user_version", [], |row| row.get(0))
             .unwrap();
-        assert_eq!(version, 4);
+        assert_eq!(version, 5);
         // Старые тайтлы видны (missed_passes = 0), раздел помечен законченным.
         assert_eq!(catalog.search("a", None, None, 10, 3).unwrap().len(), 1);
         assert_eq!(

@@ -72,3 +72,4 @@
 | [0043](0043-resume-without-if-range.md) | Resume без `If-Range`, валидация по полному размеру | accepted |
 | [0044](0044-completed-means-downloaded.md) | `completed` только когда серии действительно скачаны | accepted |
 | [0045](0045-home-feeds-and-redownload.md) | Подборки главной, «Сейчас смотрят», «Загрузить заново» | accepted |
+| [0046](0046-poster-badges-and-live-speed.md) | Бейджи постера и живая скорость в очереди | accepted |

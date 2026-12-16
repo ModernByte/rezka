@@ -27,6 +27,8 @@ pub fn parse_search_page(html: &str, base_url: &Url) -> Result<SearchPage, Searc
     let cover_selector = selector("div.b-content__inline_item-cover img")?;
     let link_selector = selector("div.b-content__inline_item-link a")?;
     let info_selector = selector("div.b-content__inline_item-link div")?;
+    let release_selector = selector("span.info")?;
+    let prem_selector = selector(".b-content__inline_item-prem-label")?;
     let cat_selector = selector("span.cat")?;
     let entity_selector = selector("i.entity")?;
     let empty_selector = selector(".b-info__message")?;
@@ -73,6 +75,24 @@ pub fn parse_search_page(html: &str, base_url: &Url) -> Result<SearchPage, Searc
             })
             .and_then(|raw| resolve_url(base_url, raw));
 
+        // Бейджи с постера: серия/«все серии» и, если сайт отдаёт, качество.
+        let mut release = item
+            .select(&release_selector)
+            .next()
+            .map(|el| text_of(&el))
+            .filter(|text| !text.is_empty());
+        let mut quality_label = item
+            .select(&prem_selector)
+            .next()
+            .map(|el| text_of(&el))
+            .filter(|text| !text.is_empty());
+        if let Some(text) = &release
+            && is_quality_label(text)
+        {
+            quality_label = quality_label.or_else(|| release.clone());
+            release = None;
+        }
+
         results.push(SearchResult {
             url,
             title,
@@ -84,6 +104,8 @@ pub fn parse_search_page(html: &str, base_url: &Url) -> Result<SearchPage, Searc
             genres,
             poster_url,
             description: None,
+            release,
+            quality_label,
         });
     }
 
@@ -145,6 +167,27 @@ fn resolve_url(base: &Url, raw: &str) -> Option<String> {
         return matches!(url.scheme(), "http" | "https").then(|| url.to_string());
     }
     base.join(raw).ok().map(|url| url.to_string())
+}
+
+/// Похоже ли значение `span.info` на метку качества/типа, а не на серию.
+fn is_quality_label(text: &str) -> bool {
+    let lower = text.trim().to_lowercase();
+    matches!(
+        lower.as_str(),
+        "ts" | "camrip"
+            | "cam"
+            | "lic"
+            | "лицензия"
+            | "web-dl"
+            | "webrip"
+            | "bdrip"
+            | "hdrip"
+            | "dvdrip"
+            | "dvb"
+            | "satrip"
+            | "iptvrip"
+            | "tvrip"
+    ) || lower.contains("лиценз")
 }
 
 /// Год из строки вида `1999, США, Фантастика` или `2012-2013, США`.
