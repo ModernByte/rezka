@@ -73,3 +73,6 @@
 | [0044](0044-completed-means-downloaded.md) | `completed` только когда серии действительно скачаны | accepted |
 | [0045](0045-home-feeds-and-redownload.md) | Подборки главной, «Сейчас смотрят», «Загрузить заново» | accepted |
 | [0046](0046-poster-badges-and-live-speed.md) | Бейджи постера и живая скорость в очереди | accepted |
+| [0047](0047-local-catalog-browse-and-hourly-refresh.md) | Разделы из локального каталога и отказ от сплошного переобхода по TTL | accepted |
+| [0048](0048-asset-http-guard-bypass.md) | Отдельный транспорт статических ассетов без пейсинга сайта | accepted |
+| [0049](0049-continuous-browse-grid.md) | Сплошная сетка каталога без группировки подборок | accepted |

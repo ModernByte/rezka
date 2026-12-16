@@ -632,31 +632,11 @@ fn draw_filter_chips(frame: &mut Frame<'_>, area: Rect, app: &App) {
 /// Ширина ячейки сетки каталога (в символах).
 const GRID_CELL_W: u16 = 18;
 
-/// Строка «рельсовой» сетки подборки: заголовок категории или ряд ячеек.
-enum GridRow {
-    Header(&'static str),
-    Cells(Vec<usize>),
-}
-
-impl GridRow {
-    fn height(&self, cell_h: u16) -> u16 {
-        match self {
-            GridRow::Header(_) => 1,
-            GridRow::Cells(_) => cell_h,
-        }
-    }
-}
-
 /// Сетка каталога: адаптивное число колонок, постер + название под ним.
 fn draw_browse_grid(frame: &mut Frame<'_>, area: Rect, app: &mut App) {
     let section = app
         .browse_section
         .unwrap_or(rezka_core::BrowseSection::Popular);
-    // У подборок главной категории смешаны — подписываем каждую ячейку.
-    let show_category = matches!(
-        section,
-        rezka_core::BrowseSection::Popular | rezka_core::BrowseSection::Watching
-    );
     let title = format!(
         " {} · {}{} ",
         browse_label(section),
@@ -697,13 +677,6 @@ fn draw_browse_grid(frame: &mut Frame<'_>, area: Rect, app: &mut App) {
     let selected = app.selected.min(app.results.len().saturating_sub(1));
     let grid_width = cols as u16 * GRID_CELL_W;
     let x0 = inner.x + inner.width.saturating_sub(grid_width) / 2;
-
-    // Подборки главной — «блоками с подписью»: полноширинный заголовок
-    // категории и ряд постеров под ним.
-    if show_category {
-        draw_grouped_grid(frame, inner, app, cols, cell_h, x0, selected);
-        return;
-    }
 
     let selected_row = selected / cols;
     let total_rows = app.results.len().div_ceil(cols);
@@ -756,111 +729,6 @@ fn draw_item_cell(frame: &mut Frame<'_>, app: &mut App, cell: Rect, index: usize
         });
     let poster = url.as_ref().and_then(|url| app.grid_posters.get_mut(url));
     draw_grid_cell(frame, cell, &item, rating, is_selected, poster);
-}
-
-/// Строит «рельсы»: заголовок категории + ряды ячеек по `cols` (FR-217).
-fn grouped_rows(results: &[Value], cols: usize) -> Vec<GridRow> {
-    let cols = cols.max(1);
-    let mut rows = Vec::new();
-    let mut index = 0;
-    while index < results.len() {
-        let category = results[index]["category"].as_str().unwrap_or("");
-        let label = category_caption(category).unwrap_or("Другое");
-        rows.push(GridRow::Header(label));
-        let mut cells = Vec::new();
-        while index < results.len() && results[index]["category"].as_str().unwrap_or("") == category
-        {
-            cells.push(index);
-            index += 1;
-            if cells.len() == cols {
-                rows.push(GridRow::Cells(std::mem::take(&mut cells)));
-            }
-        }
-        if !cells.is_empty() {
-            rows.push(GridRow::Cells(cells));
-        }
-    }
-    rows
-}
-
-/// Рисует подборку блоками: заголовок категории и ряд постеров.
-fn draw_grouped_grid(
-    frame: &mut Frame<'_>,
-    inner: Rect,
-    app: &mut App,
-    cols: usize,
-    cell_h: u16,
-    x0: u16,
-    selected: usize,
-) {
-    let rows = grouped_rows(&app.results, cols);
-    if rows.is_empty() {
-        return;
-    }
-    let selected_visual = rows
-        .iter()
-        .position(|row| matches!(row, GridRow::Cells(cells) if cells.contains(&selected)))
-        .unwrap_or(0);
-    let mut offset = app.grid_row_offset.min(rows.len().saturating_sub(1));
-    if selected_visual < offset {
-        offset = selected_visual;
-    }
-    loop {
-        let mut height = 0u16;
-        let mut last = offset;
-        for (row_index, row) in rows.iter().enumerate().skip(offset) {
-            let row_height = row.height(cell_h);
-            if height.saturating_add(row_height) > inner.height {
-                break;
-            }
-            height += row_height;
-            last = row_index;
-        }
-        if selected_visual <= last || offset >= rows.len().saturating_sub(1) {
-            break;
-        }
-        offset += 1;
-    }
-    app.grid_row_offset = offset;
-
-    let mut y = inner.y;
-    let bottom = inner.y.saturating_add(inner.height);
-    for row in rows.iter().skip(offset) {
-        let row_height = row.height(cell_h);
-        if y.saturating_add(row_height) > bottom {
-            break;
-        }
-        match row {
-            GridRow::Header(label) => {
-                frame.render_widget(
-                    Paragraph::new(Line::from(Span::styled(
-                        *label,
-                        Style::default()
-                            .fg(theme::ACCENT)
-                            .add_modifier(Modifier::BOLD),
-                    ))),
-                    Rect {
-                        x: inner.x + 1,
-                        y,
-                        width: inner.width.saturating_sub(2),
-                        height: 1,
-                    },
-                );
-            }
-            GridRow::Cells(cells) => {
-                for (col, &index) in cells.iter().enumerate() {
-                    let cell = Rect {
-                        x: x0 + col as u16 * GRID_CELL_W,
-                        y,
-                        width: GRID_CELL_W,
-                        height: cell_h,
-                    };
-                    draw_item_cell(frame, app, cell, index, selected);
-                }
-            }
-        }
-        y += row_height;
-    }
 }
 
 /// Высота ячейки сетки под доступную высоту.
@@ -1342,17 +1210,6 @@ fn draw_grid_cell(
                 height: 1,
             },
         );
-    }
-}
-
-/// Подпись категории для ячейки подборки.
-fn category_caption(category: &str) -> Option<&'static str> {
-    match category {
-        "film" => Some("Фильм"),
-        "series" => Some("Сериал"),
-        "cartoon" => Some("Мультфильм"),
-        "anime" => Some("Аниме"),
-        _ => None,
     }
 }
 
@@ -2588,7 +2445,142 @@ fn draw_settings_confirm(frame: &mut Frame<'_>, area: Rect) {
     );
 }
 
-/// Экран истории загрузок (FR-100).
+/// Ширины колонок таблицы истории загрузок.
+struct HistoryWidths {
+    icon: usize,
+    title: usize,
+    status: usize,
+    quality: usize,
+    size: usize,
+    finished: usize,
+    error: usize,
+}
+
+/// Считает ширины колонок таблицы истории под текущую ширину окна.
+fn history_widths(width: u16) -> HistoryWidths {
+    let icon = 2;
+    let status = 12;
+    let quality = 8;
+    let size = 10;
+    let finished = 16;
+    let separators = 6 * 2;
+    let fixed = icon + status + quality + size + finished + separators;
+    let remaining = (width as usize).saturating_sub(fixed);
+    let title = (remaining * 55 / 100).max(10);
+    let error = remaining.saturating_sub(title);
+    HistoryWidths {
+        icon,
+        title,
+        status,
+        quality,
+        size,
+        finished,
+        error,
+    }
+}
+
+fn history_header(widths: &HistoryWidths) -> Line<'static> {
+    let bold = Modifier::BOLD;
+    Line::from(vec![
+        Span::raw(cell_left("", widths.icon)),
+        Span::raw("  "),
+        Span::styled(
+            cell_left("Название", widths.title),
+            Style::default().fg(theme::TEXT).add_modifier(bold),
+        ),
+        Span::raw("  "),
+        Span::styled(
+            cell_left("Статус", widths.status),
+            Style::default().fg(theme::MUTED).add_modifier(bold),
+        ),
+        Span::raw("  "),
+        Span::styled(
+            cell_left("Качество", widths.quality),
+            Style::default().fg(theme::TEAL).add_modifier(bold),
+        ),
+        Span::raw("  "),
+        Span::styled(
+            cell_right("Размер", widths.size),
+            Style::default().fg(theme::TEAL).add_modifier(bold),
+        ),
+        Span::raw("  "),
+        Span::styled(
+            cell_left("Завершено", widths.finished),
+            Style::default().fg(theme::DIM).add_modifier(bold),
+        ),
+        Span::raw("  "),
+        Span::styled(
+            cell_left("Ошибка", widths.error),
+            Style::default().fg(theme::DIM).add_modifier(bold),
+        ),
+    ])
+}
+
+/// Строка таблицы истории: статус-иконка, название, статус, качество, размер,
+/// время завершения и ошибка.
+fn history_row(item: &Value, widths: &HistoryWidths, selected: bool) -> Line<'static> {
+    let status = item["status"].as_str().unwrap_or("?");
+    let (icon, color) = status_icon(status);
+    let title = item["title"].as_str().unwrap_or("?");
+    let quality = item["quality"].as_str().unwrap_or("—");
+    let bytes = item["bytes"].as_u64().unwrap_or(0);
+    let when: String = item["finished_at"]
+        .as_str()
+        .unwrap_or("")
+        .chars()
+        .take(16)
+        .collect::<String>()
+        .replace('T', " ");
+    let error = item["error"].as_str().unwrap_or("");
+
+    let icon_cell = cell_left(icon, widths.icon);
+    let title_cell = cell_left(title, widths.title);
+    let status_cell = cell_left(status_label(status), widths.status);
+    let quality_cell = cell_left(quality, widths.quality);
+    let size_cell = cell_right(&format_bytes(bytes), widths.size);
+    let finished_cell = cell_left(&when, widths.finished);
+    let error_cell = cell_left(error, widths.error);
+
+    if selected {
+        let raw = format!(
+            "{icon_cell}  {title_cell}  {status_cell}  {quality_cell}  {size_cell}  {finished_cell}  {error_cell}"
+        );
+        return Line::from(Span::styled(
+            raw,
+            Style::default()
+                .fg(theme::BG)
+                .bg(theme::ACCENT)
+                .add_modifier(Modifier::BOLD),
+        ));
+    }
+
+    Line::from(vec![
+        Span::styled(icon_cell, Style::default().fg(color)),
+        Span::raw("  "),
+        Span::styled(
+            title_cell,
+            Style::default()
+                .fg(theme::TEXT)
+                .add_modifier(Modifier::BOLD),
+        ),
+        Span::raw("  "),
+        Span::styled(status_cell, Style::default().fg(color)),
+        Span::raw("  "),
+        Span::styled(quality_cell, Style::default().fg(theme::MUTED)),
+        Span::raw("  "),
+        Span::styled(size_cell, Style::default().fg(theme::TEAL)),
+        Span::raw("  "),
+        Span::styled(finished_cell, Style::default().fg(theme::MUTED)),
+        Span::raw("  "),
+        Span::styled(
+            error_cell,
+            Style::default().fg(ratatui::style::Color::Rgb(239, 68, 68)),
+        ),
+    ])
+}
+
+/// Экран истории загрузок (FR-100): таблица с заголовком, разделителем и
+/// прокруткой, удерживающей выбранную запись в поле зрения.
 fn draw_history_screen(frame: &mut Frame<'_>, area: Rect, app: &mut App) {
     let block = theme::panel(format!(" История загрузок ({}) ", app.history_total));
     let inner = block.inner(area);
@@ -2605,97 +2597,37 @@ fn draw_history_screen(frame: &mut Frame<'_>, area: Rect, app: &mut App) {
         return;
     }
 
-    let visible = inner.height as usize;
-    let selected = app.history_selected.min(app.history.len() - 1);
-    let offset = selected.saturating_sub(visible.saturating_sub(1));
-    for (row, (index, item)) in app
+    let len = app.history.len();
+    let rows = (inner.height.saturating_sub(2) as usize).max(1);
+    let selected = app.history_selected.min(len.saturating_sub(1));
+    let mut offset = app.grid_row_offset.min(len.saturating_sub(1));
+    if selected < offset {
+        offset = selected;
+    } else if selected >= offset + rows {
+        offset = selected + 1 - rows;
+    }
+    if len <= rows {
+        offset = 0;
+    }
+    app.grid_row_offset = offset;
+
+    let widths = history_widths(inner.width);
+    let mut lines: Vec<Line<'static>> = Vec::with_capacity(rows + 2);
+    lines.push(history_header(&widths));
+    lines.push(Line::from(Span::styled(
+        "─".repeat(inner.width as usize),
+        Style::default().fg(theme::BORDER),
+    )));
+    for (index, item) in app
         .history
         .iter()
         .enumerate()
+        .take(len.min(offset + rows))
         .skip(offset)
-        .take(visible)
-        .enumerate()
     {
-        draw_history_row(
-            frame,
-            Rect {
-                x: inner.x,
-                y: inner.y + row as u16,
-                width: inner.width,
-                height: 1,
-            },
-            item,
-            index == selected,
-        );
+        lines.push(history_row(item, &widths, index == selected));
     }
-}
-
-/// Строка истории: `▌ ✓  Название · Завершено · 1080p · 1.2 ГБ · 2026-12-13 01:02`.
-fn draw_history_row(frame: &mut Frame<'_>, area: Rect, item: &Value, selected: bool) {
-    let status = item["status"].as_str().unwrap_or("?");
-    let (icon, color) = status_icon(status);
-    let title = item["title"].as_str().unwrap_or("?");
-    let quality = item["quality"].as_str().unwrap_or("");
-    let bytes = item["bytes"].as_u64().unwrap_or(0);
-    let when = item["finished_at"].as_str().unwrap_or("");
-    let when = when
-        .get(..16)
-        .map(|w| w.replace('T', " "))
-        .unwrap_or_default();
-
-    let prefix = if selected { "▌" } else { " " };
-    let row_bg = if selected {
-        Style::default().bg(theme::select_bg())
-    } else {
-        Style::default()
-    };
-
-    let mut spans = vec![
-        Span::styled(prefix, Style::default().fg(theme::ACCENT)),
-        Span::styled(format!(" {icon} "), Style::default().fg(color)),
-        Span::styled(
-            title.to_string(),
-            Style::default()
-                .fg(theme::TEXT)
-                .add_modifier(Modifier::BOLD),
-        ),
-        Span::styled(
-            format!("  ·  {}", status_label(status)),
-            Style::default().fg(color),
-        ),
-    ];
-    if !quality.is_empty() {
-        spans.push(Span::styled(
-            format!("  ·  {quality}"),
-            Style::default().fg(theme::MUTED),
-        ));
-    }
-    spans.push(Span::styled(
-        format!("  ·  {}", format_bytes(bytes)),
-        Style::default().fg(theme::TEAL),
-    ));
-    if !when.is_empty() {
-        spans.push(Span::styled(
-            format!("  ·  {when}"),
-            Style::default().fg(theme::MUTED),
-        ));
-    }
-    if let Some(error) = item["error"].as_str() {
-        spans.push(Span::styled(
-            format!("  ·  {error}"),
-            Style::default().fg(ratatui::style::Color::Rgb(239, 68, 68)),
-        ));
-    }
-
-    frame.render_widget(
-        Paragraph::new(Line::from(spans)).style(row_bg),
-        Rect {
-            x: area.x,
-            y: area.y,
-            width: area.width,
-            height: 1,
-        },
-    );
+    frame.render_widget(Paragraph::new(Text::from(lines)), inner);
 }
 
 fn draw_queue_panel(frame: &mut Frame<'_>, area: Rect, app: &mut App) {
@@ -3772,7 +3704,7 @@ mod tests {
     }
 
     #[test]
-    fn history_screen_renders_entries() {
+    fn history_screen_renders_entries_as_table() {
         let mut app = App::new(None);
         app.screen = crate::Screen::History;
         app.history = vec![
@@ -3784,9 +3716,43 @@ mod tests {
         app.history_total = 2;
         let text = buffer_text(&mut app, 140, 60);
         assert!(text.contains("История загрузок"), "заголовок панели");
+        for header in [
+            "Название",
+            "Статус",
+            "Качество",
+            "Размер",
+            "Завершено",
+            "Ошибка",
+        ] {
+            assert!(text.contains(header), "заголовок колонки {header}");
+        }
         assert!(text.contains("Матрица"), "запись истории");
         assert!(text.contains("Завершено"), "метка статуса");
+        assert!(text.contains("1080p"), "качество");
+        assert!(text.contains("2026-12-13 01:02"), "время завершения");
         assert!(text.contains("сеть"), "ошибка видна");
+    }
+
+    #[test]
+    fn history_table_scrolls_to_selected_row() {
+        let mut app = App::new(None);
+        app.screen = crate::Screen::History;
+        app.history = (0..30)
+            .map(|index| {
+                json!({ "title": format!("Запись {index}"), "status": "completed",
+                        "quality": "1080p", "bytes": 1024,
+                        "finished_at": "2026-12-13T01:02:03Z" })
+            })
+            .collect();
+        app.history_total = 30;
+        app.history_selected = 25;
+        let text = buffer_text(&mut app, 140, 20);
+        assert!(
+            text.contains("Название"),
+            "заголовок таблицы остаётся виден"
+        );
+        assert!(text.contains("Запись 25"), "выбранная запись видна");
+        assert!(!text.contains("Запись 0 "), "верх списка прокручен");
     }
 
     #[test]
@@ -4016,37 +3982,26 @@ mod tests {
     }
 
     #[test]
-    fn grouped_rows_build_blocks_with_captions() {
-        let results = vec![
-            json!({ "url": "f1", "category": "film" }),
-            json!({ "url": "f2", "category": "film" }),
-            json!({ "url": "f3", "category": "film" }),
-            json!({ "url": "s1", "category": "series" }),
-        ];
-        let rows = grouped_rows(&results, 2);
-        // film: заголовок + 2 ряда (2+1), series: заголовок + 1 ряд.
-        assert!(matches!(rows[0], GridRow::Header("Фильм")));
-        assert!(matches!(&rows[1], GridRow::Cells(cells) if cells == &vec![0, 1]));
-        assert!(matches!(&rows[2], GridRow::Cells(cells) if cells == &vec![2]));
-        assert!(matches!(rows[3], GridRow::Header("Сериал")));
-        assert!(matches!(&rows[4], GridRow::Cells(cells) if cells == &vec![3]));
-    }
-
-    #[test]
-    fn grouped_popular_draws_full_width_captions() {
+    fn popular_grid_flows_without_category_blocks() {
         let mut app = App::new(None);
         app.screen = crate::Screen::Browse;
         app.browse_section = Some(rezka_core::BrowseSection::Popular);
         app.results = vec![
-            json!({ "title": "Фильмец", "category": "film", "poster_url": Value::Null, "url": "f1" }),
-            json!({ "title": "Сериальчик", "category": "series", "poster_url": Value::Null, "url": "s1" }),
+            json!({ "title": "Альфа", "category": "film", "poster_url": Value::Null, "url": "f1" }),
+            json!({ "title": "Бета", "category": "series", "poster_url": Value::Null, "url": "s1" }),
+            json!({ "title": "Гамма", "category": "film", "poster_url": Value::Null, "url": "f2" }),
+            json!({ "title": "Дельта", "category": "series", "poster_url": Value::Null, "url": "s2" }),
         ];
         let text = buffer_text(&mut app, 140, 45);
-        assert!(text.contains("Фильм"), "заголовок блока фильмов");
-        assert!(text.contains("Сериал"), "заголовок блока сериалов");
-        assert!(text.contains("Фильмец") && text.contains("Сериальчик"));
-        assert_eq!(app.hits.grid.len(), 2);
-        assert_eq!(app.hits.grid_indices, vec![0, 1]);
+        assert!(text.contains("Альфа") && text.contains("Бета"));
+        assert_eq!(app.hits.grid_indices, vec![0, 1, 2, 3]);
+        assert!(
+            app.hits
+                .grid
+                .iter()
+                .all(|cell| cell.y == app.hits.grid[0].y),
+            "смешанные категории идут сплошной сеткой, без заголовков-блоков"
+        );
     }
 
     #[test]
