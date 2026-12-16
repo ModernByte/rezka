@@ -1,5 +1,7 @@
 //! Тема TUI: палитра, стили и общие примитивы (по дизайн-прототипу).
 
+use std::sync::atomic::{AtomicBool, Ordering};
+
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::Line;
 use ratatui::widgets::{Block, BorderType};
@@ -31,9 +33,54 @@ pub const SELECT_BG: Color = Color::Rgb(32, 32, 32);
 /// Фон выбранной строки качества (оранжевый оттенок).
 pub const ACCENT_TINT: Color = Color::Rgb(55, 30, 10);
 
+/// Использовать ли собственный фон (`[tui].use_background`).
+///
+/// Когда выключено, фон отдаётся терминалу (`Color::Reset`) — видна
+/// настроенная в эмуляторе прозрачность. Самовыбор (`Select`) закрывает
+/// ячейку своим цветом даже при прозрачном фоне, поэтому оттенки он сохраняет.
+static USE_BACKGROUND: AtomicBool = AtomicBool::new(true);
+
+/// Включает/выключает собственный фон интерфейса.
+pub fn set_use_background(enabled: bool) {
+    USE_BACKGROUND.store(enabled, Ordering::Relaxed);
+}
+
+/// Используется ли собственный фон.
+pub fn use_background() -> bool {
+    USE_BACKGROUND.load(Ordering::Relaxed)
+}
+
+/// Фон приложения с учётом прозрачности.
+pub fn bg() -> Color {
+    if use_background() { BG } else { Color::Reset }
+}
+
+/// Фон панелей с учётом прозрачности.
+pub fn panel_bg() -> Color {
+    if use_background() {
+        PANEL_BG
+    } else {
+        Color::Reset
+    }
+}
+
+/// Фон выбранной строки с учётом прозрачности.
+pub fn select_bg() -> Color {
+    if use_background() {
+        SELECT_BG
+    } else {
+        Color::Reset
+    }
+}
+
+/// Оранжевый оттенок выбранной строки — остаётся читаемым и на прозрачном фоне.
+pub fn accent_tint() -> Color {
+    ACCENT_TINT
+}
+
 /// Базовый стиль приложения.
 pub fn base() -> Style {
-    Style::default().fg(TEXT).bg(BG)
+    Style::default().fg(TEXT).bg(bg())
 }
 
 /// Стиль панели (рамка + заголовок).
@@ -42,7 +89,7 @@ pub fn panel(title: impl Into<Line<'static>>) -> Block<'static> {
         .border_type(BorderType::Rounded)
         .border_style(Style::default().fg(BORDER))
         .title(title.into())
-        .style(Style::default().bg(PANEL_BG))
+        .style(Style::default().bg(panel_bg()))
 }
 
 /// Панель с индикатором фокуса: рамка и заголовок подсвечиваются акцентом.
@@ -60,7 +107,7 @@ pub fn panel_focused(title: impl Into<String>, focused: bool) -> Block<'static> 
         .border_type(BorderType::Rounded)
         .border_style(Style::default().fg(border))
         .title(Line::from(ratatui::text::Span::styled(title, title_style)))
-        .style(Style::default().bg(PANEL_BG))
+        .style(Style::default().bg(panel_bg()))
 }
 
 /// Радио-индикатор (Nerd Font, моноширинный).

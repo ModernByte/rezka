@@ -17,6 +17,7 @@ use rezka_core::{
 };
 use rezka_resolver::{ResolveOpts, Resolver};
 use rezka_search::SearchProvider;
+use rusqlite::OptionalExtension;
 use rusqlite::params;
 use rusqlite::types::Value as SqlValue;
 
@@ -152,12 +153,16 @@ impl Catalog {
                  complete INTEGER NOT NULL DEFAULT 0,
                  updated_at INTEGER NOT NULL
              );
+             CREATE TABLE IF NOT EXISTS meta (
+                 key TEXT PRIMARY KEY,
+                 value TEXT NOT NULL
+             );
              -- Бэкфилл: завершённость из старой схемы (has_more = 0).
              INSERT INTO section_state(section, complete, updated_at)
                  SELECT section, 1, COALESCE(MAX(fetched_at), 0)
                  FROM crawl_state WHERE has_more = 0 GROUP BY section
                  ON CONFLICT(section) DO NOTHING;
-             PRAGMA user_version = 3;",
+             PRAGMA user_version = 4;",
         )?;
         Ok(Self { conn })
     }
@@ -223,6 +228,40 @@ impl Catalog {
         tx.commit()
     }
 
+    /// Обновляет страницу без учёта промахов (проверка появления нового, FR-217).
+    ///
+    /// Как [`Catalog::upsert_page`], но **не** наращивает `missed_passes`
+    /// тайтлам, которых нет в свежей выдаче, и не переводит раздел в
+    /// «закончен». При частых (раз в час) проверках первые страницы ротируются,
+    /// и ушедший вниз тайтл не должен «состариться» и исчезнуть.
+    pub fn touch_page(
+        &self,
+        section: BrowseSection,
+        page: u32,
+        data: &SearchPage,
+    ) -> rusqlite::Result<()> {
+        let now = now_unix();
+        let tx = self.conn.unchecked_transaction()?;
+        for item in &data.results {
+            upsert_item(&tx, item, section.as_str(), page, now)?;
+        }
+        tx.execute(
+            "INSERT INTO crawl_state(section, page, fetched_at, has_more, results)
+             VALUES(?1, ?2, ?3, ?4, ?5)
+             ON CONFLICT(section, page) DO UPDATE SET
+                 fetched_at = excluded.fetched_at,
+                 results = excluded.results",
+            params![
+                section.as_str(),
+                page as i64,
+                now,
+                data.has_more as i64,
+                data.results.len() as i64,
+            ],
+        )?;
+        tx.commit()
+    }
+
     /// Сколько ссылок из набора ещё нет в каталоге.
     pub fn count_new(&self, items: &[SearchResult]) -> rusqlite::Result<usize> {
         let mut stmt = self
@@ -256,6 +295,27 @@ impl Catalog {
                  complete = 1,
                  updated_at = excluded.updated_at",
             params![section.as_str(), now_unix()],
+        )?;
+        Ok(())
+    }
+
+    /// Служебное целочисленное значение каталога (`meta`), если задано.
+    pub fn meta_get(&self, key: &str) -> rusqlite::Result<Option<i64>> {
+        let value: Option<String> = self
+            .conn
+            .query_row("SELECT value FROM meta WHERE key = ?1", [key], |row| {
+                row.get(0)
+            })
+            .optional()?;
+        Ok(value.and_then(|value| value.parse().ok()))
+    }
+
+    /// Записывает служебное целочисленное значение каталога.
+    pub fn meta_set(&self, key: &str, value: i64) -> rusqlite::Result<()> {
+        self.conn.execute(
+            "INSERT INTO meta(key, value) VALUES(?1, ?2)
+             ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            params![key, value.to_string()],
         )?;
         Ok(())
     }
@@ -787,10 +847,8 @@ pub async fn run_crawler(
             }
         }
 
-        // 2) Обход следующей страницы (свой бюджет).
-        if !page_budget.try_consume() {
-            continue;
-        }
+        // 2) Обход следующей страницы (свой бюджет), либо — если всё уже
+        //    обойдено — необязательная проверка появления нового (FR-217).
         let target = {
             let Ok(catalog) = catalog.lock() else {
                 continue;
@@ -804,9 +862,26 @@ pub async fn run_crawler(
                 .ok()
                 .flatten()
         };
+
         let Some((section, page)) = target else {
+            // Фронтьер пуст: сплошной переобход не нужен — достаточно раз в
+            // `new_check_secs` спросить первые страницы разделов, чтобы
+            // подхватить появившееся.
+            check_new_titles(
+                &catalog,
+                &search,
+                &sections,
+                &config,
+                &mut page_budget,
+                &mut queue,
+            )
+            .await;
             continue;
         };
+
+        if !page_budget.try_consume() {
+            continue;
+        }
         match search.browse(section, page).await {
             Ok(page_data) => {
                 let new = {
@@ -852,6 +927,88 @@ pub async fn run_crawler(
                     "каталог: страница не загрузилась"
                 );
                 tokio::time::sleep(Duration::from_secs(60)).await;
+            }
+        }
+    }
+}
+
+/// Ключ `meta` со временем последней проверки появления новых тайтлов.
+const NEW_CHECK_KEY: &str = "new_check_at";
+
+/// Раз в `new_check_secs` запрашивает первые страницы разделов и добавляет
+/// появившиеся тайтлы — без сплошного переобхода (FR-217).
+///
+/// Вызывается, когда фронтьер обхода пуст (всё уже обойдено). Страницы не
+/// наращивают `missed_passes` (см. [`Catalog::touch_page`]): при частых
+/// проверках первые страницы ротируются, и ушедший вниз тайтл не должен
+/// «состариться».
+async fn check_new_titles(
+    catalog: &Arc<Mutex<Catalog>>,
+    search: &Arc<dyn SearchProvider>,
+    sections: &[BrowseSection],
+    config: &CatalogConfig,
+    page_budget: &mut Budget,
+    queue: &mut VecDeque<String>,
+) {
+    if config.new_check_secs == 0 {
+        return;
+    }
+    let now = now_unix();
+    let due = {
+        let Ok(catalog) = catalog.lock() else {
+            return;
+        };
+        let last = catalog.meta_get(NEW_CHECK_KEY).ok().flatten().unwrap_or(0);
+        now.saturating_sub(last) >= config.new_check_secs as i64
+    };
+    if !due {
+        return;
+    }
+    // Время фиксируем сразу: даже если часть запросов упадёт, не повторяем их
+    // каждые 5 секунд.
+    if let Ok(catalog) = catalog.lock() {
+        let _ = catalog.meta_set(NEW_CHECK_KEY, now);
+    }
+    for &section in sections {
+        if !page_budget.try_consume() {
+            break;
+        }
+        match search.browse(section, 0).await {
+            Ok(page_data) => {
+                let new = {
+                    let Ok(catalog) = catalog.lock() else {
+                        continue;
+                    };
+                    let new = catalog
+                        .count_new(&page_data.results)
+                        .unwrap_or(page_data.results.len());
+                    if let Err(err) = catalog.touch_page(section, 0, &page_data) {
+                        tracing::warn!(error = %err, "каталог: не удалось сохранить страницу");
+                    }
+                    new
+                };
+                if new > 0 {
+                    tracing::info!(
+                        section = section.as_str(),
+                        new,
+                        "каталог: появились новые тайтлы"
+                    );
+                }
+                if config.warm_ratings {
+                    for item in &page_data.results {
+                        if queue.len() >= MAX_RATING_QUEUE {
+                            break;
+                        }
+                        queue.push_back(item.url.clone());
+                    }
+                }
+            }
+            Err(err) => {
+                tracing::warn!(
+                    section = section.as_str(),
+                    error = %err,
+                    "каталог: проверка новых не удалась"
+                );
             }
         }
     }
@@ -1174,7 +1331,7 @@ mod tests {
             .conn
             .query_row("PRAGMA user_version", [], |row| row.get(0))
             .unwrap();
-        assert_eq!(version, 3);
+        assert_eq!(version, 4);
         // Старые тайтлы видны (missed_passes = 0), раздел помечен законченным.
         assert_eq!(catalog.search("a", None, None, 10, 3).unwrap().len(), 1);
         assert_eq!(
@@ -1183,6 +1340,98 @@ mod tests {
                 .unwrap(),
             None
         );
+    }
+
+    #[tokio::test]
+    async fn new_check_adds_new_titles_when_due() {
+        let catalog = Arc::new(Mutex::new(Catalog::open_in_memory().unwrap()));
+        let page = SearchPage {
+            results: vec![item("u1", "Новый")],
+            has_more: true,
+        };
+        let search: Arc<dyn SearchProvider> = Arc::new(
+            rezka_search::StaticSearchProvider::new().with_browse(BrowseSection::Popular, 0, page),
+        );
+        let config = CatalogConfig {
+            new_check_secs: 3600,
+            warm_ratings: false,
+            ..CatalogConfig::default()
+        };
+        let mut budget = Budget::new(1000);
+        let mut queue = VecDeque::new();
+        let sections = [BrowseSection::Popular];
+
+        check_new_titles(
+            &catalog,
+            &search,
+            &sections,
+            &config,
+            &mut budget,
+            &mut queue,
+        )
+        .await;
+        assert_eq!(
+            catalog
+                .lock()
+                .unwrap()
+                .search("новый", None, None, 10, 3)
+                .unwrap()
+                .len(),
+            1
+        );
+        assert!(queue.is_empty(), "warm_ratings выключен — очередь пуста");
+    }
+
+    #[tokio::test]
+    async fn new_check_is_disabled_by_zero_interval() {
+        let catalog = Arc::new(Mutex::new(Catalog::open_in_memory().unwrap()));
+        let page = SearchPage {
+            results: vec![item("u1", "Новый")],
+            has_more: true,
+        };
+        let search: Arc<dyn SearchProvider> =
+            Arc::new(rezka_search::StaticSearchProvider::new().with_home(
+                rezka_core::HomeFeed::Popular,
+                None,
+                0,
+                page,
+            ));
+        let config = CatalogConfig {
+            new_check_secs: 0,
+            warm_ratings: false,
+            ..CatalogConfig::default()
+        };
+        let mut budget = Budget::new(1000);
+        let mut queue = VecDeque::new();
+        check_new_titles(
+            &catalog,
+            &search,
+            &[BrowseSection::Popular],
+            &config,
+            &mut budget,
+            &mut queue,
+        )
+        .await;
+        assert_eq!(catalog.lock().unwrap().stats(3).unwrap().titles, 0);
+    }
+
+    #[test]
+    fn touch_page_does_not_age_titles_missing_from_fresh_page() {
+        let catalog = Catalog::open_in_memory().unwrap();
+        let both = page(vec![item("u1", "A"), item("u2", "B")], true);
+        catalog
+            .upsert_page(BrowseSection::Popular, 0, &both)
+            .unwrap();
+        // Первая страница ротировалась: u2 ушёл ниже. Обычный upsert нарастил
+        // бы промах и спрятал его при hide_after_misses = 1; touch_page — нет.
+        catalog
+            .touch_page(
+                BrowseSection::Popular,
+                0,
+                &page(vec![item("u1", "A")], true),
+            )
+            .unwrap();
+        assert_eq!(catalog.search("", None, None, 10, 1).unwrap().len(), 2);
     }
 
     #[test]

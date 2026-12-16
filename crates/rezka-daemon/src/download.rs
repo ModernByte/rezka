@@ -162,6 +162,9 @@ pub struct JobExecutor {
     downloader: Arc<dyn Downloader>,
     config: RunnerConfig,
     events: EventBus,
+    /// Общий на задачу троттл записи прогресса: не больше одной записи в
+    /// `progress_interval`, даже если файлов несколько (FR-215, P2-3).
+    progress_throttles: Mutex<HashMap<JobId, Arc<Mutex<Instant>>>>,
 }
 
 impl JobExecutor {
@@ -179,6 +182,7 @@ impl JobExecutor {
             downloader,
             config,
             events,
+            progress_throttles: Mutex::new(HashMap::new()),
         }
     }
 
@@ -740,6 +744,16 @@ impl JobExecutor {
     }
 
     async fn download_all(&self, job: &Arc<Mutex<DownloadJob>>) -> Result<(), JobError> {
+        let id = lock_job(job)?.id.clone();
+        let result = self.download_all_inner(job).await;
+        // Троттл прогресса больше не нужен: следующая задача заведёт свой.
+        if let Ok(mut map) = self.progress_throttles.lock() {
+            map.remove(&id);
+        }
+        result
+    }
+
+    async fn download_all_inner(&self, job: &Arc<Mutex<DownloadJob>>) -> Result<(), JobError> {
         let (kinds, kind, policy) = {
             let job = lock_job(job)?;
             (
@@ -939,12 +953,24 @@ impl JobExecutor {
             ));
         }
 
+        let throttle = {
+            let id = lock_job(job)?.id.clone();
+            let mut map = match self.progress_throttles.lock() {
+                Ok(map) => map,
+                Err(_) => return Err(internal_error("троттл прогресса отравлен")),
+            };
+            map.entry(id)
+                .or_insert_with(|| {
+                    Arc::new(Mutex::new(Instant::now() - self.config.progress_interval))
+                })
+                .clone()
+        };
         let sink = JobProgressSink {
             job: job.clone(),
             store: self.store.clone(),
             index,
             interval: self.config.progress_interval,
-            last: Mutex::new(Instant::now() - self.config.progress_interval),
+            last: throttle,
             meter: Mutex::new(SpeedMeter::default()),
         };
         let outcome = self.downloader.download(&request, &sink).await;
@@ -1427,7 +1453,9 @@ struct JobProgressSink {
     store: Arc<Mutex<Store>>,
     index: usize,
     interval: Duration,
-    last: Mutex<Instant>,
+    /// Общий на задачу троттл записи (P2-3): N файлов — одна запись в
+    /// `interval`, а не N.
+    last: Arc<Mutex<Instant>>,
     /// Сглаженная скорость и ETA по агрегированному прогрессу задачи.
     meter: Mutex<SpeedMeter>,
 }

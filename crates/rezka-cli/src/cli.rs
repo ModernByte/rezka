@@ -188,6 +188,14 @@ pub enum Command {
         #[arg(long)]
         all: bool,
     },
+    /// Загрузить заново: удалить файлы и скачать с нуля.
+    Redownload {
+        /// Идентификатор задачи.
+        id: Option<String>,
+        /// Все задачи.
+        #[arg(long)]
+        all: bool,
+    },
     /// Удалить задачу(и) из очереди.
     #[command(alias = "rm")]
     Remove {

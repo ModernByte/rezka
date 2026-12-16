@@ -70,8 +70,12 @@ pub struct HeadInfo {
 /// Поток тела HTTP-ответа для скачивания.
 pub struct HttpStream {
     response: reqwest::Response,
-    /// Слот per-host лимита, удерживается до конца чтения тела.
+    /// Слот per-host лимита исходного хоста, удерживается до конца чтения тела.
     _permit: OwnedSemaphorePermit,
+    /// Слот per-host лимита **конечного** хоста (после редиректов). CDN-балансировщик
+    /// уводит `stream.voidboost.one` на `*.stream.voidboost.one`; раньше лимит
+    /// считался по исходному хосту и «горячий» узел не ограничивался (P2-2).
+    _final_permit: Option<OwnedSemaphorePermit>,
 }
 
 impl HttpStream {
@@ -335,6 +339,16 @@ impl HttpClient {
         let status = response.status();
         let retry_after = retry_after(response.headers());
 
+        // Редирект на другой хост (CDN-узел): лимит должен считаться и по
+        // конечному хосту, иначе «горячий» узел не ограничивается (P2-2).
+        let final_url = response.url().clone();
+        let final_host = final_url.host_str().unwrap_or_default().to_string();
+        let final_permit = if final_host != host {
+            Some(self.acquire_host(&final_url).await?)
+        } else {
+            None
+        };
+
         if status == reqwest::StatusCode::RANGE_NOT_SATISFIABLE {
             crate::guard::note_result(&host, status.as_u16(), retry_after, None);
             return Err(HttpError::RangeNotSatisfiable(format!("HTTP {status}")));
@@ -364,6 +378,7 @@ impl HttpClient {
         Ok(HttpStream {
             response,
             _permit: permit,
+            _final_permit: final_permit,
         })
     }
 

@@ -45,7 +45,7 @@ pub use naming::{
     extension_for, plan_path, plan_subtitle_path, render, sanitize_segment, validate_template,
 };
 pub use search::{
-    BrowseSection, QualityOption, SearchPage, SearchQuery, SearchResult, TitleMetadata,
+    BrowseSection, HomeFeed, QualityOption, SearchPage, SearchQuery, SearchResult, TitleMetadata,
 };
 pub use status::{ArtifactStatus, ArtifactTransitionError, JobStatus, JobTransitionError};
 pub use store::{

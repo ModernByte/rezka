@@ -126,7 +126,7 @@ fn draw_logo(frame: &mut Frame<'_>, area: Rect, app: &App) {
         ),
     ]);
     frame.render_widget(
-        Paragraph::new(line).style(Style::default().bg(theme::BG)),
+        Paragraph::new(line).style(Style::default().bg(theme::bg())),
         Rect {
             x: area.x,
             y,
@@ -161,7 +161,7 @@ fn draw_search_box(frame: &mut Frame<'_>, area: Rect, app: &mut App) {
     let block = Block::bordered()
         .border_type(ratatui::widgets::BorderType::Rounded)
         .border_style(style)
-        .style(Style::default().bg(theme::BG));
+        .style(Style::default().bg(theme::bg()));
     let inner = block.inner(area);
     frame.render_widget(block, area);
 
@@ -349,6 +349,7 @@ fn icon(item: SidebarItem) -> &'static str {
     match item {
         SidebarItem::Search => "\u{f002}",
         SidebarItem::Popular => "\u{f006}",
+        SidebarItem::Watching => "\u{f04b}",
         SidebarItem::Series => "\u{f26c}",
         SidebarItem::Films => "\u{f008}",
         SidebarItem::Cartoons => "\u{f1fc}",
@@ -552,7 +553,7 @@ fn draw_search(frame: &mut Frame<'_>, area: Rect, app: &mut App) {
         list.block(theme::panel(title))
             .highlight_style(
                 Style::default()
-                    .bg(theme::ACCENT_TINT)
+                    .bg(theme::accent_tint())
                     .fg(theme::ACCENT)
                     .add_modifier(Modifier::BOLD),
             )
@@ -628,11 +629,34 @@ fn draw_filter_chips(frame: &mut Frame<'_>, area: Rect, app: &App) {
     frame.render_widget(Paragraph::new(Line::from(spans)), area);
 }
 
+/// Ширина ячейки сетки каталога (в символах).
+const GRID_CELL_W: u16 = 18;
+
+/// Строка «рельсовой» сетки подборки: заголовок категории или ряд ячеек.
+enum GridRow {
+    Header(&'static str),
+    Cells(Vec<usize>),
+}
+
+impl GridRow {
+    fn height(&self, cell_h: u16) -> u16 {
+        match self {
+            GridRow::Header(_) => 1,
+            GridRow::Cells(_) => cell_h,
+        }
+    }
+}
+
 /// Сетка каталога: адаптивное число колонок, постер + название под ним.
 fn draw_browse_grid(frame: &mut Frame<'_>, area: Rect, app: &mut App) {
     let section = app
         .browse_section
         .unwrap_or(rezka_core::BrowseSection::Popular);
+    // У подборок главной категории смешаны — подписываем каждую ячейку.
+    let show_category = matches!(
+        section,
+        rezka_core::BrowseSection::Popular | rezka_core::BrowseSection::Watching
+    );
     let title = format!(
         " {} · {}{} ",
         browse_label(section),
@@ -643,6 +667,7 @@ fn draw_browse_grid(frame: &mut Frame<'_>, area: Rect, app: &mut App) {
     let inner = block.inner(area);
     frame.render_widget(block, area);
     app.hits.grid.clear();
+    app.hits.grid_indices.clear();
     app.hits.grid_offset = 0;
     app.grid_visible.clear();
 
@@ -663,14 +688,23 @@ fn draw_browse_grid(frame: &mut Frame<'_>, area: Rect, app: &mut App) {
         return;
     }
 
-    const CELL_W: u16 = 18;
-    const CELL_H: u16 = 13;
-    let cols = (inner.width / CELL_W).max(1) as usize;
-    let rows = (inner.height / CELL_H).max(1) as usize;
+    let cell_h = grid_cell_height(inner.height);
+    let cols = (inner.width / GRID_CELL_W).max(1) as usize;
+    let rows = (inner.height / cell_h).max(1) as usize;
     app.grid_cols = cols;
     app.grid_rows = rows;
 
     let selected = app.selected.min(app.results.len().saturating_sub(1));
+    let grid_width = cols as u16 * GRID_CELL_W;
+    let x0 = inner.x + inner.width.saturating_sub(grid_width) / 2;
+
+    // Подборки главной — «блоками с подписью»: полноширинный заголовок
+    // категории и ряд постеров под ним.
+    if show_category {
+        draw_grouped_grid(frame, inner, app, cols, cell_h, x0, selected);
+        return;
+    }
+
     let selected_row = selected / cols;
     let total_rows = app.results.len().div_ceil(cols);
     let mut offset = app.grid_row_offset.min(total_rows.saturating_sub(1));
@@ -685,8 +719,6 @@ fn draw_browse_grid(frame: &mut Frame<'_>, area: Rect, app: &mut App) {
     app.grid_row_offset = offset;
 
     let start = offset * cols;
-    let grid_width = cols as u16 * CELL_W;
-    let x0 = inner.x + inner.width.saturating_sub(grid_width) / 2;
     app.hits.grid_offset = start;
 
     for row in 0..rows {
@@ -696,27 +728,153 @@ fn draw_browse_grid(frame: &mut Frame<'_>, area: Rect, app: &mut App) {
                 break;
             }
             let cell = Rect {
-                x: x0 + col as u16 * CELL_W,
-                y: inner.y + row as u16 * CELL_H,
-                width: CELL_W,
-                height: CELL_H,
+                x: x0 + col as u16 * GRID_CELL_W,
+                y: inner.y + row as u16 * cell_h,
+                width: GRID_CELL_W,
+                height: cell_h,
             };
-            app.hits.grid.push(cell);
-            app.grid_visible.push(index);
-            let item = app.results[index].clone();
-            let is_selected = index == selected;
-            let url = item["poster_url"].as_str().map(str::to_string);
-            let rating = item["rating"]
-                .as_f64()
-                .map(|rating| rating as f32)
-                .or_else(|| {
-                    item["url"]
-                        .as_str()
-                        .and_then(|url| app.grid_ratings.get_by(url).flatten())
-                });
-            let poster = url.as_ref().and_then(|url| app.grid_posters.get_mut(url));
-            draw_grid_cell(frame, cell, &item, rating, is_selected, poster);
+            draw_item_cell(frame, app, cell, index, selected);
         }
+    }
+}
+
+/// Рисует одну ячейку сетки и запоминает её область для мыши.
+fn draw_item_cell(frame: &mut Frame<'_>, app: &mut App, cell: Rect, index: usize, selected: usize) {
+    app.hits.grid.push(cell);
+    app.hits.grid_indices.push(index);
+    app.grid_visible.push(index);
+    let item = app.results[index].clone();
+    let is_selected = index == selected;
+    let url = item["poster_url"].as_str().map(str::to_string);
+    let rating = item["rating"]
+        .as_f64()
+        .map(|rating| rating as f32)
+        .or_else(|| {
+            item["url"]
+                .as_str()
+                .and_then(|url| app.grid_ratings.get_by(url).flatten())
+        });
+    let poster = url.as_ref().and_then(|url| app.grid_posters.get_mut(url));
+    draw_grid_cell(frame, cell, &item, rating, is_selected, poster);
+}
+
+/// Строит «рельсы»: заголовок категории + ряды ячеек по `cols` (FR-217).
+fn grouped_rows(results: &[Value], cols: usize) -> Vec<GridRow> {
+    let cols = cols.max(1);
+    let mut rows = Vec::new();
+    let mut index = 0;
+    while index < results.len() {
+        let category = results[index]["category"].as_str().unwrap_or("");
+        let label = category_caption(category).unwrap_or("Другое");
+        rows.push(GridRow::Header(label));
+        let mut cells = Vec::new();
+        while index < results.len() && results[index]["category"].as_str().unwrap_or("") == category
+        {
+            cells.push(index);
+            index += 1;
+            if cells.len() == cols {
+                rows.push(GridRow::Cells(std::mem::take(&mut cells)));
+            }
+        }
+        if !cells.is_empty() {
+            rows.push(GridRow::Cells(cells));
+        }
+    }
+    rows
+}
+
+/// Рисует подборку блоками: заголовок категории и ряд постеров.
+fn draw_grouped_grid(
+    frame: &mut Frame<'_>,
+    inner: Rect,
+    app: &mut App,
+    cols: usize,
+    cell_h: u16,
+    x0: u16,
+    selected: usize,
+) {
+    let rows = grouped_rows(&app.results, cols);
+    if rows.is_empty() {
+        return;
+    }
+    let selected_visual = rows
+        .iter()
+        .position(|row| matches!(row, GridRow::Cells(cells) if cells.contains(&selected)))
+        .unwrap_or(0);
+    let mut offset = app.grid_row_offset.min(rows.len().saturating_sub(1));
+    if selected_visual < offset {
+        offset = selected_visual;
+    }
+    loop {
+        let mut height = 0u16;
+        let mut last = offset;
+        for (row_index, row) in rows.iter().enumerate().skip(offset) {
+            let row_height = row.height(cell_h);
+            if height.saturating_add(row_height) > inner.height {
+                break;
+            }
+            height += row_height;
+            last = row_index;
+        }
+        if selected_visual <= last || offset >= rows.len().saturating_sub(1) {
+            break;
+        }
+        offset += 1;
+    }
+    app.grid_row_offset = offset;
+
+    let mut y = inner.y;
+    let bottom = inner.y.saturating_add(inner.height);
+    for row in rows.iter().skip(offset) {
+        let row_height = row.height(cell_h);
+        if y.saturating_add(row_height) > bottom {
+            break;
+        }
+        match row {
+            GridRow::Header(label) => {
+                frame.render_widget(
+                    Paragraph::new(Line::from(Span::styled(
+                        *label,
+                        Style::default()
+                            .fg(theme::ACCENT)
+                            .add_modifier(Modifier::BOLD),
+                    ))),
+                    Rect {
+                        x: inner.x + 1,
+                        y,
+                        width: inner.width.saturating_sub(2),
+                        height: 1,
+                    },
+                );
+            }
+            GridRow::Cells(cells) => {
+                for (col, &index) in cells.iter().enumerate() {
+                    let cell = Rect {
+                        x: x0 + col as u16 * GRID_CELL_W,
+                        y,
+                        width: GRID_CELL_W,
+                        height: cell_h,
+                    };
+                    draw_item_cell(frame, app, cell, index, selected);
+                }
+            }
+        }
+        y += row_height;
+    }
+}
+
+/// Высота ячейки сетки под доступную высоту.
+///
+/// Фиксированная ячейка в 13 строк давала лишь два ряда, когда терминал чуть
+/// ниже (рамки окон KDE): ужимаем ячейку, чтобы помещалось хотя бы три ряда.
+fn grid_cell_height(available: u16) -> u16 {
+    const CELL_H_MAX: u16 = 13;
+    const CELL_H_MIN: u16 = 9;
+    const GRID_MIN_ROWS: u16 = 3;
+    if available >= CELL_H_MAX * GRID_MIN_ROWS {
+        CELL_H_MAX
+    } else {
+        (available / GRID_MIN_ROWS).clamp(CELL_H_MIN, CELL_H_MAX)
     }
 }
 
@@ -776,6 +934,7 @@ fn draw_browse_list(frame: &mut Frame<'_>, area: Rect, app: &mut App) {
     frame.render_widget(block, area);
 
     app.hits.grid.clear();
+    app.hits.grid_indices.clear();
     app.hits.grid_offset = 0;
     app.grid_visible.clear();
     app.grid_cols = 1;
@@ -835,7 +994,7 @@ fn draw_browse_list(frame: &mut Frame<'_>, area: Rect, app: &mut App) {
         if index == selected {
             line = line.style(
                 Style::default()
-                    .bg(theme::ACCENT_TINT)
+                    .bg(theme::accent_tint())
                     .fg(theme::ACCENT)
                     .add_modifier(Modifier::BOLD),
             );
@@ -989,6 +1148,7 @@ fn draw_browse_table(frame: &mut Frame<'_>, area: Rect, app: &mut App) {
     frame.render_widget(block, area);
 
     app.hits.grid.clear();
+    app.hits.grid_indices.clear();
     app.hits.grid_offset = 0;
     app.grid_visible.clear();
     app.grid_cols = 1;
@@ -1123,7 +1283,7 @@ fn draw_grid_cell(
                     )),
                 ]))
                 .alignment(Alignment::Center)
-                .style(Style::default().bg(theme::SELECT_BG)),
+                .style(Style::default().bg(theme::select_bg())),
                 poster_area,
             );
         }
@@ -1133,7 +1293,7 @@ fn draw_grid_cell(
     let title = truncate_chars(title, cell.width.saturating_sub(2) as usize);
     let title_style = if selected {
         Style::default()
-            .bg(theme::ACCENT_TINT)
+            .bg(theme::accent_tint())
             .fg(theme::ACCENT)
             .add_modifier(Modifier::BOLD)
     } else {
@@ -1180,6 +1340,17 @@ fn draw_grid_cell(
                 height: 1,
             },
         );
+    }
+}
+
+/// Подпись категории для ячейки подборки.
+fn category_caption(category: &str) -> Option<&'static str> {
+    match category {
+        "film" => Some("Фильм"),
+        "series" => Some("Сериал"),
+        "cartoon" => Some("Мультфильм"),
+        "anime" => Some("Аниме"),
+        _ => None,
     }
 }
 
@@ -1527,9 +1698,9 @@ fn draw_combo_field(frame: &mut Frame<'_>, area: Rect, value: &str, focused: boo
         return;
     }
     let style = if focused {
-        Style::default().bg(theme::ACCENT_TINT).fg(theme::ACCENT)
+        Style::default().bg(theme::accent_tint()).fg(theme::ACCENT)
     } else {
-        Style::default().bg(theme::SELECT_BG).fg(theme::TEXT)
+        Style::default().bg(theme::select_bg()).fg(theme::TEXT)
     };
     frame.render_widget(
         Paragraph::new(Line::from(vec![
@@ -1652,7 +1823,7 @@ fn draw_combo_panel(
     };
     hits.push(row);
     let style = if focused {
-        Style::default().bg(theme::ACCENT_TINT)
+        Style::default().bg(theme::accent_tint())
     } else {
         Style::default()
     };
@@ -1714,7 +1885,7 @@ fn draw_choice_row(
     right: Option<&str>,
 ) {
     let base = if active {
-        Style::default().bg(theme::ACCENT_TINT)
+        Style::default().bg(theme::accent_tint())
     } else {
         Style::default()
     };
@@ -1968,7 +2139,7 @@ fn draw_settings_screen(frame: &mut Frame<'_>, area: Rect, app: &mut App) {
             Style::default().fg(theme::TEXT)
         };
         let row_bg = if selected && groups_focused {
-            Style::default().bg(theme::SELECT_BG)
+            Style::default().bg(theme::select_bg())
         } else {
             Style::default()
         };
@@ -2234,7 +2405,7 @@ fn draw_filters(frame: &mut Frame<'_>, area: Rect, app: &App) {
         let style = if index == current {
             Style::default()
                 .fg(theme::ACCENT)
-                .bg(theme::ACCENT_TINT)
+                .bg(theme::accent_tint())
                 .add_modifier(Modifier::BOLD)
         } else if chosen > 0 {
             Style::default().fg(theme::ACCENT)
@@ -2290,7 +2461,7 @@ fn draw_filters(frame: &mut Frame<'_>, area: Rect, app: &App) {
             let marker = if option.selected { "☑" } else { "☐" };
             let style = if active {
                 Style::default()
-                    .bg(theme::SELECT_BG)
+                    .bg(theme::select_bg())
                     .fg(theme::TEXT)
                     .add_modifier(Modifier::BOLD)
             } else if option.selected {
@@ -2410,7 +2581,7 @@ fn draw_history_row(frame: &mut Frame<'_>, area: Rect, item: &Value, selected: b
 
     let prefix = if selected { "▌" } else { " " };
     let row_bg = if selected {
-        Style::default().bg(theme::SELECT_BG)
+        Style::default().bg(theme::select_bg())
     } else {
         Style::default()
     };
@@ -2608,7 +2779,7 @@ fn draw_queue_row(frame: &mut Frame<'_>, area: Rect, job: &Value, selected: bool
 
     let prefix = if selected { "▌" } else { " " };
     let row_bg = if selected {
-        Style::default().bg(theme::SELECT_BG)
+        Style::default().bg(theme::select_bg())
     } else {
         Style::default()
     };
@@ -2770,7 +2941,7 @@ fn draw_bar(
         ),
     ]);
     let style = if selected {
-        Style::default().bg(theme::SELECT_BG)
+        Style::default().bg(theme::select_bg())
     } else {
         Style::default()
     };
@@ -2883,6 +3054,7 @@ fn draw_footer(frame: &mut Frame<'_>, area: Rect, app: &App, mode: LayoutMode) {
             ("d", "Удалить"),
             ("D", "Без файлов"),
             ("X", "Очистить"),
+            ("R", "Заново"),
             ("Space", "Пауза"),
             ("?", "Помощь"),
         ])
@@ -2939,7 +3111,7 @@ fn draw_toast(frame: &mut Frame<'_>, area: Rect, app: &App) {
     frame.render_widget(Clear, rect);
     let block = Block::bordered()
         .border_style(Style::default().fg(theme::ACCENT))
-        .style(Style::default().bg(theme::PANEL_BG));
+        .style(Style::default().bg(theme::panel_bg()));
     let inner = block.inner(rect);
     frame.render_widget(block, rect);
     frame.render_widget(
@@ -2947,7 +3119,7 @@ fn draw_toast(frame: &mut Frame<'_>, area: Rect, app: &App) {
             toast.text.clone(),
             Style::default().fg(theme::TEXT),
         )))
-        .style(Style::default().bg(theme::PANEL_BG)),
+        .style(Style::default().bg(theme::panel_bg())),
         inner,
     );
 }
@@ -3129,7 +3301,8 @@ fn draw_help(frame: &mut Frame<'_>, area: Rect) {
         Line::from("d / D    удалить (с файлами / без)"),
         Line::from("X        очистить очередь"),
         Line::from("c        отменить задачу"),
-        Line::from("r        повторить"),
+        Line::from("r        повторить (незавершённую)"),
+        Line::from("R        загрузить заново (удалить файлы)"),
         Line::from("+/-      приоритет"),
         Line::from("Esc      назад"),
         Line::from("q        выход"),
@@ -3675,6 +3848,52 @@ mod tests {
         assert!(app.grid_cols >= 3, "несколько колонок на широком экране");
         assert_eq!(app.hits.grid.len(), 6, "все шесть ячеек видимы");
         assert!(text.contains("Фильмы · 6"), "заголовок раздела");
+    }
+
+    #[test]
+    fn grid_cell_height_fits_three_rows_when_short() {
+        // Полная ячейка, когда места достаточно.
+        assert_eq!(grid_cell_height(45), 13);
+        // Чуть ниже (рамки окон): ужимаем так, чтобы три ряда поместились.
+        let height = grid_cell_height(30);
+        assert!(height <= 30 / 3, "3 ряда при 30 строках: {height}");
+        assert_eq!(3 * grid_cell_height(27), 27);
+        // Совсем мало места — не мельче минимума.
+        assert_eq!(grid_cell_height(10), 9);
+    }
+
+    #[test]
+    fn grouped_rows_build_blocks_with_captions() {
+        let results = vec![
+            json!({ "url": "f1", "category": "film" }),
+            json!({ "url": "f2", "category": "film" }),
+            json!({ "url": "f3", "category": "film" }),
+            json!({ "url": "s1", "category": "series" }),
+        ];
+        let rows = grouped_rows(&results, 2);
+        // film: заголовок + 2 ряда (2+1), series: заголовок + 1 ряд.
+        assert!(matches!(rows[0], GridRow::Header("Фильм")));
+        assert!(matches!(&rows[1], GridRow::Cells(cells) if cells == &vec![0, 1]));
+        assert!(matches!(&rows[2], GridRow::Cells(cells) if cells == &vec![2]));
+        assert!(matches!(rows[3], GridRow::Header("Сериал")));
+        assert!(matches!(&rows[4], GridRow::Cells(cells) if cells == &vec![3]));
+    }
+
+    #[test]
+    fn grouped_popular_draws_full_width_captions() {
+        let mut app = App::new(None);
+        app.screen = crate::Screen::Browse;
+        app.browse_section = Some(rezka_core::BrowseSection::Popular);
+        app.results = vec![
+            json!({ "title": "Фильмец", "category": "film", "poster_url": Value::Null, "url": "f1" }),
+            json!({ "title": "Сериальчик", "category": "series", "poster_url": Value::Null, "url": "s1" }),
+        ];
+        let text = buffer_text(&mut app, 140, 45);
+        assert!(text.contains("Фильм"), "заголовок блока фильмов");
+        assert!(text.contains("Сериал"), "заголовок блока сериалов");
+        assert!(text.contains("Фильмец") && text.contains("Сериальчик"));
+        assert_eq!(app.hits.grid.len(), 2);
+        assert_eq!(app.hits.grid_indices, vec![0, 1]);
     }
 
     #[test]

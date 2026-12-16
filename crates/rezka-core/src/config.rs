@@ -336,6 +336,11 @@ pub struct TuiConfig {
     pub rating_prefetch: bool,
     /// Тема.
     pub theme: String,
+    /// Использовать собственный фон интерфейса.
+    ///
+    /// Выключено — фон отдаётся терминалу: если в эмуляторе настроена
+    /// прозрачность, она будет видна (FR-219).
+    pub use_background: bool,
     /// Частота обновления, мс.
     pub tick_ms: u64,
 }
@@ -350,6 +355,7 @@ impl Default for TuiConfig {
             rating_cache_ttl_hours: 24,
             rating_prefetch: true,
             theme: "default".into(),
+            use_background: true,
             tick_ms: 100,
         }
     }
@@ -459,6 +465,12 @@ pub struct CatalogConfig {
     pub hide_after_misses: u32,
     /// Простой без IPC-активности перед обходом, секунды.
     pub idle_secs: u64,
+    /// Как часто проверять появление новых тайтлов, секунды (FR-217).
+    ///
+    /// Когда все разделы уже обойдены, сплошной переобход не нужен: раз в
+    /// `new_check_secs` запрашиваются первые страницы разделов, чтобы подхватить
+    /// появившееся. `0` отключает проверку (переобход только по `page_ttl_hours`).
+    pub new_check_secs: u64,
     /// Разделы (пусто — все).
     pub sections: Vec<String>,
 }
@@ -474,6 +486,7 @@ impl Default for CatalogConfig {
             page_ttl_hours: 168,
             hide_after_misses: 3,
             idle_secs: 120,
+            new_check_secs: 3600,
             sections: Vec::new(),
         }
     }

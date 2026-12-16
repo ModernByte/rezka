@@ -3,7 +3,7 @@
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use rezka_core::{BrowseSection, Priority};
+use rezka_core::{BrowseSection, Category, HomeFeed, Priority};
 
 /// Версия протокола. Поднимается при несовместимых изменениях.
 ///
@@ -24,7 +24,10 @@ use rezka_core::{BrowseSection, Priority};
 /// v16: команды `config_get`/`config_set`/`config_reset` — конфиг через демон.
 /// v17: команды `catalog_facets`/`catalog_query` — фасеты и локальный запрос
 /// по плоским фильтрам (FR-210).
-pub const PROTOCOL_VERSION: u32 = 17;
+/// v18: команда `redownload` — «Загрузить заново»; `resume` принимает и
+/// `interrupted`; команда `browse_home` — подборки главной (`?filter=…`) во
+/// всех категориях (FR-217/218).
+pub const PROTOCOL_VERSION: u32 = 18;
 
 /// Входящий запрос от клиента.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -229,6 +232,19 @@ pub struct ResolveParams {
 pub struct BrowseParams {
     /// Раздел каталога.
     pub section: BrowseSection,
+    /// Номер страницы (с нуля).
+    #[serde(default)]
+    pub page: u32,
+}
+
+/// Параметры команды `browse_home` (подборки главной, FR-217).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BrowseHomeParams {
+    /// Подборка (`last`/`popular`/`soon`/`watching`).
+    pub feed: HomeFeed,
+    /// Категория (`None` — все).
+    #[serde(default)]
+    pub category: Option<Category>,
     /// Номер страницы (с нуля).
     #[serde(default)]
     pub page: u32,

@@ -71,3 +71,4 @@
 | [0042](0042-separate-title-and-file-limits.md) | Отдельный лимит задач и файлов | accepted |
 | [0043](0043-resume-without-if-range.md) | Resume без `If-Range`, валидация по полному размеру | accepted |
 | [0044](0044-completed-means-downloaded.md) | `completed` только когда серии действительно скачаны | accepted |
+| [0045](0045-home-feeds-and-redownload.md) | Подборки главной, «Сейчас смотрят», «Загрузить заново» | accepted |
