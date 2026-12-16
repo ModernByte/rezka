@@ -86,8 +86,14 @@ pub enum LogFormat {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct DownloadConfig {
-    /// Максимум одновременных загрузок.
+    /// Максимум одновременных загрузок (файлов) глобально.
     pub max_concurrent_downloads: u32,
+    /// Сколько задач (тайтлов) качать одновременно.
+    ///
+    /// По умолчанию 1: очередь идёт по одной задаче, а параллелизм внутри
+    /// задачи задаёт `max_concurrent_episodes_per_series`. Так `created_at`
+    /// определяет порядок, а не гонка за семафором.
+    pub max_concurrent_titles: u32,
     /// Максимум одновременных серий одного сериала.
     pub max_concurrent_episodes_per_series: u32,
     /// Максимум попыток на файл.
@@ -96,6 +102,11 @@ pub struct DownloadConfig {
     pub retry_delay_secs: u64,
     /// Таймаут до старта загрузки, секунды.
     pub start_timeout_secs: u64,
+    /// Таймаут простоя при чтении тела файла, секунды.
+    ///
+    /// Не путать с общим таймаутом: файл в гигабайт качается минутами, и
+    /// общий дедлайн рвал бы его на куски.
+    pub read_timeout_secs: u64,
     /// Порядок загрузки.
     pub priority: DownloadOrder,
     /// Предпочитаемое качество (FR-048).
@@ -126,10 +137,12 @@ impl Default for DownloadConfig {
     fn default() -> Self {
         Self {
             max_concurrent_downloads: 4,
+            max_concurrent_titles: 1,
             max_concurrent_episodes_per_series: 4,
             max_attempts: 5,
             retry_delay_secs: 5,
-            start_timeout_secs: 10,
+            start_timeout_secs: 30,
+            read_timeout_secs: 30,
             priority: DownloadOrder::Video,
             preferred_quality: "1080p".into(),
             backend: DownloadBackend::Rust,
@@ -323,6 +336,11 @@ pub struct TuiConfig {
     pub rating_prefetch: bool,
     /// Тема.
     pub theme: String,
+    /// Использовать собственный фон интерфейса.
+    ///
+    /// Выключено — фон отдаётся терминалу: если в эмуляторе настроена
+    /// прозрачность, она будет видна (FR-219).
+    pub use_background: bool,
     /// Частота обновления, мс.
     pub tick_ms: u64,
 }
@@ -337,6 +355,7 @@ impl Default for TuiConfig {
             rating_cache_ttl_hours: 24,
             rating_prefetch: true,
             theme: "default".into(),
+            use_background: true,
             tick_ms: 100,
         }
     }
@@ -446,6 +465,12 @@ pub struct CatalogConfig {
     pub hide_after_misses: u32,
     /// Простой без IPC-активности перед обходом, секунды.
     pub idle_secs: u64,
+    /// Как часто проверять появление новых тайтлов, секунды (FR-217).
+    ///
+    /// Когда все разделы уже обойдены, сплошной переобход не нужен: раз в
+    /// `new_check_secs` запрашиваются первые страницы разделов, чтобы подхватить
+    /// появившееся. `0` отключает проверку (переобход только по `page_ttl_hours`).
+    pub new_check_secs: u64,
     /// Разделы (пусто — все).
     pub sections: Vec<String>,
 }
@@ -461,6 +486,7 @@ impl Default for CatalogConfig {
             page_ttl_hours: 168,
             hide_after_misses: 3,
             idle_secs: 120,
+            new_check_secs: 3600,
             sections: Vec::new(),
         }
     }
@@ -589,11 +615,17 @@ impl Config {
         if self.download.max_concurrent_downloads == 0 {
             errors.push("download.max_concurrent_downloads должен быть ≥ 1".into());
         }
+        if self.download.max_concurrent_titles == 0 {
+            errors.push("download.max_concurrent_titles должен быть ≥ 1".into());
+        }
         if self.download.max_concurrent_episodes_per_series == 0 {
             errors.push("download.max_concurrent_episodes_per_series должен быть ≥ 1".into());
         }
         if self.download.max_attempts == 0 {
             errors.push("download.max_attempts должен быть ≥ 1".into());
+        }
+        if self.download.read_timeout_secs == 0 {
+            errors.push("download.read_timeout_secs должен быть ≥ 1".into());
         }
         if self.resolver.max_concurrent_resolves == 0 {
             errors.push("resolver.max_concurrent_resolves должен быть ≥ 1".into());

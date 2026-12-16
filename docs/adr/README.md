@@ -68,3 +68,7 @@
 | [0039](0039-crawl-frontier-fairness.md) | Справедливый фронтьер обхода каталога | accepted |
 | [0040](0040-grid-poster-retry-and-cache.md) | Повтор неудачных постеров и ограниченный кэш сетки | accepted |
 | [0041](0041-filter-autopage-on-empty-slice.md) | Авто-догрузка сайта при пустом срезе каталога | accepted |
+| [0042](0042-separate-title-and-file-limits.md) | Отдельный лимит задач и файлов | accepted |
+| [0043](0043-resume-without-if-range.md) | Resume без `If-Range`, валидация по полному размеру | accepted |
+| [0044](0044-completed-means-downloaded.md) | `completed` только когда серии действительно скачаны | accepted |
+| [0045](0045-home-feeds-and-redownload.md) | Подборки главной, «Сейчас смотрят», «Загрузить заново» | accepted |

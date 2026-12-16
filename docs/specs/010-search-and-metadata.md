@@ -23,10 +23,14 @@
 trait SearchProvider: Send + Sync {
     async fn search(&self, query: &SearchQuery) -> Result<SearchPage>;
     async fn browse(&self, section: BrowseSection, page: u32) -> Result<SearchPage>;
+    // Подборка главной: ?filter=…&genre=… (FR-217)
+    async fn browse_home(&self, feed: HomeFeed, category: Option<Category>, page: u32)
+        -> Result<SearchPage>;
     async fn title_metadata(&self, url: &str) -> Result<TitleMetadata>;
 }
 
-enum BrowseSection { Popular, Films, Series, Cartoons, Anime }
+enum BrowseSection { Popular, Watching, Films, Series, Cartoons, Anime }
+enum HomeFeed { Latest, Popular, Soon, Watching }
 
 struct SearchQuery {
     text: String,
@@ -67,9 +71,14 @@ struct SearchPage {
 7. Пагинация: `page`/`has_more` (FR-125).
 8. **Разделы каталога** (`browse`): без текстового запроса открывают
    `popular/`, `films/`, `series/`, `cartoons/`, `animation/`; страница
-   `page` (с нуля) — путь `…/page/N/`. Для «Популярного» пробуются
-   `popular/` и `top/` (зеркала различаются). Разметка та же, что у поиска
+   `page` (с нуля) — путь `…/page/N/`. Разметка та же, что у поиска
    (`b-content__inline_item`), поэтому используется общий парсер.
+9. **Подборки главной** (`browse_home`, FR-217): `?filter=last|popular|soon|
+   watching`, страница — `/page/N/?filter=…`, категория — `&genre=1|2|3|82`
+   (фильмы/сериалы/мультфильмы/аниме; без категории — все). «Сейчас смотрят»
+   (`watching`) доступно во всех категориях. «Популярное» (`BrowseSection::
+   Popular`) берётся из подборки `?filter=popular`: путь `popular/` на сайте
+   отдаёт дубли и обрывается после первой страницы.
 
 ## Фильтры (FR-162/163)
 

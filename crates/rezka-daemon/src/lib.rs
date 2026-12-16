@@ -253,6 +253,7 @@ pub async fn run(options: DaemonOptions) -> Result<(), DaemonError> {
             "add".to_string(),
             "search".to_string(),
             "browse".to_string(),
+            "browse_home".to_string(),
             "catalog_facets".to_string(),
             "catalog_query".to_string(),
             "rating".to_string(),
@@ -268,6 +269,7 @@ pub async fn run(options: DaemonOptions) -> Result<(), DaemonError> {
             "resume".to_string(),
             "cancel".to_string(),
             "retry".to_string(),
+            "redownload".to_string(),
             "remove".to_string(),
             "subscribe".to_string(),
             "set_priority".to_string(),
@@ -369,6 +371,7 @@ fn pure_rust_options(config: &Config) -> PureRustOptions {
             // Не уже глобального лимита загрузок: per-host ограничение не
             // должно молча урезать `max_concurrent_downloads`.
             per_host_limit: config.download.max_concurrent_downloads.max(1) as usize,
+            read_timeout: Duration::from_secs(config.download.read_timeout_secs.max(1)),
             ..HttpOptions::default()
         },
     }

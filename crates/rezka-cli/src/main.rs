@@ -55,6 +55,7 @@ async fn main() -> ExitCode {
                 rating_prefetch: config.tui.rating_prefetch,
                 preferred_quality: config.download.preferred_quality.clone(),
                 preferred_voices: config.resolver.preferred_voices.clone(),
+                use_background: config.tui.use_background,
             };
             match rezka_tui::run(options).await {
                 Ok(()) => ExitCode::from(exit_code::OK),
@@ -133,6 +134,7 @@ async fn main() -> ExitCode {
         Command::Resume { id, all } => client_control(&socket, "resume", id, all).await,
         Command::Cancel { id, all } => client_control(&socket, "cancel", id, all).await,
         Command::Retry { id, all } => client_control(&socket, "retry", id, all).await,
+        Command::Redownload { id, all } => client_control(&socket, "redownload", id, all).await,
         Command::Remove { id, all, files } => client_remove(&socket, id, all, files).await,
         Command::Clear { files } => client_remove(&socket, None, true, files).await,
         Command::Cache { cmd } => match cmd {

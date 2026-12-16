@@ -21,7 +21,7 @@ use std::time::Duration;
 use async_trait::async_trait;
 use url::Url;
 
-use rezka_core::{BrowseSection, SearchPage, SearchQuery, TtlCache};
+use rezka_core::{BrowseSection, Category, HomeFeed, SearchPage, SearchQuery, TtlCache};
 
 pub use error::SearchError;
 pub use parser::{apply_filters, parse_search_page};
@@ -45,6 +45,22 @@ pub trait SearchProvider: Send + Sync {
             "провайдер не поддерживает разделы каталога".into(),
         ))
     }
+
+    /// Загружает подборку главной страницы (`?filter=…&genre=…`, FR-217).
+    ///
+    /// `category = None` — все категории. Провайдеры без подборок возвращают
+    /// ошибку.
+    async fn browse_home(
+        &self,
+        feed: HomeFeed,
+        category: Option<Category>,
+        page: u32,
+    ) -> Result<SearchPage, SearchError> {
+        let _ = (feed, category, page);
+        Err(SearchError::Backend(
+            "провайдер не поддерживает подборки".into(),
+        ))
+    }
 }
 
 /// Провайдер с фиксированными страницами (для тестов и офлайн-режима).
@@ -52,6 +68,7 @@ pub trait SearchProvider: Send + Sync {
 pub struct StaticSearchProvider {
     pages: HashMap<String, SearchPage>,
     browse_pages: HashMap<String, SearchPage>,
+    home_pages: HashMap<String, SearchPage>,
 }
 
 impl StaticSearchProvider {
@@ -72,6 +89,24 @@ impl StaticSearchProvider {
             .insert(format!("{}|{page}", section.as_str()), results);
         self
     }
+
+    /// Добавляет страницу подборки главной (FR-217).
+    pub fn with_home(
+        mut self,
+        feed: HomeFeed,
+        category: Option<Category>,
+        page: u32,
+        results: SearchPage,
+    ) -> Self {
+        self.home_pages
+            .insert(home_key(feed, category, page), results);
+        self
+    }
+}
+
+/// Ключ страницы подборки для [`StaticSearchProvider`]/кэша.
+fn home_key(feed: HomeFeed, category: Option<Category>, page: u32) -> String {
+    format!("{}|{:?}|{page}", feed.as_str(), category)
 }
 
 #[async_trait]
@@ -84,6 +119,19 @@ impl SearchProvider for StaticSearchProvider {
         Ok(self
             .browse_pages
             .get(&format!("{}|{page}", section.as_str()))
+            .cloned()
+            .unwrap_or_default())
+    }
+
+    async fn browse_home(
+        &self,
+        feed: HomeFeed,
+        category: Option<Category>,
+        page: u32,
+    ) -> Result<SearchPage, SearchError> {
+        Ok(self
+            .home_pages
+            .get(&home_key(feed, category, page))
             .cloned()
             .unwrap_or_default())
     }
@@ -121,6 +169,7 @@ impl HttpSearchProvider {
     pub fn browse_path(section: BrowseSection) -> &'static str {
         match section {
             BrowseSection::Popular => "popular/",
+            BrowseSection::Watching => "popular/",
             BrowseSection::Films => "films/",
             BrowseSection::Series => "series/",
             BrowseSection::Cartoons => "cartoons/",
@@ -139,6 +188,27 @@ impl HttpSearchProvider {
         self.base_url
             .join(&path)
             .map_err(|err| SearchError::Backend(format!("некорректный URL раздела: {err}")))
+    }
+
+    /// URL подборки главной: `/`/`?filter=…` для первой страницы и
+    /// `/page/N/?filter=…` для следующих; категория — `&genre=…` (FR-217).
+    pub fn home_url(
+        &self,
+        feed: HomeFeed,
+        category: Option<Category>,
+        page: u32,
+    ) -> Result<Url, SearchError> {
+        let mut path = String::new();
+        if page > 0 {
+            path.push_str(&format!("page/{}/", page + 1));
+        }
+        path.push_str(&format!("?filter={}", feed.query_value()));
+        if let Some(genre) = HomeFeed::genre(category) {
+            path.push_str(&format!("&genre={genre}"));
+        }
+        self.base_url
+            .join(&path)
+            .map_err(|err| SearchError::Backend(format!("некорректный URL подборки: {err}")))
     }
 
     /// Загружает и разбирает страницу раздела по известному пути.
@@ -190,16 +260,28 @@ impl SearchProvider for HttpSearchProvider {
     }
 
     async fn browse(&self, section: BrowseSection, page: u32) -> Result<SearchPage, SearchError> {
-        if section == BrowseSection::Popular {
-            // На разных зеркалах «Популярное» живёт по разным путям.
-            let first = self.fetch_browse_path("popular/", page).await;
-            match first {
-                Ok(page) if !page.results.is_empty() => return Ok(page),
-                _ => return self.fetch_browse_path("top/", page).await,
+        match section {
+            // «Популярное» и «Сейчас смотрят» — подборки главной: у них есть
+            // рабочая пагинация и фильтр по категории (FR-217). Путь `popular/`
+            // на сайте отдаёт дубли и обрывается после первой страницы.
+            BrowseSection::Popular => self.browse_home(HomeFeed::Popular, None, page).await,
+            BrowseSection::Watching => self.browse_home(HomeFeed::Watching, None, page).await,
+            _ => {
+                self.fetch_browse_path(Self::browse_path(section), page)
+                    .await
             }
         }
-        self.fetch_browse_path(Self::browse_path(section), page)
-            .await
+    }
+
+    async fn browse_home(
+        &self,
+        feed: HomeFeed,
+        category: Option<Category>,
+        page: u32,
+    ) -> Result<SearchPage, SearchError> {
+        let url = self.home_url(feed, category, page)?;
+        let html = self.client.get_text(&url).await?;
+        parse_search_page(&html, &self.base_url)
     }
 }
 
@@ -245,6 +327,21 @@ impl<P: SearchProvider> SearchProvider for CachedSearchProvider<P> {
         self.cache().insert(key, result.clone());
         Ok(result)
     }
+
+    async fn browse_home(
+        &self,
+        feed: HomeFeed,
+        category: Option<Category>,
+        page: u32,
+    ) -> Result<SearchPage, SearchError> {
+        let key = format!("home|{}", home_key(feed, category, page));
+        if let Some(cached) = self.cache().get(&key) {
+            return Ok(cached);
+        }
+        let result = self.inner.browse_home(feed, category, page).await?;
+        self.cache().insert(key, result.clone());
+        Ok(result)
+    }
 }
 
 /// Переключается на резервного провайдера, если основной вернул ошибку
@@ -280,12 +377,24 @@ where
             Err(_) => self.secondary.browse(section, page).await,
         }
     }
+
+    async fn browse_home(
+        &self,
+        feed: HomeFeed,
+        category: Option<Category>,
+        page: u32,
+    ) -> Result<SearchPage, SearchError> {
+        match self.primary.browse_home(feed, category, page).await {
+            Ok(page) => Ok(page),
+            Err(_) => self.secondary.browse_home(feed, category, page).await,
+        }
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rezka_core::{Category, SearchPage, SearchQuery, SearchResult};
+    use rezka_core::{Category, HomeFeed, SearchPage, SearchQuery, SearchResult};
     use std::sync::Arc;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -413,6 +522,40 @@ mod tests {
                 .unwrap()
                 .as_str(),
             "https://rezka.ag/popular/"
+        );
+    }
+
+    #[test]
+    fn home_url_combines_feed_and_category() {
+        let provider = HttpSearchProvider::new(DEFAULT_BASE_URL).unwrap();
+        assert_eq!(
+            provider
+                .home_url(HomeFeed::Watching, None, 0)
+                .unwrap()
+                .as_str(),
+            "https://rezka.ag/?filter=watching"
+        );
+        assert_eq!(
+            provider
+                .home_url(HomeFeed::Popular, Some(Category::Series), 0)
+                .unwrap()
+                .as_str(),
+            "https://rezka.ag/?filter=popular&genre=2"
+        );
+        // Следующие страницы сайта — через `/page/N/`.
+        assert_eq!(
+            provider
+                .home_url(HomeFeed::Popular, Some(Category::Series), 2)
+                .unwrap()
+                .as_str(),
+            "https://rezka.ag/page/3/?filter=popular&genre=2"
+        );
+        assert_eq!(
+            provider
+                .home_url(HomeFeed::Latest, Some(Category::Anime), 0)
+                .unwrap()
+                .as_str(),
+            "https://rezka.ag/?filter=last&genre=82"
         );
     }
 

@@ -34,7 +34,10 @@ use crate::events::EventBus;
 pub struct RunnerConfig {
     /// Именование и корень загрузок.
     pub naming: NamingConfig,
-    /// Максимум одновременно обрабатываемых задач.
+    /// Максимум одновременно обрабатываемых задач (тайтлов).
+    ///
+    /// Это отдельный лимит от [`Self::max_concurrent_artifacts`]: глобальное
+    /// число файлов ограничивает `download.max_concurrent_downloads`.
     pub max_concurrent_jobs: usize,
     /// Максимум одновременных файлов одной задачи (серий).
     pub max_concurrent_artifacts: usize,
@@ -54,7 +57,7 @@ impl RunnerConfig {
         download_root(&config.naming)?;
         Ok(Self {
             naming: config.naming.clone(),
-            max_concurrent_jobs: config.download.max_concurrent_downloads.max(1) as usize,
+            max_concurrent_jobs: config.download.max_concurrent_titles.max(1) as usize,
             max_concurrent_artifacts: config.download.max_concurrent_episodes_per_series.max(1)
                 as usize,
             progress_interval: Duration::from_secs(1),
@@ -159,6 +162,9 @@ pub struct JobExecutor {
     downloader: Arc<dyn Downloader>,
     config: RunnerConfig,
     events: EventBus,
+    /// Общий на задачу троттл записи прогресса: не больше одной записи в
+    /// `progress_interval`, даже если файлов несколько (FR-215, P2-3).
+    progress_throttles: Mutex<HashMap<JobId, Arc<Mutex<Instant>>>>,
 }
 
 impl JobExecutor {
@@ -176,6 +182,7 @@ impl JobExecutor {
             downloader,
             config,
             events,
+            progress_throttles: Mutex::new(HashMap::new()),
         }
     }
 
@@ -256,7 +263,41 @@ impl JobExecutor {
         }
         self.transition(job, JobStatus::Downloading)?;
         self.download_all(job).await?;
-        Ok(())
+        self.ensure_episodes_downloaded(job)
+    }
+
+    /// Проверяет, что все **видео**-артефакты скачаны.
+    ///
+    /// Иначе задача не имеет права называться `completed`: именно так
+    /// «Большая медведица» получила «Завершено», не скачав ни одной серии —
+    /// четыре `episode_skipped` и статус `completed`. Пропущенные субтитры
+    /// (`on_subtitle_fail = skip_subs`) завершение не блокируют.
+    fn ensure_episodes_downloaded(&self, job: &Arc<Mutex<DownloadJob>>) -> Result<(), JobError> {
+        let job = lock_job(job)?;
+        let missing: Vec<String> = job
+            .artifacts
+            .iter()
+            .filter(|artifact| {
+                artifact.kind == ArtifactKind::Video && artifact.status != ArtifactStatus::Completed
+            })
+            .map(|artifact| match (artifact.season, artifact.episode) {
+                (Some(season), Some(episode)) => format!("S{season:02}E{episode:02}"),
+                _ => artifact.filename.clone(),
+            })
+            .collect();
+        if missing.is_empty() {
+            return Ok(());
+        }
+        Err(job_error(
+            "episodes_incomplete",
+            format!(
+                "не скачано серий: {} ({})",
+                missing.len(),
+                missing.join(", ")
+            ),
+            ErrorCategory::Permanent,
+            false,
+        ))
     }
 
     /// Статус задачи в хранилище (источник истины для `pause`/`cancel`).
@@ -304,6 +345,8 @@ impl JobExecutor {
                         job = %lock_job(job)?.id,
                         attempt = pause,
                         delay_secs = delay.as_secs_f32(),
+                        code = %error.code,
+                        error = %error.message,
                         "временный сбой загрузки, повтор"
                     );
                     if self.sleep_unless_controlled(job, delay).await? {
@@ -701,6 +744,16 @@ impl JobExecutor {
     }
 
     async fn download_all(&self, job: &Arc<Mutex<DownloadJob>>) -> Result<(), JobError> {
+        let id = lock_job(job)?.id.clone();
+        let result = self.download_all_inner(job).await;
+        // Троттл прогресса больше не нужен: следующая задача заведёт свой.
+        if let Ok(mut map) = self.progress_throttles.lock() {
+            map.remove(&id);
+        }
+        result
+    }
+
+    async fn download_all_inner(&self, job: &Arc<Mutex<DownloadJob>>) -> Result<(), JobError> {
         let (kinds, kind, policy) = {
             let job = lock_job(job)?;
             (
@@ -821,30 +874,47 @@ impl JobExecutor {
                     }
                 }
             }
-            Err(error) => match policy.on_episode_fail {
-                EpisodeFailAction::SkipEpisode if kind == TitleKind::Series => {
-                    self.skip_artifact(job, index, Some(error))?;
-                    Ok(())
-                }
-                EpisodeFailAction::Retry => {
-                    if let Err(refresh_error) = self.refresh_artifact(job, index).await {
-                        self.fail_artifact(job, index, refresh_error.clone())?;
-                        return Err(refresh_error);
-                    }
-                    match self.download_with_backoff(job, index).await {
+            // Временный сбой видео — это чаще всего истёкшая подписанная
+            // ссылка или сменившийся узел CDN, а не отсутствие серии. Берём
+            // свежий resolve и пробуем ещё раз; `skip_episode` для такого
+            // случая молча терял серию.
+            Err(error)
+                if artifact_kind == ArtifactKind::Video
+                    && error.category == ErrorCategory::Transient =>
+            {
+                match self.refresh_artifact(job, index).await {
+                    Ok(()) => match self.download_with_backoff(job, index).await {
                         Ok(Some(outcome)) => self.complete_artifact(job, index, outcome),
                         Ok(None) => Ok(()),
-                        Err(second) => {
-                            self.fail_artifact(job, index, second.clone())?;
-                            Err(second)
-                        }
+                        Err(second) => self.apply_episode_policy(job, index, kind, policy, second),
+                    },
+                    Err(refresh_error) => {
+                        self.apply_episode_policy(job, index, kind, policy, refresh_error)
                     }
                 }
-                _ => {
-                    self.fail_artifact(job, index, error.clone())?;
-                    Err(error)
-                }
-            },
+            }
+            Err(error) => self.apply_episode_policy(job, index, kind, policy, error),
+        }
+    }
+
+    /// Применяет политику [`EpisodeFailAction`] к упавшей серии.
+    fn apply_episode_policy(
+        &self,
+        job: &Arc<Mutex<DownloadJob>>,
+        index: usize,
+        kind: TitleKind,
+        policy: FailurePolicy,
+        error: JobError,
+    ) -> Result<(), JobError> {
+        match policy.on_episode_fail {
+            EpisodeFailAction::SkipEpisode if kind == TitleKind::Series => {
+                self.skip_artifact(job, index, Some(error))?;
+                Ok(())
+            }
+            _ => {
+                self.fail_artifact(job, index, error.clone())?;
+                Err(error)
+            }
         }
     }
 
@@ -883,12 +953,24 @@ impl JobExecutor {
             ));
         }
 
+        let throttle = {
+            let id = lock_job(job)?.id.clone();
+            let mut map = match self.progress_throttles.lock() {
+                Ok(map) => map,
+                Err(_) => return Err(internal_error("троттл прогресса отравлен")),
+            };
+            map.entry(id)
+                .or_insert_with(|| {
+                    Arc::new(Mutex::new(Instant::now() - self.config.progress_interval))
+                })
+                .clone()
+        };
         let sink = JobProgressSink {
             job: job.clone(),
             store: self.store.clone(),
             index,
             interval: self.config.progress_interval,
-            last: Mutex::new(Instant::now() - self.config.progress_interval),
+            last: throttle,
             meter: Mutex::new(SpeedMeter::default()),
         };
         let outcome = self.downloader.download(&request, &sink).await;
@@ -996,9 +1078,9 @@ impl JobExecutor {
                     .transition(ArtifactStatus::Skipped)
                     .map_err(map_artifact_transition)?;
             }
-            // Пропущенная серия не должна оставлять после себя `.part`:
-            // иначе после завершения задачи на диске остаются «битые» файлы.
-            remove_partial_files(&artifact.target_path);
+            // `.part` оставляем: пропуск — это «серия не удалась сейчас», а не
+            // приговор. Иначе `retry` начинает с нуля и теряет гигабайты
+            // прогресса (ровно это случилось с «Большой медведицей»).
             let mut events = Vec::new();
             let reason = error
                 .as_ref()
@@ -1161,7 +1243,7 @@ impl JobExecutor {
                 .map_err(|err| internal_error(err.to_string()))?;
             if matches!(
                 next,
-                JobStatus::Completed | JobStatus::Failed | JobStatus::Paused
+                JobStatus::Completed | JobStatus::Failed | JobStatus::Paused | JobStatus::Ready
             ) {
                 job.progress.speed_bps = None;
                 job.progress.eta_seconds = None;
@@ -1371,7 +1453,9 @@ struct JobProgressSink {
     store: Arc<Mutex<Store>>,
     index: usize,
     interval: Duration,
-    last: Mutex<Instant>,
+    /// Общий на задачу троттл записи (P2-3): N файлов — одна запись в
+    /// `interval`, а не N.
+    last: Arc<Mutex<Instant>>,
     /// Сглаженная скорость и ETA по агрегированному прогрессу задачи.
     meter: Mutex<SpeedMeter>,
 }
@@ -2814,10 +2898,14 @@ mod tests {
         });
         let executor = executor(store.clone(), resolver, downloader, &dir);
 
-        executor.execute(job.clone()).await.unwrap();
+        // Пропуск серии — не «успех»: задача обязана завершиться ошибкой,
+        // иначе «Завершено» врёт, а `retry` недоступен.
+        let error = executor.execute(job.clone()).await.unwrap_err();
+        assert_eq!(error.code, "episodes_incomplete");
+        assert!(error.message.contains("S01E02"), "{}", error.message);
 
         let stored = stored(&store, &job);
-        assert_eq!(stored.status, JobStatus::Completed);
+        assert_eq!(stored.status, JobStatus::Failed);
         assert_eq!(stored.artifacts[0].status, ArtifactStatus::Completed);
         assert_eq!(stored.artifacts[1].status, ArtifactStatus::Skipped);
         assert_eq!(stored.progress.skipped_files, 1);

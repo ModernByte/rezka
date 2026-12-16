@@ -47,6 +47,8 @@ impl SearchQuery {
 pub enum BrowseSection {
     /// Популярное.
     Popular,
+    /// Сейчас смотрят (подборка главной, все категории).
+    Watching,
     /// Фильмы.
     Films,
     /// Сериалы.
@@ -62,6 +64,7 @@ impl BrowseSection {
     pub fn as_str(self) -> &'static str {
         match self {
             BrowseSection::Popular => "popular",
+            BrowseSection::Watching => "watching",
             BrowseSection::Films => "films",
             BrowseSection::Series => "series",
             BrowseSection::Cartoons => "cartoons",
@@ -69,14 +72,76 @@ impl BrowseSection {
         }
     }
 
-    /// Соответствующая категория (у «Популярного» её нет).
+    /// Соответствующая категория (у «Популярного» и «Смотрят» её нет).
     pub fn category(self) -> Option<Category> {
         match self {
-            BrowseSection::Popular => None,
+            BrowseSection::Popular | BrowseSection::Watching => None,
             BrowseSection::Films => Some(Category::Film),
             BrowseSection::Series => Some(Category::Series),
             BrowseSection::Cartoons => Some(Category::Cartoon),
             BrowseSection::Anime => Some(Category::Anime),
+        }
+    }
+}
+
+/// Подборка главной страницы сайта (`?filter=…`, FR-217).
+///
+/// На сайте это вкладки «Последние поступления / Популярные / В ожидании /
+/// Сейчас смотрят»; каждая комбинируется с категорией через `&genre=…`
+/// (фильмы/сериалы/мультфильмы/аниме). Так «Сейчас смотрят» доступно во всех
+/// категориях.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HomeFeed {
+    /// Последние поступления.
+    Latest,
+    /// Популярные.
+    Popular,
+    /// В ожидании (анонсы).
+    Soon,
+    /// Сейчас смотрят.
+    Watching,
+}
+
+impl HomeFeed {
+    /// Стабильное строковое представление (IPC/кэш).
+    pub fn as_str(self) -> &'static str {
+        match self {
+            HomeFeed::Latest => "latest",
+            HomeFeed::Popular => "popular",
+            HomeFeed::Soon => "soon",
+            HomeFeed::Watching => "watching",
+        }
+    }
+
+    /// Значение параметра `?filter=` на сайте.
+    pub fn query_value(self) -> &'static str {
+        match self {
+            HomeFeed::Latest => "last",
+            HomeFeed::Popular => "popular",
+            HomeFeed::Soon => "soon",
+            HomeFeed::Watching => "watching",
+        }
+    }
+
+    /// Человекочитаемое название.
+    pub fn label(self) -> &'static str {
+        match self {
+            HomeFeed::Latest => "Последние поступления",
+            HomeFeed::Popular => "Популярные",
+            HomeFeed::Soon => "В ожидании",
+            HomeFeed::Watching => "Сейчас смотрят",
+        }
+    }
+
+    /// `genre`-код раздела сайта (1 — фильмы, 2 — сериалы, 3 — мультфильмы,
+    /// 82 — аниме). `None` — все категории.
+    pub fn genre(category: Option<Category>) -> Option<u16> {
+        match category? {
+            Category::Film => Some(1),
+            Category::Series => Some(2),
+            Category::Cartoon => Some(3),
+            Category::Anime => Some(82),
         }
     }
 }

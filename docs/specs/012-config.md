@@ -30,11 +30,13 @@
 
 ```toml
 [download]
-max_concurrent_downloads = 4
+max_concurrent_downloads = 4   # глобальный лимит файлов
+max_concurrent_titles = 1     # сколько задач (тайтлов) качать одновременно
 max_concurrent_episodes_per_series = 4
 max_attempts = 5
 retry_delay_secs = 5
-start_timeout_secs = 10
+start_timeout_secs = 30       # ожидание заголовков ответа
+read_timeout_secs = 30        # простой чтения тела файла
 priority = "video"          # video | subtitles
 preferred_quality = "1080p"  # потолок авто-выбора (FR-048); пусто — без ограничения
 backend = "rust"            # rust | aria2
@@ -88,6 +90,7 @@ probe_quality = true         # проверять реальное качест�
 rating_concurrency = 6       # URL в одной волне rating_batch (FR-169/173)
 rating_cache_ttl_hours = 24  # TTL кэша рейтингов в TUI (FR-170)
 rating_prefetch = true       # прогрев рейтингов следующей страницы (FR-174)
+use_background = true        # свой фон; false — прозрачность терминала (FR-219)
 theme = "default"
 tick_ms = 100
 
@@ -115,6 +118,7 @@ rating_budget_per_hour = 120 # бюджет прогрева рейтингов 
 page_ttl_hours = 168         # переобходить страницу раздела раз в неделю (FR-207)
 hide_after_misses = 3        # скрыть тайтл после N проходов без него (FR-207)
 idle_secs = 120              # обход только после простоя (нет IPC/загрузок)
+new_check_secs = 3600        # раз в час проверять первые страницы на новое (FR-217)
 sections = []                # пусто — все разделы
 ```
 
@@ -140,6 +144,8 @@ sections = []                # пусто — все разделы
   страницы (FR-174). По умолчанию `true`; `false` выключает фоновый прогрев на
   лимитированном трафике;
 - `theme` — имя темы (пока единственная `default`);
+- `use_background` — рисовать собственный фон (`true`, FR-219). `false` отдаёт
+  фон терминалу: видна настроенная в эмуляторе прозрачность;
 - `tick_ms` — период тика UI, ≥ 1.
 
 ## Кэш
@@ -183,7 +189,9 @@ sections = []                # пусто — все разделы
   (прогрев рейтингов), `rating_budget_per_hour` (бюджет прогрева),
   `page_ttl_hours` (через сколько часов переобходить страницу), `hide_after_misses`
   (после скольких проходов без тайтла скрывать его из поиска), `idle_secs`
-  (простой перед обходом), `sections` (пусто — все).
+  (простой перед обходом), `new_check_secs` (когда всё обойдено — раз в столько
+  секунд проверять первые страницы на новое; `0` — только переобход по TTL),
+  `sections` (пусто — все).
 
 ## CLI `config`
 

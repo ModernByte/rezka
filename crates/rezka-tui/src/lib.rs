@@ -118,6 +118,8 @@ pub struct TuiOptions {
     pub preferred_quality: String,
     /// Упорядоченный список озвучек (`[resolver].preferred_voices`, FR-047).
     pub preferred_voices: Vec<String>,
+    /// Рисовать собственный фон (`[tui].use_background`, FR-219).
+    pub use_background: bool,
 }
 
 impl TuiOptions {
@@ -134,6 +136,7 @@ impl TuiOptions {
             rating_prefetch: true,
             preferred_quality: "1080p".into(),
             preferred_voices: vec!["Дубляж".into()],
+            use_background: true,
         }
     }
 }
@@ -274,6 +277,7 @@ pub(crate) struct ComboState {
 pub(crate) enum SidebarItem {
     Search,
     Popular,
+    Watching,
     Series,
     Films,
     Cartoons,
@@ -304,6 +308,7 @@ impl SidebarItem {
         match self {
             SidebarItem::Search => "Поиск",
             SidebarItem::Popular => "Популярное",
+            SidebarItem::Watching => "Сейчас смотрят",
             SidebarItem::Series => "Сериалы",
             SidebarItem::Films => "Фильмы",
             SidebarItem::Cartoons => "Мультфильмы",
@@ -317,10 +322,11 @@ impl SidebarItem {
     }
 
     /// Все пункты в порядке отображения.
-    pub(crate) fn all() -> [SidebarItem; 11] {
+    pub(crate) fn all() -> [SidebarItem; 12] {
         [
             SidebarItem::Search,
             SidebarItem::Popular,
+            SidebarItem::Watching,
             SidebarItem::Series,
             SidebarItem::Films,
             SidebarItem::Cartoons,
@@ -355,6 +361,9 @@ pub(crate) struct HitAreas {
     pub(crate) combo_offset: usize,
     /// Ячейки сетки каталога.
     pub(crate) grid: Vec<Rect>,
+    /// Индекс результата для каждой ячейки сетки (сетка-«рельсы» может
+    /// пропускать ячейки между блоками).
+    pub(crate) grid_indices: Vec<usize>,
     /// Индекс первого видимого результата сетки.
     pub(crate) grid_offset: usize,
     pub(crate) queue: Vec<Rect>,
@@ -668,6 +677,12 @@ pub(crate) const SETTINGS_GROUPS: &[SettingGroup] = &[
                 key: "tui.probe_quality",
                 label: "Проверка качества",
                 description: "Проверять реальное разрешение потока (probe)",
+                kind: FieldKind::Bool,
+            },
+            SettingField {
+                key: "tui.use_background",
+                label: "Фон интерфейса",
+                description: "Выключить — видна прозрачность терминала",
                 kind: FieldKind::Bool,
             },
         ],
@@ -1668,6 +1683,15 @@ impl App {
                 }
             }
         }
+        // Подборки главной («Популярное», «Сейчас смотрят») смешивают
+        // категории: стабильно группируем их, чтобы ячейки шли «блоками»
+        // фильмов/сериалов/… с подписью категории.
+        if matches!(
+            self.browse_section,
+            Some(BrowseSection::Popular | BrowseSection::Watching)
+        ) {
+            self.results.sort_by_key(category_rank);
+        }
         self.selected = anchor
             .and_then(|url| {
                 self.results
@@ -1714,6 +1738,9 @@ impl App {
         self.filter_inflight_key = None;
         self.filter_autopage = 0;
         self.rebuild_visible(true);
+        // Первая страница среза каталога повторяет постеры текущего раздела —
+        // снимаем «мёртвые» записи, иначе они навсегда останутся заглушками.
+        self.reset_grid_poster_failures();
         let total = self.all_results.len();
         let shown = self.results.len();
         if self.filter.is_active() {
@@ -1850,6 +1877,11 @@ impl App {
                     self.filter_view = None;
                 }
                 self.rebuild_visible(append);
+                if !append {
+                    // Новый контекст фильтра — прошлые «мёртвые» постеры не
+                    // должны блокировать первую страницу.
+                    self.reset_grid_poster_failures();
+                }
                 let total = self
                     .filter_view
                     .as_ref()
@@ -2257,6 +2289,22 @@ impl App {
             task.abort();
         }
         self.grid_posters.clear();
+    }
+
+    /// Сбрасывает «мёртвые» записи кэша постеров, чтобы видимые ячейки
+    /// перезапросили картинку: неудачные (исчерпали попытки) и «зависшие»
+    /// (`Loading` без задачи). Готовые не трогаем — они валидны по URL.
+    ///
+    /// Нужно при смене фильтра: первая страница среза каталога содержит те же
+    /// постеры, что уже показывались в разделе, и `Failed{attempts==3}` навсегда
+    /// прятал их (FR-212), хотя на других страницах URL новые и грузятся.
+    fn reset_grid_poster_failures(&mut self) {
+        let tasks = &self.grid_poster_tasks;
+        self.grid_posters.retain(|url, state| match state {
+            GridPoster::Ready(_) => true,
+            GridPoster::Failed { .. } => false,
+            GridPoster::Loading => tasks.contains_key(url),
+        });
     }
 
     fn apply_grid_poster(&mut self, url: String, result: Result<StatefulProtocol, String>) {
@@ -2709,6 +2757,7 @@ pub async fn run(options: TuiOptions) -> Result<(), TuiError> {
     spawn_subscription(socket.clone(), tx.clone());
 
     let mut app = App::new(picker);
+    crate::theme::set_use_background(options.use_background);
     app.probe_enabled = options.probe_quality;
     app.rating_concurrency = options.rating_concurrency.max(1);
     app.rating_prefetch = options.rating_prefetch;
@@ -3285,6 +3334,7 @@ fn activate_sidebar_item(app: &mut App, tx: &mpsc::UnboundedSender<Msg>, socket:
             app.status.clear();
         }
         SidebarItem::Popular => request_browse(app, tx, socket, BrowseSection::Popular),
+        SidebarItem::Watching => request_browse(app, tx, socket, BrowseSection::Watching),
         SidebarItem::Series => request_browse(app, tx, socket, BrowseSection::Series),
         SidebarItem::Films => request_browse(app, tx, socket, BrowseSection::Films),
         SidebarItem::Cartoons => request_browse(app, tx, socket, BrowseSection::Cartoons),
@@ -3438,7 +3488,11 @@ fn handle_click(
 
     for (index, rect) in hits.grid.iter().enumerate() {
         if hit(rect, column, row) {
-            let selected = hits.grid_offset + index;
+            let selected = hits
+                .grid_indices
+                .get(index)
+                .copied()
+                .unwrap_or(hits.grid_offset + index);
             if app.selected == selected {
                 open_title(app, tx, socket);
             } else {
@@ -3450,13 +3504,11 @@ fn handle_click(
 
     for (index, rect) in hits.queue.iter().enumerate() {
         if hit(rect, column, row) {
-            let job = hits.queue_offset + index;
-            if app.job_selected == job {
-                toggle_pause(app, tx, socket);
-            } else {
-                app.job_selected = job;
-                app.selected = job;
-            }
+            // Клик только выделяет задачу: раньше повторный клик по выбранной
+            // строке ставил загрузку на паузу, и случайное нажатие тихо
+            // останавливало очередь. Пауза — только `Space`.
+            app.job_selected = hits.queue_offset + index;
+            app.selected = app.job_selected;
             return;
         }
     }
@@ -4191,6 +4243,7 @@ fn handle_queue_key(key: KeyEvent, app: &mut App, tx: &mpsc::UnboundedSender<Msg
         KeyCode::Esc => app.details_open = false,
         KeyCode::Char('c') => control(app, tx, socket, "cancel"),
         KeyCode::Char('r') => control(app, tx, socket, "retry"),
+        KeyCode::Char('R') => control(app, tx, socket, "redownload"),
         KeyCode::Char('d') => request_remove(app, true, true),
         KeyCode::Char('D') => request_remove(app, true, false),
         KeyCode::Char('X') | KeyCode::Char('x') => request_remove(app, false, true),
@@ -4524,6 +4577,10 @@ fn request_settings_reset(tx: &mpsc::UnboundedSender<Msg>, socket: &Path) {
 
 /// Сохраняет значение настройки в конфиг (FR-135).
 fn save_setting(tx: &mpsc::UnboundedSender<Msg>, socket: &Path, key: &str, value: String) {
+    // Прозрачность применяем сразу, не дожидаясь перечитывания конфига.
+    if key == "tui.use_background" {
+        crate::theme::set_use_background(value != "false");
+    }
     spawn_call(
         socket,
         "config_set",
@@ -4635,7 +4692,7 @@ fn toggle_pause(app: &mut App, tx: &mpsc::UnboundedSender<Msg>, socket: &Path) {
         return;
     };
     let cmd = match job["status"].as_str().unwrap_or("") {
-        "paused" => "resume",
+        "paused" | "interrupted" => "resume",
         "pending" | "resolving" | "ready" | "downloading" => "pause",
         _ => {
             app.status = "пауза неприменима в текущем статусе".to_string();
@@ -4739,6 +4796,7 @@ fn spawn_call<F>(
 fn browse_label(section: BrowseSection) -> &'static str {
     match section {
         BrowseSection::Popular => "Популярное",
+        BrowseSection::Watching => "Сейчас смотрят",
         BrowseSection::Films => "Фильмы",
         BrowseSection::Series => "Сериалы",
         BrowseSection::Cartoons => "Мультфильмы",
@@ -4807,6 +4865,18 @@ fn request_facets(app: &mut App, tx: &mpsc::UnboundedSender<Msg>, socket: &Path)
 /// Ключ тайтла для дедупликации выдачи каталога и сайта (FR-211).
 fn url_key(url: &str) -> String {
     url.trim_end_matches('/').to_string()
+}
+
+/// Ранг категории для группировки подборок: фильмы, сериалы, мультфильмы,
+/// аниме, прочее. Стабильная сортировка сохраняет порядок сайта внутри группы.
+fn category_rank(item: &Value) -> u8 {
+    match item["category"].as_str() {
+        Some("film") => 0,
+        Some("series") => 1,
+        Some("cartoon") => 2,
+        Some("anime") => 3,
+        _ => 4,
+    }
 }
 
 /// Параметры `catalog_query` для текущего экрана и фильтров (FR-210).
@@ -5291,7 +5361,9 @@ fn plan_queue(
 
     QueuePlan {
         cancel,
-        start: pending.into_iter().take(slots).collect(),
+        // Отмена освобождает слоты, но одновременно не грузим больше `limit`:
+        // иначе один кадр мог запустить десятки загрузок.
+        start: pending.into_iter().take(slots.min(limit)).collect(),
     }
 }
 
@@ -6361,6 +6433,42 @@ mod tests {
         app.clear_grid_posters();
         assert!(app.grid_posters.is_empty());
         assert!(app.grid_poster_tasks.is_empty());
+    }
+
+    #[tokio::test]
+    async fn filter_change_resets_dead_posters_and_keeps_ready_and_busy() {
+        let mut app = App::new(None);
+        app.grid_posters.insert(
+            "failed".into(),
+            GridPoster::Failed {
+                attempts: 3,
+                at: Instant::now(),
+            },
+        );
+        // «Зависший» Loading без задачи (ответ потерялся) — сбрасываем.
+        app.grid_posters
+            .insert("orphan".into(), GridPoster::Loading);
+        app.grid_posters.insert("busy".into(), GridPoster::Loading);
+        app.grid_poster_tasks
+            .insert("busy".into(), tokio::spawn(async {}));
+        app.reset_grid_poster_failures();
+        assert!(!app.grid_posters.contains_key("failed"));
+        assert!(!app.grid_posters.contains_key("orphan"));
+        assert!(app.grid_posters.contains_key("busy"));
+        app.clear_grid_posters();
+    }
+
+    #[test]
+    fn plan_queue_never_starts_more_than_the_limit() {
+        // Много stale-загрузок: отмена освобождает слоты, но за кадр стартуем
+        // не больше `limit`.
+        let visible: Vec<String> = (0..2).map(|i| format!("v{i}")).collect();
+        let in_flight: Vec<String> = (0..20).map(|i| format!("a{i}")).collect();
+        let pending: Vec<String> = (0..10).map(|i| format!("p{i}")).collect();
+        let plan = plan_queue(&visible, pending.clone(), &in_flight, 6);
+        assert_eq!(plan.cancel.len(), 10);
+        assert_eq!(plan.start.len(), 6);
+        assert_eq!(plan.start, pending[..6].to_vec());
     }
 
     #[test]

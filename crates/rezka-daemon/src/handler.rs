@@ -7,14 +7,16 @@ use std::time::Duration;
 use async_trait::async_trait;
 use rezka_core::{
     ArtifactKind, ArtifactStatus as RezkaArtifactStatus, Category, Config, DomainEvent,
-    DownloadJob, EpisodeRange, FailurePolicy, FileArtifact as RezkaFileArtifact, JobId, JobStatus,
-    Quality, RangeEnd, SearchQuery, Source, Store, StreamProtocol, TitleKind, VoiceId,
+    DownloadJob, EpisodeRange, FailurePolicy, FileArtifact as RezkaFileArtifact, JobId,
+    JobProgress, JobStatus, Quality, RangeEnd, SearchQuery, Source, Store, StreamProtocol,
+    TitleKind, VoiceId,
 };
 use rezka_ipc::{
-    AddParams, BrowseParams, CatalogQueryParams, ConfigGetParams, ConfigSetParams,
-    DEFAULT_CATALOG_LIMIT, ErrorBody, ErrorCode, GetParams, Handler, HistoryParams, JobCmdParams,
-    MAX_CATALOG_LIMIT, MAX_RATING_BATCH, PosterParams, ProbeParams, RatingBatchParams,
-    RatingParams, RemoveParams, Request, ResolveParams, Response, SearchParams, SetPriorityParams,
+    AddParams, BrowseHomeParams, BrowseParams, CatalogQueryParams, ConfigGetParams,
+    ConfigSetParams, DEFAULT_CATALOG_LIMIT, ErrorBody, ErrorCode, GetParams, Handler,
+    HistoryParams, JobCmdParams, MAX_CATALOG_LIMIT, MAX_RATING_BATCH, PosterParams, ProbeParams,
+    RatingBatchParams, RatingParams, RemoveParams, Request, ResolveParams, Response, SearchParams,
+    SetPriorityParams,
 };
 use rezka_resolver::{
     QualityProbe, RealQuality, ResolveError, ResolveOpts, ResolvedTitle, ResolvedVoice, Resolver,
@@ -37,12 +39,14 @@ use crate::download::JobControl;
 enum JobAction {
     /// Приостановить.
     Pause,
-    /// Возобновить.
+    /// Возобновить (с паузы или после прерывания).
     Resume,
     /// Отменить.
     Cancel,
     /// Повторить неудачную.
     Retry,
+    /// Загрузить заново (удалить файлы и скачать с нуля).
+    Redownload,
 }
 
 impl JobAction {
@@ -52,6 +56,7 @@ impl JobAction {
             JobAction::Resume => "resume",
             JobAction::Cancel => "cancel",
             JobAction::Retry => "retry",
+            JobAction::Redownload => "redownload",
         }
     }
 }
@@ -616,6 +621,41 @@ impl DaemonHandler {
             Err(err) => {
                 let retryable = matches!(err, SearchError::Transient(_));
                 tracing::warn!(error = %err, section = params.section.as_str(), "раздел не загрузился");
+                Response::err(
+                    request.id,
+                    ErrorBody::new(ErrorCode::SearchFailed, err.to_string(), retryable),
+                )
+            }
+        }
+    }
+
+    /// `browse_home`: подборка главной (`?filter=…`) во всех категориях
+    /// (FR-217). «Сейчас смотрят» и «Популярные» — те же подборки.
+    async fn browse_home(&self, request: Request) -> Response {
+        let params: BrowseHomeParams = match serde_json::from_value(request.params.clone()) {
+            Ok(params) => params,
+            Err(err) => {
+                return bad_request(request.id, format!("некорректные параметры: {err}"));
+            }
+        };
+        match self
+            .search
+            .browse_home(params.feed, params.category, params.page)
+            .await
+        {
+            Ok(page) => Response::ok(
+                request.id,
+                json!({
+                    "feed": params.feed.as_str(),
+                    "category": params.category,
+                    "page": params.page,
+                    "results": page.results,
+                    "has_more": page.has_more,
+                }),
+            ),
+            Err(err) => {
+                let retryable = matches!(err, SearchError::Transient(_));
+                tracing::warn!(error = %err, feed = params.feed.as_str(), "подборка не загрузилась");
                 Response::err(
                     request.id,
                     ErrorBody::new(ErrorCode::SearchFailed, err.to_string(), retryable),
@@ -1197,7 +1237,7 @@ impl DaemonHandler {
             }
         };
 
-        jobs.retain(|job| Self::applies(action, job.status));
+        jobs.retain(|job| Self::applies(action, job));
         if !all && jobs.is_empty() {
             return Response::err(
                 request.id,
@@ -1233,7 +1273,9 @@ impl DaemonHandler {
                 JobAction::Pause | JobAction::Cancel => {
                     self.control.signal(&job.id);
                 }
-                JobAction::Resume | JobAction::Retry => self.notify.notify_one(),
+                JobAction::Resume | JobAction::Retry | JobAction::Redownload => {
+                    self.notify.notify_one()
+                }
             }
             affected.push(job.id.as_str().to_string());
         }
@@ -1241,6 +1283,106 @@ impl DaemonHandler {
         Response::ok(
             request.id,
             json!({ "affected": affected.len(), "ids": affected }),
+        )
+    }
+
+    /// `redownload`: «Загрузить заново» — удаляет файлы задачи и сбрасывает её
+    /// артефакты, чтобы исполнитель скачал всё с нуля со свежими ссылками.
+    async fn redownload(&self, request: Request) -> Response {
+        let params: JobCmdParams = match serde_json::from_value(request.params.clone()) {
+            Ok(params) => params,
+            Err(err) => {
+                return bad_request(request.id, format!("некорректные параметры: {err}"));
+            }
+        };
+        let (id, all) = match (params.id, params.all) {
+            (Some(id), false) => (Some(JobId::new(id)), false),
+            (None, true) => (None, true),
+            _ => {
+                return bad_request(
+                    request.id,
+                    "укажите ровно одно: id задачи или all = true".to_string(),
+                );
+            }
+        };
+
+        let jobs = if all {
+            let store = match self.store.lock() {
+                Ok(store) => store,
+                Err(_) => return internal_error(request.id),
+            };
+            match store.load_jobs() {
+                Ok(jobs) => jobs,
+                Err(err) => {
+                    tracing::error!(error = %err, "не удалось загрузить задачи");
+                    return internal_error(request.id);
+                }
+            }
+        } else {
+            let id = id.expect("id задан для одиночной команды");
+            let store = match self.store.lock() {
+                Ok(store) => store,
+                Err(_) => return internal_error(request.id),
+            };
+            match store.get_job(&id) {
+                Ok(Some(job)) => vec![job],
+                Ok(None) => return not_found(request.id, format!("задача не найдена: {id}")),
+                Err(err) => {
+                    tracing::error!(error = %err, job = %id, "не удалось прочитать задачу");
+                    return internal_error(request.id);
+                }
+            }
+        };
+
+        // Останавливаем активные загрузки и ждём, пока исполнитель отпустит
+        // задачи: иначе он успеет пересоздать файлы после удаления.
+        for job in &jobs {
+            self.control.signal(&job.id);
+        }
+        for _ in 0..40 {
+            if jobs.iter().all(|job| !self.control.is_active(&job.id)) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+
+        let files: Vec<PathBuf> = jobs
+            .iter()
+            .flat_map(|job| job.artifacts.iter())
+            .flat_map(artifact_file_paths)
+            .collect();
+        let mut files_removed = 0usize;
+        for path in files {
+            if path.is_file() && std::fs::remove_file(&path).is_ok() {
+                files_removed += 1;
+            }
+        }
+
+        let mut affected = 0usize;
+        for mut job in jobs {
+            let from = job.status;
+            Self::apply(JobAction::Redownload, &mut job);
+            let event = DomainEvent::JobStatusChanged {
+                job_id: job.id.clone(),
+                from,
+                to: job.status,
+            };
+            let result = match self.store.lock() {
+                Ok(store) => store.persist(&job, std::slice::from_ref(&event)),
+                Err(_) => return internal_error(request.id),
+            };
+            if let Err(err) = result {
+                tracing::error!(error = %err, job = %job.id, "не удалось сохранить задачу");
+                return internal_error(request.id);
+            }
+            self.events.publish(&event);
+            affected += 1;
+        }
+        self.notify.notify_one();
+
+        Response::ok(
+            request.id,
+            json!({ "affected": affected, "files_removed": files_removed }),
         )
     }
 
@@ -1366,7 +1508,8 @@ impl DaemonHandler {
         )
     }
 
-    fn applies(action: JobAction, status: JobStatus) -> bool {
+    fn applies(action: JobAction, job: &DownloadJob) -> bool {
+        let status = job.status;
         match action {
             JobAction::Pause => matches!(
                 status,
@@ -1375,7 +1518,7 @@ impl DaemonHandler {
                     | JobStatus::Ready
                     | JobStatus::Downloading
             ),
-            JobAction::Resume => status == JobStatus::Paused,
+            JobAction::Resume => matches!(status, JobStatus::Paused | JobStatus::Interrupted),
             JobAction::Cancel => matches!(
                 status,
                 JobStatus::Pending
@@ -1385,7 +1528,20 @@ impl DaemonHandler {
                     | JobStatus::Paused
                     | JobStatus::Interrupted
             ),
-            JobAction::Retry => status == JobStatus::Failed,
+            // Повторить можно и «завершённую» задачу, в которой остались
+            // нескачанные серии: раньше такие задачи висели как `completed`
+            // и `retry` для них был недоступен.
+            JobAction::Retry => {
+                status == JobStatus::Failed
+                    || (status == JobStatus::Completed
+                        && job.artifacts.iter().any(|artifact| {
+                            artifact.kind == ArtifactKind::Video
+                                && artifact.status != RezkaArtifactStatus::Completed
+                        }))
+            }
+            // «Загрузить заново» применимо к любой задаче: она начинается с
+            // нуля, поэтому статус и частичный прогресс значения не имеют.
+            JobAction::Redownload => true,
         }
     }
 
@@ -1398,15 +1554,30 @@ impl DaemonHandler {
                 job.status = JobStatus::Ready;
                 job.error = None;
                 for artifact in &mut job.artifacts {
-                    if artifact.status == rezka_core::ArtifactStatus::Failed {
-                        let _ = artifact.transition(rezka_core::ArtifactStatus::Pending);
-                        artifact.downloaded_bytes = 0;
+                    // `Skipped` тоже возвращаем в работу: `.part` больше не
+                    // удаляется, поэтому повтор продолжает с того же места.
+                    if matches!(
+                        artifact.status,
+                        RezkaArtifactStatus::Failed | RezkaArtifactStatus::Skipped
+                    ) {
+                        let _ = artifact.transition(RezkaArtifactStatus::Pending);
                     }
                 }
                 if job.artifacts.is_empty() {
                     job.resolved = false;
                     job.skipped_at_resolve = 0;
                 }
+            }
+            JobAction::Redownload => {
+                // Список файлов сбрасывается целиком: исполнитель заново
+                // resolve'ит тайтл (свежие ссылки) и скачает с нуля. Файлы на
+                // диске удаляет отдельный обработчик `redownload`.
+                job.status = JobStatus::Ready;
+                job.error = None;
+                job.artifacts.clear();
+                job.resolved = false;
+                job.skipped_at_resolve = 0;
+                job.progress = JobProgress::default();
             }
         }
         job.touch();
@@ -1432,6 +1603,7 @@ impl Handler for DaemonHandler {
             "add" => self.add(request).await,
             "search" => self.search(request).await,
             "browse" => self.browse(request).await,
+            "browse_home" => self.browse_home(request).await,
             "catalog_facets" => self.catalog_facets(request),
             "catalog_query" => self.catalog_query(request),
             "rating" => self.rating(request).await,
@@ -1441,6 +1613,7 @@ impl Handler for DaemonHandler {
             "resume" => self.control(request, JobAction::Resume),
             "cancel" => self.control(request, JobAction::Cancel),
             "retry" => self.control(request, JobAction::Retry),
+            "redownload" => self.redownload(request).await,
             "remove" => self.remove(request).await,
             "set_priority" => self.set_priority(request),
             "poster" => self.poster(request).await,
@@ -2591,6 +2764,125 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn retry_restarts_completed_job_with_skipped_episodes() {
+        let (handler, store) = shared_handler();
+        let id = add_movie(&handler).await;
+        {
+            let store = store.lock().unwrap();
+            let mut job = store.get_job(&JobId::new(id.clone())).unwrap().unwrap();
+            job.status = JobStatus::Completed;
+            let mut artifact = FileArtifact::new(
+                ArtifactId::new("a1"),
+                JobId::new(id.clone()),
+                ArtifactKind::Video,
+            );
+            artifact.status = RezkaArtifactStatus::Skipped;
+            artifact.downloaded_bytes = 1024;
+            job.artifacts.push(artifact);
+            store.save_job(&job).unwrap();
+        }
+
+        let result = ok_result(call(&handler, "retry", json!({ "id": id })).await);
+        assert_eq!(result["affected"], 1);
+        assert_eq!(job_status(&handler, &id).await, "ready");
+        let job = store
+            .lock()
+            .unwrap()
+            .get_job(&JobId::new(id.clone()))
+            .unwrap()
+            .unwrap();
+        assert_eq!(job.artifacts[0].status, RezkaArtifactStatus::Pending);
+        // Прогресс сохраняется: `.part` больше не удаляется при пропуске.
+        assert_eq!(job.artifacts[0].downloaded_bytes, 1024);
+    }
+
+    #[tokio::test]
+    async fn retry_rejects_completed_job_with_all_episodes() {
+        let (handler, store) = shared_handler();
+        let id = add_movie(&handler).await;
+        {
+            let store = store.lock().unwrap();
+            let mut job = store.get_job(&JobId::new(id.clone())).unwrap().unwrap();
+            job.status = JobStatus::Completed;
+            let mut artifact = FileArtifact::new(
+                ArtifactId::new("a1"),
+                JobId::new(id.clone()),
+                ArtifactKind::Video,
+            );
+            artifact.status = RezkaArtifactStatus::Completed;
+            job.artifacts.push(artifact);
+            store.save_job(&job).unwrap();
+        }
+
+        let response = call(&handler, "retry", json!({ "id": id })).await;
+        assert!(!response.ok);
+        assert_eq!(response.error.unwrap().code, "conflict");
+    }
+
+    #[tokio::test]
+    async fn resume_accepts_interrupted_job() {
+        let (handler, store) = shared_handler();
+        let id = add_movie(&handler).await;
+        {
+            let store = store.lock().unwrap();
+            let mut job = store.get_job(&JobId::new(id.clone())).unwrap().unwrap();
+            job.status = JobStatus::Interrupted;
+            store.save_job(&job).unwrap();
+        }
+        let result = ok_result(call(&handler, "resume", json!({ "id": id })).await);
+        assert_eq!(result["affected"], 1);
+        assert_eq!(job_status(&handler, &id).await, "ready");
+    }
+
+    #[tokio::test]
+    async fn redownload_clears_artifacts_and_deletes_files() {
+        let (handler, store) = shared_handler();
+        let id = add_movie(&handler).await;
+        let dir = tempfile::tempdir().unwrap();
+        let final_path = dir.path().join("movie.mp4");
+        let part_path = dir.path().join("movie.mp4.part");
+        std::fs::write(&final_path, b"final").unwrap();
+        std::fs::write(&part_path, b"part").unwrap();
+        {
+            let store = store.lock().unwrap();
+            let mut job = store.get_job(&JobId::new(id.clone())).unwrap().unwrap();
+            job.status = JobStatus::Completed;
+            job.resolved = true;
+            let mut artifact = FileArtifact::new(
+                ArtifactId::new("a1"),
+                JobId::new(id.clone()),
+                ArtifactKind::Video,
+            );
+            artifact.status = RezkaArtifactStatus::Completed;
+            artifact.target_path = final_path.clone();
+            job.artifacts.push(artifact);
+            store.save_job(&job).unwrap();
+        }
+
+        let result = ok_result(call(&handler, "redownload", json!({ "id": id })).await);
+        assert_eq!(result["affected"], 1);
+        assert_eq!(job_status(&handler, &id).await, "ready");
+        assert!(!final_path.exists(), "итоговый файл удалён");
+        assert!(!part_path.exists(), ".part удалён");
+        let job = store
+            .lock()
+            .unwrap()
+            .get_job(&JobId::new(id.clone()))
+            .unwrap()
+            .unwrap();
+        assert!(job.artifacts.is_empty());
+        assert!(!job.resolved, "исполнитель resolve'ит заново");
+    }
+
+    #[tokio::test]
+    async fn redownload_requires_id_or_all() {
+        let (handler, _store) = shared_handler();
+        let response = call(&handler, "redownload", json!({})).await;
+        assert!(!response.ok);
+        assert_eq!(response.error.unwrap().code, "bad_request");
+    }
+
+    #[tokio::test]
     async fn control_requires_id_or_all() {
         let (handler, _store) = shared_handler();
         let response = call(&handler, "pause", json!({})).await;
@@ -2874,7 +3166,8 @@ mod tests {
         };
         let provider = rezka_search::StaticSearchProvider::new()
             .with_page("матрица", page.clone())
-            .with_browse(rezka_core::BrowseSection::Films, 0, page);
+            .with_browse(rezka_core::BrowseSection::Films, 0, page.clone())
+            .with_home(rezka_core::HomeFeed::Watching, None, 0, page);
         let (handler, _store) = shared_handler();
         handler.with_search(Arc::new(provider))
     }
@@ -3343,6 +3636,22 @@ mod tests {
         let result =
             ok_result(call(&handler, "browse", json!({ "section": "films", "page": 0 })).await);
         assert_eq!(result["section"], "films");
+        assert_eq!(result["page"], 0);
+        assert_eq!(result["results"].as_array().unwrap().len(), 2);
+    }
+
+    #[tokio::test]
+    async fn browse_home_returns_feed_results() {
+        let handler = search_handler();
+        let result = ok_result(
+            call(
+                &handler,
+                "browse_home",
+                json!({ "feed": "watching", "page": 0 }),
+            )
+            .await,
+        );
+        assert_eq!(result["feed"], "watching");
         assert_eq!(result["page"], 0);
         assert_eq!(result["results"].as_array().unwrap().len(), 2);
     }

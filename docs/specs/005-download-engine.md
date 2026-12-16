@@ -56,20 +56,21 @@ Backends: `PureRustDownloader` (reqwest + Range, реализован),
 ## Resume
 
 1. Рядом с целью лежит `<target>.part` и метаданные `<target>.part.meta.json`
-   (`url`, `ETag`, `Last-Modified`, полный размер).
-2. При наличии `.part` и метаданных с тем же URL отправляется
-   `Range: bytes=<len>-` + `If-Range: <ETag|Last-Modified>`.
-3. `206` → докачиваем с offset. `200` (сервер проигнорировал Range/валидатор),
-   `416` или отсутствие валидатора → начинаем заново, `restarted = true`.
-4. Докачка без `ETag`/`Last-Modified` запрещена: нельзя проверить, что сервер
-   отдаёт тот же файл.
+   (`url`, полный размер).
+2. При наличии `.part` отправляется `Range: bytes=<len>-`; `If-Range` **не**
+   используется: узлы CDN отдают разные `ETag`, сервер отвечал `200` и прогресс
+   терялся ([ADR-0043](../adr/0043-resume-without-if-range.md)).
+3. `206` → докачиваем с offset. `200` при `resume_from > 0` принимается только
+   при совпадении полного размера; иначе начинаем заново (`restarted = true`),
+   не удаляя `.part` молча.
+4. Смена подписанного URL того же тайтла не сбрасывает `.part`.
 5. `.part` → финальное имя только после полной записи и `sync_all`.
    `rename` атомарен в пределах одной ФС; метаданные удаляются.
 6. Обрыв соединения → повтор с текущего размера `.part` (до `max_attempts`).
-7. Пропущенная по политике серия и постоянная (не retryable) ошибка удаляют
-   `.part`, `.part.meta.json` и `.part.hls.json`: после завершения задачи на
-   диске не остаются «битые» частичные файлы. Временные ошибки `.part`
-   сохраняют — он нужен для resume.
+7. Пропуск по политике и постоянная (не retryable) ошибка **сохраняют**
+   `.part`/сайдкары — они нужны для `resume`/`retry`. Удаляет файлы только
+   «Загрузить заново»: IPC `redownload` (FR-218) стирает итоговый файл,
+   `.part` и сайдкары, сбрасывает артефакты и заново resolve'ит задачу.
 
 ## Протокол потока (v0.37, [ADR-0022](../adr/0022-progressive-mp4-over-hls.md))
 
@@ -139,11 +140,13 @@ Adaptive concurrency: при 429/503 временно снижать парал�
 
 ```toml
 [download]
-max_concurrent_downloads = 4
+max_concurrent_downloads = 4   # глобальный лимит файлов (LimitedDownloader)
+max_concurrent_titles = 1     # сколько задач качать одновременно (ADR-0042)
 max_concurrent_episodes_per_series = 4
 max_attempts = 5
 retry_delay_secs = 5
-start_timeout_secs = 10
+start_timeout_secs = 30
+read_timeout_secs = 30
 priority = "video"            # video | subtitles
 backend = "rust"              # rust | aria2
 ```
@@ -152,9 +155,18 @@ backend = "rust"              # rust | aria2
 
 - [x] Прерывание скачивания → продолжение с offset при поддержке Range.
 - [x] `max_concurrent_downloads` не превышается (`LimitedDownloader`, тест).
+- [x] `max_concurrent_titles = 1` → задачи идут строго по `created_at`
+      (ADR-0042): вторая не стартует, пока первая не завершится.
 - [x] `max_concurrent_episodes_per_series` ограничивает параллельные файлы задачи.
 - [x] `start_timeout_secs` обрывает ожидание ответа сервера (`Transient`).
+- [x] `read_timeout_secs` обрывает зависшее чтение тела, но не мешает
+      длинной загрузке: общего дедлайна у потока нет.
+- [x] Resume проверяется по полному размеру файла; смена подписанного URL не
+      выбрасывает `.part` (ADR-0043).
 - [x] Сервер без Range → перезапуск с явным предупреждением (`restarted`).
+- [x] `completed` выставляется только когда все видео-серии скачаны;
+      иначе `failed` (`episodes_incomplete`) и `retry` без потери `.part`
+      (ADR-0044).
 - [x] Ошибка диска → `DownloadError::Disk` (job переводится в `Blocked`).
 - [x] HLS: сегменты склеиваются в один файл, resume с середины, fMP4 → `.mp4`.
 - [x] HLS: шифрованный/live/master плейлист — понятная `Permanent` ошибка.
@@ -163,12 +175,15 @@ backend = "rust"              # rust | aria2
 ## Реализация (v0.17)
 
 - `PureRustDownloader` (`PureRustOptions`): `reqwest` через `rezka-net`
-  (`get_stream` с Range/If-Range), `.part` + sidecar метаданных, retry с
-  экспоненциальной паузой, `sync_all` + atomic rename.
+  (`get_stream` с Range; `If-Range` не отправляется — ADR-0043), `.part` +
+  sidecar метаданных, retry с экспоненциальной паузой, `sync_all` + atomic rename.
 - `LimitedDownloader<D>`: глобальный лимит через `tokio::sync::Semaphore`;
   демон оборачивает в него backend (`max_concurrent_downloads`).
 - `PureRustOptions::start_timeout`: ожидание заголовков ответа ограничено
   `start_timeout_secs`; таймаут классифицируется как `Transient`.
+- `HttpClient` держит два `reqwest::Client`: общий дедлайн 20 с для
+  HTML/JSON и потоковый клиент без общего дедлайна, но с `read_timeout_secs`
+  на каждый фрагмент (v0.78.0, FR-215).
 - `download.max_attempts` по умолчанию 5 (было 3): сеть/CDN рвутся, и три
   попытки за ~15 с не переживают серию DNS-сбоев; пауза растёт экспоненциально
   (5/10/20/40 с).
