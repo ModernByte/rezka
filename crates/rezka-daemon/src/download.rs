@@ -34,7 +34,10 @@ use crate::events::EventBus;
 pub struct RunnerConfig {
     /// Именование и корень загрузок.
     pub naming: NamingConfig,
-    /// Максимум одновременно обрабатываемых задач.
+    /// Максимум одновременно обрабатываемых задач (тайтлов).
+    ///
+    /// Это отдельный лимит от [`Self::max_concurrent_artifacts`]: глобальное
+    /// число файлов ограничивает `download.max_concurrent_downloads`.
     pub max_concurrent_jobs: usize,
     /// Максимум одновременных файлов одной задачи (серий).
     pub max_concurrent_artifacts: usize,
@@ -54,7 +57,7 @@ impl RunnerConfig {
         download_root(&config.naming)?;
         Ok(Self {
             naming: config.naming.clone(),
-            max_concurrent_jobs: config.download.max_concurrent_downloads.max(1) as usize,
+            max_concurrent_jobs: config.download.max_concurrent_titles.max(1) as usize,
             max_concurrent_artifacts: config.download.max_concurrent_episodes_per_series.max(1)
                 as usize,
             progress_interval: Duration::from_secs(1),
@@ -304,6 +307,8 @@ impl JobExecutor {
                         job = %lock_job(job)?.id,
                         attempt = pause,
                         delay_secs = delay.as_secs_f32(),
+                        code = %error.code,
+                        error = %error.message,
                         "временный сбой загрузки, повтор"
                     );
                     if self.sleep_unless_controlled(job, delay).await? {
@@ -821,30 +826,47 @@ impl JobExecutor {
                     }
                 }
             }
-            Err(error) => match policy.on_episode_fail {
-                EpisodeFailAction::SkipEpisode if kind == TitleKind::Series => {
-                    self.skip_artifact(job, index, Some(error))?;
-                    Ok(())
-                }
-                EpisodeFailAction::Retry => {
-                    if let Err(refresh_error) = self.refresh_artifact(job, index).await {
-                        self.fail_artifact(job, index, refresh_error.clone())?;
-                        return Err(refresh_error);
-                    }
-                    match self.download_with_backoff(job, index).await {
+            // Временный сбой видео — это чаще всего истёкшая подписанная
+            // ссылка или сменившийся узел CDN, а не отсутствие серии. Берём
+            // свежий resolve и пробуем ещё раз; `skip_episode` для такого
+            // случая молча терял серию.
+            Err(error)
+                if artifact_kind == ArtifactKind::Video
+                    && error.category == ErrorCategory::Transient =>
+            {
+                match self.refresh_artifact(job, index).await {
+                    Ok(()) => match self.download_with_backoff(job, index).await {
                         Ok(Some(outcome)) => self.complete_artifact(job, index, outcome),
                         Ok(None) => Ok(()),
-                        Err(second) => {
-                            self.fail_artifact(job, index, second.clone())?;
-                            Err(second)
-                        }
+                        Err(second) => self.apply_episode_policy(job, index, kind, policy, second),
+                    },
+                    Err(refresh_error) => {
+                        self.apply_episode_policy(job, index, kind, policy, refresh_error)
                     }
                 }
-                _ => {
-                    self.fail_artifact(job, index, error.clone())?;
-                    Err(error)
-                }
-            },
+            }
+            Err(error) => self.apply_episode_policy(job, index, kind, policy, error),
+        }
+    }
+
+    /// Применяет политику [`EpisodeFailAction`] к упавшей серии.
+    fn apply_episode_policy(
+        &self,
+        job: &Arc<Mutex<DownloadJob>>,
+        index: usize,
+        kind: TitleKind,
+        policy: FailurePolicy,
+        error: JobError,
+    ) -> Result<(), JobError> {
+        match policy.on_episode_fail {
+            EpisodeFailAction::SkipEpisode if kind == TitleKind::Series => {
+                self.skip_artifact(job, index, Some(error))?;
+                Ok(())
+            }
+            _ => {
+                self.fail_artifact(job, index, error.clone())?;
+                Err(error)
+            }
         }
     }
 
@@ -1161,7 +1183,7 @@ impl JobExecutor {
                 .map_err(|err| internal_error(err.to_string()))?;
             if matches!(
                 next,
-                JobStatus::Completed | JobStatus::Failed | JobStatus::Paused
+                JobStatus::Completed | JobStatus::Failed | JobStatus::Paused | JobStatus::Ready
             ) {
                 job.progress.speed_bps = None;
                 job.progress.eta_seconds = None;

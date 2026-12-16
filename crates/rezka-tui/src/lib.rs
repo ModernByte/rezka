@@ -3450,13 +3450,11 @@ fn handle_click(
 
     for (index, rect) in hits.queue.iter().enumerate() {
         if hit(rect, column, row) {
-            let job = hits.queue_offset + index;
-            if app.job_selected == job {
-                toggle_pause(app, tx, socket);
-            } else {
-                app.job_selected = job;
-                app.selected = job;
-            }
+            // Клик только выделяет задачу: раньше повторный клик по выбранной
+            // строке ставил загрузку на паузу, и случайное нажатие тихо
+            // останавливало очередь. Пауза — только `Space`.
+            app.job_selected = hits.queue_offset + index;
+            app.selected = app.job_selected;
             return;
         }
     }

@@ -158,7 +158,7 @@ async fn downloads_file_and_renames_atomically() {
 }
 
 #[tokio::test]
-async fn resumes_from_part_with_if_range() {
+async fn resumes_from_part_without_if_range() {
     let tmp = TempDir::new().unwrap();
     let target = tmp.path().join("video.mp4");
     let first = b"0123456789";
@@ -168,10 +168,9 @@ async fn resumes_from_part_with_if_range() {
             req.headers.get("range").map(String::as_str),
             Some("bytes=10-")
         );
-        assert_eq!(
-            req.headers.get("if-range").map(String::as_str),
-            Some("\"v1\"")
-        );
+        // `If-Range` не отправляем: у узлов CDN разные ETag, и сервер отвечал
+        // `200` вместо `206`, теряя весь прогресс `.part`.
+        assert!(!req.headers.contains_key("if-range"));
         response(
             "206 Partial Content",
             &[("Content-Range", "bytes 10-19/20"), ("ETag", "\"v1\"")],
@@ -192,6 +191,81 @@ async fn resumes_from_part_with_if_range() {
     assert_eq!(outcome.bytes, 20);
     assert_eq!(outcome.resumed_from, 10);
     assert!(!outcome.restarted);
+}
+
+#[tokio::test]
+async fn resumes_when_signed_url_changed() {
+    let tmp = TempDir::new().unwrap();
+    let target = tmp.path().join("video.mp4");
+    let rest = b"ABCDEFGHIJ";
+    let base = serve(1, move |req, _| {
+        assert_eq!(
+            req.headers.get("range").map(String::as_str),
+            Some("bytes=10-")
+        );
+        response(
+            "206 Partial Content",
+            &[("Content-Range", "bytes 10-19/20")],
+            rest,
+        )
+    })
+    .await;
+
+    let url = format!("{base}/video.mp4");
+    // Подписанный URL обновляется при re-resolve — это не другой файл.
+    write_partial(
+        &target,
+        b"0123456789",
+        "https://stream.voidboost.one/other-token/video.mp4",
+        "\"v1\"",
+        20,
+    );
+
+    let outcome = downloader(3)
+        .download(&request(url, target.clone()), &|_, _| {})
+        .await
+        .unwrap();
+
+    assert_eq!(std::fs::read(&target).unwrap(), b"0123456789ABCDEFGHIJ");
+    assert_eq!(outcome.resumed_from, 10);
+    assert!(!outcome.restarted);
+}
+
+#[tokio::test]
+async fn restarts_when_server_total_differs() {
+    let tmp = TempDir::new().unwrap();
+    let target = tmp.path().join("video.mp4");
+    let rest = b"ABCDEFGHIJKLMNOPQRST";
+    let full = b"0123456789ABCDEFGHIJKLMNOPQRST";
+    let base = serve(2, move |req, index| {
+        if index == 0 {
+            assert_eq!(
+                req.headers.get("range").map(String::as_str),
+                Some("bytes=10-")
+            );
+            response(
+                "206 Partial Content",
+                &[("Content-Range", "bytes 10-29/30")],
+                rest,
+            )
+        } else {
+            assert!(!req.headers.contains_key("range"));
+            response("200 OK", &[("Content-Length", "30")], full)
+        }
+    })
+    .await;
+
+    let url = format!("{base}/video.mp4");
+    write_partial(&target, b"0123456789", &url, "\"v1\"", 20);
+
+    let outcome = downloader(3)
+        .download(&request(url, target.clone()), &|_, _| {})
+        .await
+        .unwrap();
+
+    assert_eq!(std::fs::read(&target).unwrap(), full);
+    assert!(outcome.restarted);
+    assert_eq!(outcome.resumed_from, 0);
 }
 
 #[tokio::test]

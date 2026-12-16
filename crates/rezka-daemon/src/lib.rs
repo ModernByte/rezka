@@ -369,6 +369,7 @@ fn pure_rust_options(config: &Config) -> PureRustOptions {
             // Не уже глобального лимита загрузок: per-host ограничение не
             // должно молча урезать `max_concurrent_downloads`.
             per_host_limit: config.download.max_concurrent_downloads.max(1) as usize,
+            read_timeout: Duration::from_secs(config.download.read_timeout_secs.max(1)),
             ..HttpOptions::default()
         },
     }

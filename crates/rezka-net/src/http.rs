@@ -15,8 +15,15 @@ const DEFAULT_MAX_BODY_BYTES: usize = 2 * 1024 * 1024;
 /// Параметры HTTP-клиента.
 #[derive(Debug, Clone)]
 pub struct HttpOptions {
-    /// Полный таймаут запроса.
+    /// Полный таймаут запроса для небольших ответов (HTML/JSON).
+    ///
+    /// К потоковым загрузкам **не применяется**: файл на гигабайт физически
+    /// не успевает скачаться за такой срок, а `reqwest` считает это дедлайном
+    /// всего тела, а не простоем.
     pub timeout: Duration,
+    /// Таймаут простоя при чтении тела потока: сколько ждать очередной
+    /// фрагмент, прежде чем признать соединение зависшим.
+    pub read_timeout: Duration,
     /// Таймаут установки соединения.
     pub connect_timeout: Duration,
     /// User-Agent.
@@ -35,6 +42,7 @@ impl Default for HttpOptions {
     fn default() -> Self {
         Self {
             timeout: Duration::from_secs(20),
+            read_timeout: Duration::from_secs(30),
             connect_timeout: Duration::from_secs(5),
             user_agent: format!(
                 "rezka/{} (+https://github.com/ModernByte/rezka)",
@@ -116,6 +124,9 @@ pub struct RangedBody {
 #[derive(Debug, Clone)]
 pub struct HttpClient {
     inner: reqwest::Client,
+    /// Клиент для потоковых загрузок: без общего дедлайна, только
+    /// `read_timeout` на каждый фрагмент.
+    streaming: reqwest::Client,
     accept_language: String,
     max_body_bytes: usize,
     per_host_limit: usize,
@@ -135,26 +146,39 @@ impl HttpClient {
         }
         // Редиректы проверяем сами: нельзя уехать с HTTPS на HTTP.
         let max_redirects = options.max_redirects;
-        let redirect_policy = reqwest::redirect::Policy::custom(move |attempt| {
-            if attempt.previous().len() >= max_redirects {
-                attempt.error("превышено число редиректов")
-            } else if ensure_safe_url(attempt.url()).is_err() {
-                attempt.error("небезопасный редирект: разрешён только https")
-            } else {
-                attempt.follow()
-            }
-        });
+        let redirect = || {
+            reqwest::redirect::Policy::custom(move |attempt| {
+                if attempt.previous().len() >= max_redirects {
+                    attempt.error("превышено число редиректов")
+                } else if ensure_safe_url(attempt.url()).is_err() {
+                    attempt.error("небезопасный редирект: разрешён только https")
+                } else {
+                    attempt.follow()
+                }
+            })
+        };
 
         let inner = reqwest::Client::builder()
             .timeout(options.timeout)
             .connect_timeout(options.connect_timeout)
-            .redirect(redirect_policy)
-            .user_agent(options.user_agent)
+            .redirect(redirect())
+            .user_agent(options.user_agent.clone())
             .build()
             .map_err(|err| HttpError::Backend(format!("http-клиент: {err}")))?;
 
+        // Потоковый клиент: общий дедлайн не ставим (файл может качаться
+        // часами), но следим за простоем чтения.
+        let streaming = reqwest::Client::builder()
+            .read_timeout(options.read_timeout)
+            .connect_timeout(options.connect_timeout)
+            .redirect(redirect())
+            .user_agent(options.user_agent)
+            .build()
+            .map_err(|err| HttpError::Backend(format!("http-клиент (поток): {err}")))?;
+
         Ok(Self {
             inner,
+            streaming,
             accept_language: options.accept_language,
             max_body_bytes: options.max_body_bytes,
             per_host_limit: options.per_host_limit,
@@ -296,7 +320,7 @@ impl HttpClient {
         crate::guard::before_request(&host).await?;
         let permit = self.acquire_host(url).await?;
 
-        let mut request = self.inner.get(url.as_str()).header(
+        let mut request = self.streaming.get(url.as_str()).header(
             reqwest::header::ACCEPT_LANGUAGE,
             self.accept_language.as_str(),
         );

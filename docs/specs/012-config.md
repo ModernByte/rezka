@@ -30,11 +30,13 @@
 
 ```toml
 [download]
-max_concurrent_downloads = 4
+max_concurrent_downloads = 4   # глобальный лимит файлов
+max_concurrent_titles = 1     # сколько задач (тайтлов) качать одновременно
 max_concurrent_episodes_per_series = 4
 max_attempts = 5
 retry_delay_secs = 5
-start_timeout_secs = 10
+start_timeout_secs = 30       # ожидание заголовков ответа
+read_timeout_secs = 30        # простой чтения тела файла
 priority = "video"          # video | subtitles
 preferred_quality = "1080p"  # потолок авто-выбора (FR-048); пусто — без ограничения
 backend = "rust"            # rust | aria2

@@ -209,10 +209,12 @@ impl PureRustDownloader {
     ) -> Result<DownloadOutcome, DownloadError> {
         let initial_resume = state.resume_from;
 
-        let mut stream = match self
-            .open_stream(url, range_from(state), state.validator.as_deref())
-            .await
-        {
+        // `If-Range` не отправляем намеренно: CDN `voidboost` раздаёт один и
+        // тот же файл с нескольких узлов, и `ETag` у них разный (`6b222dbb-…`
+        // против `6a271484-…`). С чужим валидатором сервер честно отвечает
+        // `200` вместо `206`, и прогресс `.part` приходилось выбрасывать.
+        // Валидацию делаем сами: сверяем полный размер из `Content-Range`.
+        let mut stream = match self.open_stream(url, range_from(state), None).await {
             Ok(stream) => stream,
             Err(rezka_net::HttpError::RangeNotSatisfiable(_)) => {
                 // Файл на сервере короче `.part`: начинаем заново.
@@ -226,18 +228,44 @@ impl PureRustDownloader {
 
         if stream.status() == 200 && state.resume_from > 0 {
             // Сервер проигнорировал Range — безопаснее скачать заново.
+            tracing::warn!(
+                url = %request.url,
+                resume_from = state.resume_from,
+                "сервер вернул 200 на Range: начинаем файл заново"
+            );
             reset_part(part).await?;
             state.resume_from = 0;
             state.restarted = true;
         }
 
-        let total = total_from_stream(&stream, state.resume_from);
+        let mut total = total_from_stream(&stream, state.resume_from);
+
+        // Узлы CDN могут отдавать разные версии файла: если полный размер
+        // разошёлся с тем, что записан в метаданных `.part`, доклеивать байты
+        // нельзя — файл получится битым. Открытый поток начинается с середины,
+        // поэтому перезапрашиваем файл с нуля.
+        if state.resume_from > 0 && state.total.is_some() && total.is_some() && state.total != total
+        {
+            tracing::warn!(
+                url = %request.url,
+                expected_total = ?state.total,
+                actual_total = ?total,
+                "размер файла на сервере изменился: начинаем файл заново"
+            );
+            reset_part(part).await?;
+            state.resume_from = 0;
+            state.restarted = true;
+            stream = self.open_stream(url, None, None).await?;
+            total = total_from_stream(&stream, 0);
+        }
+
         let meta = PartialMeta {
             url: request.url.clone(),
             etag: stream.header("etag").map(str::to_string),
             last_modified: stream.header("last-modified").map(str::to_string),
             total,
         };
+        state.total = total;
         write_meta(meta_path, &meta).await?;
 
         let mut file = open_part(part, state.resume_from).await?;
@@ -311,7 +339,7 @@ impl Downloader for PureRustDownloader {
 
         let part = part_path(&request.target_path);
         let meta_path = meta_path(&part);
-        let mut state = ResumeState::prepare(&part, &meta_path, &request.url).await?;
+        let mut state = ResumeState::prepare(&part, &meta_path).await?;
 
         let mut last_error = None;
         for attempt in 1..=self.options.max_attempts {
@@ -340,12 +368,12 @@ struct ResumeState {
     resume_from: u64,
     /// Была ли загрузка начата заново из-за сервера.
     restarted: bool,
-    /// ETag/Last-Modified для `If-Range`.
-    validator: Option<String>,
+    /// Полный размер файла из метаданных `.part` (для сверки с сервером).
+    total: Option<u64>,
 }
 
 impl ResumeState {
-    async fn prepare(part: &Path, meta_path: &Path, url: &str) -> Result<Self, DownloadError> {
+    async fn prepare(part: &Path, meta_path: &Path) -> Result<Self, DownloadError> {
         let length = match tokio::fs::metadata(part).await {
             Ok(metadata) => metadata.len(),
             Err(err) if err.kind() == io::ErrorKind::NotFound => 0,
@@ -356,34 +384,31 @@ impl ResumeState {
             return Ok(Self {
                 resume_from: 0,
                 restarted: false,
-                validator: None,
+                total: None,
             });
         }
 
         let meta = read_meta(meta_path).await;
-        let validator = meta
+        // URL подписанный и меняется при каждом re-resolve, а `ETag` у разных
+        // узлов CDN разный — как идентификатор годится только полный размер.
+        let resumable = meta
             .as_ref()
-            .and_then(|meta| meta.etag.clone().or_else(|| meta.last_modified.clone()));
-        // Без ETag/Last-Modified нельзя проверить, что сервер отдаёт тот же
-        // файл: безопаснее начать заново.
-        let resumable = meta.as_ref().is_some_and(|meta| {
-            meta.url == url && meta.total.is_none_or(|total| length <= total) && validator.is_some()
-        });
+            .is_some_and(|meta| meta.total.is_none_or(|total| length <= total));
 
         if resumable {
             Ok(Self {
                 resume_from: length,
                 restarted: false,
-                validator,
+                total: meta.as_ref().and_then(|meta| meta.total),
             })
         } else {
-            // Нет метаданных/другой URL/файл больше заявленного — заново.
+            // Нет метаданных или `.part` длиннее заявленного файла — заново.
             tokio::fs::remove_file(part).await.map_err(io_error)?;
             let _ = tokio::fs::remove_file(meta_path).await;
             Ok(Self {
                 resume_from: 0,
                 restarted: true,
-                validator: None,
+                total: None,
             })
         }
     }

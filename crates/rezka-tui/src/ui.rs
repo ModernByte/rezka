@@ -2785,7 +2785,7 @@ fn status_label(status: &str) -> &'static str {
         "interrupted" => "Прервано",
         "downloading" => "Загрузка",
         "resolving" => "Resolve",
-        "ready" => "Готово",
+        "ready" => "В очереди",
         "pending" => "Ожидание",
         "cancelled" => "Отменено",
         _ => "—",

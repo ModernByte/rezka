@@ -139,11 +139,13 @@ Adaptive concurrency: при 429/503 временно снижать парал�
 
 ```toml
 [download]
-max_concurrent_downloads = 4
+max_concurrent_downloads = 4   # глобальный лимит файлов (LimitedDownloader)
+max_concurrent_titles = 1     # сколько задач качать одновременно (ADR-0042)
 max_concurrent_episodes_per_series = 4
 max_attempts = 5
 retry_delay_secs = 5
-start_timeout_secs = 10
+start_timeout_secs = 30
+read_timeout_secs = 30
 priority = "video"            # video | subtitles
 backend = "rust"              # rust | aria2
 ```
@@ -152,8 +154,14 @@ backend = "rust"              # rust | aria2
 
 - [x] Прерывание скачивания → продолжение с offset при поддержке Range.
 - [x] `max_concurrent_downloads` не превышается (`LimitedDownloader`, тест).
+- [x] `max_concurrent_titles = 1` → задачи идут строго по `created_at`
+      (ADR-0042): вторая не стартует, пока первая не завершится.
 - [x] `max_concurrent_episodes_per_series` ограничивает параллельные файлы задачи.
 - [x] `start_timeout_secs` обрывает ожидание ответа сервера (`Transient`).
+- [x] `read_timeout_secs` обрывает зависшее чтение тела, но не мешает
+      длинной загрузке: общего дедлайна у потока нет.
+- [x] Resume проверяется по полному размеру файла; смена подписанного URL не
+      выбрасывает `.part` (ADR-0043).
 - [x] Сервер без Range → перезапуск с явным предупреждением (`restarted`).
 - [x] Ошибка диска → `DownloadError::Disk` (job переводится в `Blocked`).
 - [x] HLS: сегменты склеиваются в один файл, resume с середины, fMP4 → `.mp4`.
@@ -163,12 +171,15 @@ backend = "rust"              # rust | aria2
 ## Реализация (v0.17)
 
 - `PureRustDownloader` (`PureRustOptions`): `reqwest` через `rezka-net`
-  (`get_stream` с Range/If-Range), `.part` + sidecar метаданных, retry с
-  экспоненциальной паузой, `sync_all` + atomic rename.
+  (`get_stream` с Range; `If-Range` не отправляется — ADR-0043), `.part` +
+  sidecar метаданных, retry с экспоненциальной паузой, `sync_all` + atomic rename.
 - `LimitedDownloader<D>`: глобальный лимит через `tokio::sync::Semaphore`;
   демон оборачивает в него backend (`max_concurrent_downloads`).
 - `PureRustOptions::start_timeout`: ожидание заголовков ответа ограничено
   `start_timeout_secs`; таймаут классифицируется как `Transient`.
+- `HttpClient` держит два `reqwest::Client`: общий дедлайн 20 с для
+  HTML/JSON и потоковый клиент без общего дедлайна, но с `read_timeout_secs`
+  на каждый фрагмент (v0.78.0, FR-215).
 - `download.max_attempts` по умолчанию 5 (было 3): сеть/CDN рвутся, и три
   попытки за ~15 с не переживают серию DNS-сбоев; пауза растёт экспоненциально
   (5/10/20/40 с).

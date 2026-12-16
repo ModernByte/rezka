@@ -86,8 +86,14 @@ pub enum LogFormat {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct DownloadConfig {
-    /// Максимум одновременных загрузок.
+    /// Максимум одновременных загрузок (файлов) глобально.
     pub max_concurrent_downloads: u32,
+    /// Сколько задач (тайтлов) качать одновременно.
+    ///
+    /// По умолчанию 1: очередь идёт по одной задаче, а параллелизм внутри
+    /// задачи задаёт `max_concurrent_episodes_per_series`. Так `created_at`
+    /// определяет порядок, а не гонка за семафором.
+    pub max_concurrent_titles: u32,
     /// Максимум одновременных серий одного сериала.
     pub max_concurrent_episodes_per_series: u32,
     /// Максимум попыток на файл.
@@ -96,6 +102,11 @@ pub struct DownloadConfig {
     pub retry_delay_secs: u64,
     /// Таймаут до старта загрузки, секунды.
     pub start_timeout_secs: u64,
+    /// Таймаут простоя при чтении тела файла, секунды.
+    ///
+    /// Не путать с общим таймаутом: файл в гигабайт качается минутами, и
+    /// общий дедлайн рвал бы его на куски.
+    pub read_timeout_secs: u64,
     /// Порядок загрузки.
     pub priority: DownloadOrder,
     /// Предпочитаемое качество (FR-048).
@@ -126,10 +137,12 @@ impl Default for DownloadConfig {
     fn default() -> Self {
         Self {
             max_concurrent_downloads: 4,
+            max_concurrent_titles: 1,
             max_concurrent_episodes_per_series: 4,
             max_attempts: 5,
             retry_delay_secs: 5,
-            start_timeout_secs: 10,
+            start_timeout_secs: 30,
+            read_timeout_secs: 30,
             priority: DownloadOrder::Video,
             preferred_quality: "1080p".into(),
             backend: DownloadBackend::Rust,
@@ -589,11 +602,17 @@ impl Config {
         if self.download.max_concurrent_downloads == 0 {
             errors.push("download.max_concurrent_downloads должен быть ≥ 1".into());
         }
+        if self.download.max_concurrent_titles == 0 {
+            errors.push("download.max_concurrent_titles должен быть ≥ 1".into());
+        }
         if self.download.max_concurrent_episodes_per_series == 0 {
             errors.push("download.max_concurrent_episodes_per_series должен быть ≥ 1".into());
         }
         if self.download.max_attempts == 0 {
             errors.push("download.max_attempts должен быть ≥ 1".into());
+        }
+        if self.download.read_timeout_secs == 0 {
+            errors.push("download.read_timeout_secs должен быть ≥ 1".into());
         }
         if self.resolver.max_concurrent_resolves == 0 {
             errors.push("resolver.max_concurrent_resolves должен быть ≥ 1".into());
