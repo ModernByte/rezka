@@ -37,6 +37,45 @@ fn parses_matrix_results() {
 }
 
 #[test]
+fn parses_poster_release_and_quality_badges() {
+    let html = r#"<div class="b-content__inline">
+      <div class="b-content__inline_item" data-url="https://rezka.ag/series/x.html">
+        <div class="b-content__inline_item-cover">
+          <a href="https://rezka.ag/series/x.html"><img src="https://static.hdrezka.ac/x.jpg" alt="Сериал X">
+          <span class="cat series"><i class="entity">Сериал</i></span>
+          <span class="info">1 сезон, 16 серия</span></a>
+        </div>
+        <div class="b-content__inline_item-link">
+          <a href="https://rezka.ag/series/x.html">Сериал X</a>
+          <div>2026, Россия, Драмы</div>
+          <span class="b-content__inline_item-prem-label">Лицензия</span>
+        </div>
+      </div>
+      <div class="b-content__inline_item" data-url="https://rezka.ag/films/y.html">
+        <div class="b-content__inline_item-cover">
+          <a href="https://rezka.ag/films/y.html"><img src="https://static.hdrezka.ac/y.jpg" alt="Фильм Y">
+          <span class="cat films"><i class="entity">Фильм</i></span>
+          <span class="info">TS</span></a>
+        </div>
+        <div class="b-content__inline_item-link">
+          <a href="https://rezka.ag/films/y.html">Фильм Y</a>
+          <div>2026, США, Боевики</div>
+        </div>
+      </div>
+    </div>"#;
+    let page = parse_search_page(html, &base()).unwrap();
+    assert_eq!(page.results.len(), 2);
+    assert_eq!(
+        page.results[0].release.as_deref(),
+        Some("1 сезон, 16 серия")
+    );
+    assert_eq!(page.results[0].quality_label.as_deref(), Some("Лицензия"));
+    // «TS» в info — качество, а не серия.
+    assert_eq!(page.results[1].release, None);
+    assert_eq!(page.results[1].quality_label.as_deref(), Some("TS"));
+}
+
+#[test]
 fn parses_all_categories_and_pagination() {
     let page = parse_search_page(include_str!("fixtures/search_paginated.html"), &base()).unwrap();
 

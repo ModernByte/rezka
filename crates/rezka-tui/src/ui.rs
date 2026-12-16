@@ -6,7 +6,7 @@ use ratatui::Frame;
 use ratatui::layout::{Alignment, Constraint, Layout, Rect};
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span, Text};
-use ratatui::widgets::{Block, Clear, List, ListItem, ListState, Paragraph, Wrap};
+use ratatui::widgets::{Block, Clear, List, ListItem, ListState, Paragraph, Sparkline, Wrap};
 use ratatui_image::StatefulImage;
 use serde_json::Value;
 
@@ -1289,6 +1289,8 @@ fn draw_grid_cell(
         }
     }
 
+    draw_poster_badges(frame, poster_area, item);
+
     let title = item["title"].as_str().unwrap_or("?");
     let title = truncate_chars(title, cell.width.saturating_sub(2) as usize);
     let title_style = if selected {
@@ -1366,6 +1368,68 @@ fn truncate_chars(text: &str, width: usize) -> String {
         out.push('…');
     }
     out
+}
+
+/// Бейджи на постере (справа внизу): серия/«все серии» и качество/тип.
+fn draw_poster_badges(frame: &mut Frame<'_>, area: Rect, item: &Value) {
+    if area.width < 4 || area.height == 0 {
+        return;
+    }
+    const BADGE_BG: ratatui::style::Color = ratatui::style::Color::Rgb(18, 18, 18);
+    let mut badges: Vec<(String, ratatui::style::Color)> = Vec::new();
+    if let Some(quality) = item["quality_label"]
+        .as_str()
+        .filter(|text| !text.is_empty())
+    {
+        badges.push((truncate_chars(quality, 12), theme::ACCENT));
+    }
+    if let Some(release) = item["release"].as_str().filter(|text| !text.is_empty()) {
+        badges.push((compact_release(release), theme::TEAL));
+    }
+    let mut y = area.y + area.height;
+    for (text, color) in badges.into_iter().rev() {
+        if y == area.y || text.is_empty() {
+            break;
+        }
+        y -= 1;
+        let text = format!(" {text} ");
+        let width = (text.chars().count() as u16).min(area.width);
+        let rect = Rect {
+            x: area.x + area.width - width,
+            y,
+            width,
+            height: 1,
+        };
+        frame.render_widget(
+            Paragraph::new(Line::from(Span::styled(
+                text,
+                Style::default().fg(color).bg(BADGE_BG),
+            ))),
+            rect,
+        );
+    }
+}
+
+/// Короткая подпись бейджа из `span.info`: «16 сер.» / «все».
+fn compact_release(text: &str) -> String {
+    let lower = text.to_lowercase();
+    if lower.contains("все сери") {
+        return "все".to_string();
+    }
+    if let Some(pos) = lower.find("серия") {
+        let digits: String = lower[..pos]
+            .chars()
+            .rev()
+            .take_while(char::is_ascii_digit)
+            .collect::<String>()
+            .chars()
+            .rev()
+            .collect();
+        if !digits.is_empty() {
+            return format!("{digits} сер.");
+        }
+    }
+    truncate_chars(text, 12)
 }
 
 fn result_line(item: &Value) -> Line<'static> {
@@ -2651,6 +2715,10 @@ fn draw_queue_panel(frame: &mut Frame<'_>, area: Rect, app: &mut App) {
         return;
     }
 
+    // Последняя строка — мини-график скорости выбранной задачи.
+    let chart_h = u16::from(inner.height > 4);
+    let list_height = inner.height.saturating_sub(chart_h);
+
     let heights: Vec<u16> = (0..app.jobs.len())
         .map(|index| queue_entry_height(app, index))
         .collect();
@@ -2658,14 +2726,14 @@ fn draw_queue_panel(frame: &mut Frame<'_>, area: Rect, app: &mut App) {
     let mut offset = 0usize;
     while offset < selected {
         let used: u16 = heights[offset..=selected].iter().sum();
-        if used <= inner.height {
+        if used <= list_height {
             break;
         }
         offset += 1;
     }
     app.hits.queue_offset = offset;
 
-    let bottom = inner.y + inner.height;
+    let bottom = inner.y + list_height;
     let mut y = inner.y;
     let mut index = offset;
     while index < app.jobs.len() && y < bottom {
@@ -2675,6 +2743,8 @@ fn draw_queue_panel(frame: &mut Frame<'_>, area: Rect, app: &mut App) {
         }
         let job = app.jobs[index].clone();
         let is_selected = index == app.job_selected;
+        let id = job["id"].as_str().unwrap_or("").to_string();
+        let live_speed = app.job_speed(&id).or_else(|| job["speed_bps"].as_u64());
         app.hits.queue.push(Rect {
             x: inner.x,
             y,
@@ -2691,11 +2761,11 @@ fn draw_queue_panel(frame: &mut Frame<'_>, area: Rect, app: &mut App) {
             },
             &job,
             is_selected,
+            live_speed,
         );
 
-        let id = job["id"].as_str().unwrap_or("");
-        if app.expanded_job.as_deref() == Some(id) && height > 2 {
-            let files = queue_files(app, id);
+        if app.expanded_job.as_deref() == Some(id.as_str()) && height > 2 {
+            let files = queue_files(app, &id);
             let mut file_y = y + 2;
             if files.is_empty() {
                 frame.render_widget(
@@ -2733,6 +2803,57 @@ fn draw_queue_panel(frame: &mut Frame<'_>, area: Rect, app: &mut App) {
         y = y.saturating_add(height);
         index += 1;
     }
+
+    if chart_h == 1 {
+        let selected_id = app
+            .jobs
+            .get(app.job_selected.min(app.jobs.len() - 1))
+            .and_then(|job| job["id"].as_str());
+        if let Some(id) = selected_id {
+            draw_speed_chart(
+                frame,
+                Rect {
+                    x: inner.x,
+                    y: inner.y + list_height,
+                    width: inner.width,
+                    height: 1,
+                },
+                app,
+                id,
+            );
+        }
+    }
+}
+
+/// Мини-график скорости выбранной задачи (FR-222).
+fn draw_speed_chart(frame: &mut Frame<'_>, area: Rect, app: &App, id: &str) {
+    if area.width < 24 || area.height == 0 {
+        return;
+    }
+    let speed = app.job_speed(id);
+    let caption = match speed {
+        Some(speed) if speed > 0 => format!(" скорость {}/с ", format_bytes(speed)),
+        _ => " скорость — ".to_string(),
+    };
+    let [cap_area, chart_area] =
+        Layout::horizontal([Constraint::Length(22), Constraint::Min(8)]).areas(area);
+    frame.render_widget(
+        Paragraph::new(Line::from(Span::styled(
+            caption,
+            Style::default().fg(theme::TEAL),
+        ))),
+        cap_area,
+    );
+    let mut data = app.speed_history(id);
+    if data.is_empty() {
+        data.push(0);
+    }
+    frame.render_widget(
+        Sparkline::default()
+            .data(&data)
+            .style(Style::default().fg(theme::ACCENT)),
+        chart_area,
+    );
 }
 
 /// Высота записи очереди: две строки + серии (если раскрыто) + зазор.
@@ -2763,7 +2884,13 @@ fn queue_files(app: &App, id: &str) -> Vec<Value> {
 }
 
 /// Запись задачи: название/статус/скорость и общий прогресс-бар.
-fn draw_queue_row(frame: &mut Frame<'_>, area: Rect, job: &Value, selected: bool) {
+fn draw_queue_row(
+    frame: &mut Frame<'_>,
+    area: Rect,
+    job: &Value,
+    selected: bool,
+    speed: Option<u64>,
+) {
     let status = job["status"].as_str().unwrap_or("?");
     let (icon, color) = status_icon(status);
     let title = job["title"].as_str().unwrap_or("?");
@@ -2772,8 +2899,13 @@ fn draw_queue_row(frame: &mut Frame<'_>, area: Rect, job: &Value, selected: bool
     let exact_total = job["total_bytes"].as_u64();
     let total = exact_total.or_else(|| job["estimated_total_bytes"].as_u64());
     let approx = exact_total.is_none() && total.is_some();
-    let speed = job["speed_bps"].as_u64();
-    let eta = job["eta_seconds"].as_u64();
+    // Живая скорость из трекера; ETA считаем по ней, чтобы не «залипала».
+    let eta = match (speed, total) {
+        (Some(speed), Some(total)) if speed > 0 && total > downloaded => {
+            Some((total - downloaded).div_ceil(speed))
+        }
+        _ => job["eta_seconds"].as_u64(),
+    };
     let files_total = job["files_total"].as_u64().unwrap_or(0);
     let files_done = job["files_done"].as_u64().unwrap_or(0);
 
@@ -2931,21 +3063,42 @@ fn draw_bar(
     if area.width == 0 || area.height == 0 {
         return;
     }
+    const EIGHTHS: [&str; 8] = ["", "▏", "▎", "▍", "▌", "▋", "▊", "▉"];
     let width = area.width as usize;
-    let filled = ((ratio.clamp(0.0, 1.0) * width as f64).round() as usize).min(width);
-    let line = Line::from(vec![
-        Span::styled("█".repeat(filled), Style::default().fg(color)),
-        Span::styled(
-            "░".repeat(width - filled),
+    let ratio = ratio.clamp(0.0, 1.0);
+    let cells = ratio * width as f64;
+    let full = (cells.floor() as usize).min(width);
+    let remainder = (cells - full as f64) * 8.0;
+    let eighth = remainder.round() as usize;
+
+    let mut spans = Vec::with_capacity(width + 1);
+    if full > 0 {
+        spans.push(Span::styled("█".repeat(full), Style::default().fg(color)));
+    }
+    let mut used = full;
+    if used < width && eighth >= 8 {
+        // Округление до целой ячейки.
+        spans.push(Span::styled("█", Style::default().fg(theme::ACCENT_BRIGHT)));
+        used += 1;
+    } else if used < width && eighth > 0 {
+        spans.push(Span::styled(
+            EIGHTHS[eighth.min(7)],
+            Style::default().fg(theme::ACCENT_BRIGHT),
+        ));
+        used += 1;
+    }
+    if used < width {
+        spans.push(Span::styled(
+            "░".repeat(width - used),
             Style::default().fg(theme::TRACK),
-        ),
-    ]);
+        ));
+    }
     let style = if selected {
         Style::default().bg(theme::select_bg())
     } else {
         Style::default()
     };
-    frame.render_widget(Paragraph::new(line).style(style), area);
+    frame.render_widget(Paragraph::new(Line::from(spans)).style(style), area);
 }
 
 fn status_icon(status: &str) -> (&'static str, ratatui::style::Color) {

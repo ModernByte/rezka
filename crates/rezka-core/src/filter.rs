@@ -207,6 +207,8 @@ mod tests {
             genres: vec!["Фантастика".into(), "Боевик".into()],
             poster_url: None,
             description: None,
+            release: None,
+            quality_label: None,
         }
     }
 

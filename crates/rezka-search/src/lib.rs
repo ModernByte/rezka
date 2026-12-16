@@ -411,6 +411,8 @@ mod tests {
                 genres: Vec::new(),
                 poster_url: None,
                 description: None,
+                release: None,
+                quality_label: None,
             }],
             has_more: false,
         }

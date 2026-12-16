@@ -1,8 +1,8 @@
 # SPEC 010: Поиск и метаданные HDrezka
 
-- **Статус:** accepted (поиск — v0.24.0; карточка `resolve` — v0.25.0; фильтры — v0.66.0; чипы в TUI — v0.74.0; фасеты каталога — v0.75; агрегация каталог + сайт — v0.76)
+- **Статус:** accepted (поиск — v0.24.0; карточка `resolve` — v0.25.0; фильтры — v0.66.0; чипы в TUI — v0.74.0; фасеты каталога — v0.75; агрегация каталог + сайт — v0.76; бейджи постера — v0.80)
 - **Дата:** 2026-12-03
-- **Требования:** FR-120, FR-121, FR-122, FR-123, FR-124, FR-125, FR-127, FR-162, FR-163, FR-164, FR-205, FR-210, FR-211
+- **Требования:** FR-120, FR-121, FR-122, FR-123, FR-124, FR-125, FR-127, FR-162, FR-163, FR-164, FR-205, FR-210, FR-211, FR-221
 - **Связанные:** [ADR-0009](../adr/0009-api-first-data-access.md), [ADR-0037](../adr/0037-catalog-facets-and-local-filter-query.md), [ADR-0038](../adr/0038-aggregated-filter-results.md), [SPEC 004](004-resolver.md), [`../research/hdrezka-data-access.md`](../research/hdrezka-data-access.md)
 
 ## Назначение
@@ -48,6 +48,9 @@ struct SearchResult {
     rating: Option<f32>,
     poster_url: Option<String>,
     description: Option<String>,
+    // Бейджи с постера (FR-221): «1 сезон, 16 серия» / «TS» / «Лицензия».
+    release: Option<String>,
+    quality_label: Option<String>,
 }
 
 struct SearchPage {
@@ -79,6 +82,13 @@ struct SearchPage {
    (`watching`) доступно во всех категориях. «Популярное» (`BrowseSection::
    Popular`) берётся из подборки `?filter=popular`: путь `popular/` на сайте
    отдаёт дубли и обрывается после первой страницы.
+10. **Бейджи постера** (FR-221, [ADR-0046](../adr/0046-poster-badges-and-live-speed.md)):
+    из обложки карточки парсятся `span.info` (`release`: «1 сезон, 16 серия» /
+    «Завершен (все серии)») и `.b-content__inline_item-prem-label`
+    (`quality_label`: «Лицензия», «TS», …). Если `span.info` сам похож на
+    метку качества (`TS`, `CAMRip`, `Лицензия`, `WEB-DL`, `BDRip`, …), он
+    кладётся в `quality_label`, а `release` остаётся пустым. Поля аддитивные:
+    в JSON попадают только при наличии.
 
 ## Фильтры (FR-162/163)
 
@@ -114,6 +124,10 @@ struct SearchPage {
 - Пустой текст допустим: так ищутся «все мелодрамы из России». Скрытые
   тайтлы (`missed_passes >= hide_after_misses`) не попадают ни в фасеты, ни
   в выдачу.
+- Схема `catalog.db` — **v5** (FR-221): добавлены колонки `release` и
+  `quality_label TEXT`; существующие базы v2–v4 мигрируют `ALTER TABLE` без
+  потери данных, старые строки получают `NULL`. `catalog_query` возвращает
+  оба поля вместе с остальными.
 - TUI использует локальный срез как основной путь при активном фильтре;
   клиентская фильтрация загруженной страницы остаётся fallback'ом, если
   каталог недоступен или пуст (ADR-0037).
